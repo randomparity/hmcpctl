@@ -238,12 +238,7 @@ before mutation.
 Check every arm's runbook and mutation list before authorizing the window. Require
 nonempty reference codes on the inventory target, a supported disposable ISO and
 restorable boot order, scratch capacity, a system for the [adapter inventory](#the-inventory-reads),
-the `lpar-power` slot described next, and
-a separate [running guest for ST39](#running-guest-release-verification).
-`lpar-power` still needs one unowned dedicated slot that no profile lists, on the run's own
-system, with `LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME` and `LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX`
-set. If `LIVE_TEST_DEDICATED_PCIE_DRC_INDEX` is set, that slot must itself be the spare one.
-Without a spare slot that arm records a SKIP, which holds qualification.
+and a separate [running guest for ST39](#running-guest-release-verification).
 Use `st39-lpar-config` on `boot_order.set` with `pending-boot-string-read-back`.
 Require that same scenario on **both** `lpar.dlpar_mem` and `lpar.dlpar_proc`
 with all seven assertions on each operation.
@@ -320,6 +315,24 @@ listed physical port of the adapter as parent. A failed, skipped or empty read h
 qualification, except that no partition needs a vNIC.
 Keep `test-results-dedicated-core.json` and its `-observations.json` file private.
 The full dedicated arm changes slots, stays a separate test and cannot qualify the release.
+
+Keep `lpar-power` in the verification plan. The window preflights
+`--group lpar-power-core` and runs `scripts/live_lpar_power.py --core`. That route
+creates one partition directly, activates it to firmware, checks console release and
+shutdown, and proves it absent after the delete. It needs
+`HMC_AUTHORIZE_POWER_OPERATIONS=true`, but no volume, spare slot or profile-writer window.
+Every step must pass; a failed, skipped or repeated one holds qualification.
+Keep `test-results-lpar-power-core.json` and its `-observations.json` file private.
+
+Before the window, check that no `hmcpctl-live-pwr-*` partition or `lppwr*` volume remains
+from an earlier run. Run `scripts/live_test_recovery.py` on the latest saved results file
+of the `lpar-power-core`, `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`,
+`native-rocky-boot-started` or `logical-workflow` arm and require exit 0. The file of an
+interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
+line. When none of these arms has run on this system there is nothing to check. The core route stops on a leftover partition,
+but it does not look for a volume, and its recovery would report the old one.
+The [provisioned cycle](#the-lpar-power-arm) is a separate integration test and cannot
+qualify the release.
 
 Include the ST18 post-upload media listing.
 Select a VIOS without a repository so ST17 can check the empty media listing.
@@ -420,6 +433,7 @@ below. The table does not grant hardware or VIOS access.
 | lpar-config | `uv run --no-sync python scripts/live_lpar_config.py` | subtask 39 |
 | storage-core (release) | `uv run --no-sync python scripts/live_storage.py --core` | subtasks 0, 3 and 40 |
 | storage | `uv run --no-sync python scripts/live_storage.py` | subtasks 0, 3, 40 and 42 |
+| lpar-power-core (release) | `uv run --no-sync python scripts/live_lpar_power.py --core` | subtask 41; one directly created partition |
 | lpar-power | `uv run --no-sync python scripts/live_lpar_power.py` | subtask 41 |
 | lpar-reconfigure | `uv run --no-sync python scripts/live_lpar_reconfigure.py` | subtask 70 |
 | provision-boot | `uv run --no-sync python scripts/live_provision_boot.py` | subtask 72; powers on a partition with installer media |
@@ -647,8 +661,8 @@ in a bare-cec run too, with their dedicated-arm wording. The read-only
 `dedicated-core` group dispatches 29 itself and writes no other row. Subtask 37 is the
 vios-backup arm, and its rows carry its own id. Subtask 38 is the
 pcm arm's, and it SKIPs in any other selection. Subtask 39 is the lpar-config
-arm's, and it SKIPs in any other selection too, as does subtask 41, the lpar-power
-arm's.
+arm's, and it SKIPs in any other selection too. Subtask 41 is the lpar-power arm's, and
+it runs only in the `lpar-power-core` and `lpar-power` groups.
 
 A SKIP is a result, not a failure. An arm SKIPs when a precondition is absent —
 an out-of-envelope system, no unassigned slot, a capability the HMC refuses —
@@ -1393,20 +1407,27 @@ authorization for any later attempt. Only the filtered projection can be shared.
 
 ### The lpar-power arm
 
-The lpar-power arm verifies the LPAR power and lifecycle operations (#1346) on
-partitions it creates and deletes, and one VIOS logical volume it creates and
-deletes. It changes no other partition, volume or mapping: every mutating call
-names a run partition (by UUID once it has one), the run's volume, or a mapping
-backed by it. It SKIPs unless `HMC_AUTHORIZE_POWER_OPERATIONS=true`, so its power
-evidence covers the ownership-guarded path, as bare-cec's does.
+The lpar-power arm verifies the LPAR power and lifecycle operations (#1346) in two
+routes. Each has its own results file, recovery and evidence.
 
-- **Before.** It reads partition names and states, free processing units and
-  memory, I/O slot owners, and, on the one VIOS holding
+- `lpar-power-core` is the release check. It creates, powers and deletes partition A,
+  and it changes no disk, VIOS object, slot or saved profile.
+- `lpar-power` is an integration test. It provisions and decommissions partition P with
+  one VIOS logical volume, and with a spare dedicated slot when one is configured.
+
+Neither changes another partition, volume or mapping: every mutating call
+names the run's partition (by UUID once it has one), its volume, or a mapping
+backed by it. Both SKIP unless `HMC_AUTHORIZE_POWER_OPERATIONS=true`, so their power
+evidence covers the ownership-guarded path, as bare-cec's does. Results saved before the
+split hold both partitions in one `lpar-power` file, and recovery still reads them.
+
+- **Before.** Both routes read partition names and states, free processing units and
+  memory, and I/O slot owners. The integration test also reads, on the one VIOS holding
   `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, its storage mappings, its vSCSI server
-  adapters and the group's volume names. It creates nothing while a
-  `hmcpctl-live-pwr-*` partition or an `lppwr*` volume exists: both prefixes are
-  reserved for this arm.
-- **Partition A** (`hmcpctl-live-pwr-<8 hex>`, caller token `lparpwr-<8 hex>`,
+  adapters and the group's volume names. Neither route creates anything while a
+  `hmcpctl-live-pwr-*` partition exists, nor the integration test while an `lppwr*`
+  volume does: both prefixes are reserved for this arm.
+- **Partition A**, `lpar-power-core` only (`hmcpctl-live-pwr-<8 hex>`, caller token `lparpwr-<8 hex>`,
   the lpar-config arm's resources). Two creates hmcpctl refuses after its own
   reads and before any HMC write (processing units above the virtual processors;
   memory above the system's configurable memory; a create the guard lets through
@@ -1418,7 +1439,7 @@ evidence covers the ownership-guarded path, as bare-cec's does.
   configuration to Open Firmware with an explicit operation type and keylock, an
   immediate power-off, `hmc_power_lpar` start, immediate restart, immediate stop,
   a repeated stop (already in state) and a replayed request id, and the delete.
-- **Partition P** (`…-p`). Only when exactly one VIOS lists the configured group
+- **Partition P**, `lpar-power` only (`…-p`). Only when exactly one VIOS lists the configured group
   with 1 GiB free and `LIVE_TEST_PROVISION_VLAN_ID` has a virtual network. The
   provision needs `LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW=true` and is skipped
   without it. With the dedicated arm's `LIVE_TEST_DEDICATED_PCIE_*` keys naming the run's
@@ -1905,7 +1926,7 @@ uv run --no-sync python scripts/live_test_recovery.py --results test-results-ded
 
 After the other arms pass `test-results-<arm>.json` the same way: `vmedia`,
 `bare-cec`, `round2`, `sriov`, `profiles`, `users`, `vios-backup`, `pcm`,
-`network`, `lpar-config`, `storage`, `dedicated-core`, `lpar-power`, `provision-boot`,
+`network`, `lpar-config`, `storage`, `dedicated-core`, `lpar-power-core`, `lpar-power`, `provision-boot`,
 `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow`,
 `vg-if-match`, `vdisk-resize` or `vmedia-media-change`.
 
@@ -1924,7 +1945,7 @@ these sets of them:
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
 | 0, 3, 40 (storage-core) or 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
 | 78 (vdisk-resize) | everything 40 reads: an `hpctl<8 hex>` volume left in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` or mapped. The repository growth is permanent and has nothing to witness |
-| 41 (lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command) |
+| 41 (lpar-power-core, lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command). Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, or that lost its system name or volume group. It still runs every check the file allows |
 | 72 (provision-boot and the native boot-started groups) | everything 41 reads, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
 | 73 (logical-workflow) | everything 41 reads |
 | 2, 9 (network) | a network on the run's test VLAN, the test partition's client adapters off the run's baseline, the serving VIOS's FC-port labels off their originals, and a vFC group label named `hmcl-*` |

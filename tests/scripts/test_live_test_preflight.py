@@ -544,19 +544,64 @@ def test_the_lpar_config_verdict_names_its_one_partition(
     assert "activated to SMS" in output
 
 
-def test_the_lpar_power_verdict_names_its_partitions_and_volume(
+def test_the_lpar_power_verdict_names_its_partition_and_volume(
     workspace, monkeypatch, capsys
 ):
-    """#1346. Its targets are the run's own partitions and one VIOS volume."""
-    (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
+    """#1346. Its targets are the run's own partition and one VIOS volume."""
+    window = {"LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW": "true"}
+    (workspace / ".env").write_text(_env_text(**_DEDICATED, **window))
     _credentials(monkeypatch)
+    monkeypatch.setenv("HMC_AUTHORIZE_POWER_OPERATIONS", "true")
 
     assert preflight.main(["--group", "lpar-power", "--skip-hardware"]) == 0
 
     output = capsys.readouterr().out
     assert "RUNNABLE" in output
-    assert "partitions hmcpctl-live-pwr-<8 hex>" in output
+    assert "partition hmcpctl-live-pwr-<8 hex>-p" in output
     assert "volume lppwr<8 hex>" in output
+
+
+def test_the_release_power_verdict_names_one_partition_and_no_vios_change(
+    workspace, monkeypatch, capsys
+):
+    """#2484. Neither the volume group nor the dedicated settings gate it."""
+    settings = _DEDICATED | {
+        "LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX": "example-lt-609-pcie",
+        "LIVE_TEST_VDISK_VOLUME_GROUP_NAME": "example-lt-609-vg",
+        "LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW": "false",
+    }
+    (workspace / ".env").write_text(_env_text(**settings), encoding="utf-8")
+    _credentials(monkeypatch)
+    monkeypatch.setenv("HMC_AUTHORIZE_POWER_OPERATIONS", "true")
+
+    assert preflight.main(["--group", "lpar-power-core", "--skip-hardware"]) == 0
+
+    output = capsys.readouterr().out
+    assert "RUNNABLE" in output
+    assert "one partition hmcpctl-live-pwr-<8 hex>" in output
+    assert "no disk" in output and "lppwr" not in output
+
+
+@pytest.mark.parametrize(
+    ("group", "window", "power", "reason"),
+    [
+        ("lpar-power-core", "true", "false", "HMC_AUTHORIZE_POWER_OPERATIONS"),
+        ("lpar-power", "true", "false", "HMC_AUTHORIZE_POWER_OPERATIONS"),
+        ("lpar-power", "false", "true", "LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW"),
+    ],
+)
+def test_a_power_route_its_arm_would_skip_is_not_runnable(
+    workspace, monkeypatch, capsys, group, window, power, reason
+):
+    settings = {"LIVE_TEST_PARTITION_PROFILE_WRITER_WINDOW": window}
+    (workspace / ".env").write_text(_env_text(**settings), encoding="utf-8")
+    _credentials(monkeypatch)
+    monkeypatch.setenv("HMC_AUTHORIZE_POWER_OPERATIONS", power)
+
+    assert preflight.main(["--group", group, "--skip-hardware"]) == 0
+
+    output = capsys.readouterr().out
+    assert re.search(rf"^\s*{group}\s+SKIP\b.*{reason}", output, re.MULTILINE)
 
 
 def test_the_vios_backup_verdict_names_the_restore_and_its_cleanup(
