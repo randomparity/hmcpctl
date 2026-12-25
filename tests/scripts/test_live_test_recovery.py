@@ -1719,9 +1719,9 @@ def test_a_pre_632_document_with_an_st11_create_exits_two(tmp_path, monkeypatch)
 def run_real_checks(tmp_path, monkeypatch):
     """Run `main` and its real checks against stub HMC replies."""
 
-    def run(document, responses=None):
+    def run(document, responses=None, seen=None):
         async def checks(selected, *, users=False):
-            call = _caller(responses or {})
+            call = _caller(responses or {}, seen)
             return await recovery.check_run(call, selected, users=users)
 
         monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
@@ -1753,11 +1753,13 @@ def test_a_damaged_subtask_is_reported(run_real_checks, capsys, subtask, artifac
 def test_a_damaged_subtask_is_reported_without_run_inputs(
     run_real_checks, capsys, missing
 ):
-    document = _lpar_document([3], [_row(3, "hmc_list_lpars")])
+    """Nothing names the partition, so the damage is reported and nothing is read."""
+    document = _lpar_document(range(16, 23), _VMEDIA_ROWS)
     del document[missing]
-    assert run_real_checks(document) == 0
-    document["results"][0]["subtask"] = [3]
-    assert run_real_checks(document) == 2
+    document["results"][0] = document["results"][0] | {"subtask": [16]}
+    seen = []
+    assert run_real_checks(document, seen=seen) == 2
+    assert not seen
     assert "NOT READ  results row 1: the subtask" in capsys.readouterr().out
 
 

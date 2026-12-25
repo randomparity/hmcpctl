@@ -168,6 +168,24 @@ class LparResidueInputs:
         )
 
 
+def _damage_only(damage: str) -> LparResidueInputs:
+    return LparResidueInputs(
+        system_name="",
+        lpar_name="",
+        vios_uuid=None,
+        vios_partition_id=None,
+        vg_uuid=None,
+        iso_names=frozenset(),
+        vmedia_ran=False,
+        provisioned=False,
+        repository_owned=False,
+        powered_on=False,
+        boot_written=False,
+        boot_baseline=None,
+        damage=damage,
+    )
+
+
 def _boot_baseline(document: dict[str, Any], saved: list[str]) -> str | None:
     """ST20's pending boot string before its write, else the saved boot order."""
     for row in recorded_calls(document, {20}, {"hmc_read_lpar_boot_order"}):
@@ -205,18 +223,13 @@ def lpar_inputs_from_document(
         return None
     damage = damaged_rows(document)
     if damage:
-        # Report the damage even when the inputs of the other checks are missing.
-        missing = [
-            key
-            for key in ("config", "artifacts")
-            if not isinstance(document.get(key), dict)
-        ]
         readable = [row for row in document["results"] if not is_damaged(row)]
-        document = document | {key: {} for key in missing} | {"results": readable}
+        document = document | {"results": readable}
     config = document.get("config")
     artifacts = document.get("artifacts")
     if not isinstance(config, dict) or not isinstance(artifacts, dict):
-        return None
+        # Nothing names a partition to read, but the damage must still be reported.
+        return _damage_only(damage) if damage else None
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     saved_boot = saved_boot if isinstance(saved_boot, list) else []
     inputs = LparResidueInputs(

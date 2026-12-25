@@ -87,9 +87,10 @@ set. A list or an object there raises `TypeError`, and the report is lost with e
   the message in `LparResidueInputs` so that `check_test_partition` reports it after its other
   checks. That gives exit 2 whatever else is found.
 
-The damage is looked for first, so it is reported even if the file's `config` or `artifacts` is
-not an object. The unarmed-creation shortcuts, which can end in exit 0 before any check runs, still see the damaged
-row and do not apply. `scripts/live_test_recovery.py` does not change.
+The damage is looked for first. If the file's `config` or `artifacts` is not an object, nothing
+names a partition to read, so only the damage is reported. The unarmed-creation shortcuts, which
+can end in exit 0 before any check runs, still see the damaged row and do not apply.
+`scripts/live_test_recovery.py` does not change.
 
 ## Failure model
 
