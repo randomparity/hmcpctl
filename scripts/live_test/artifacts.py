@@ -37,7 +37,12 @@ class LiveTestArtifacts:
     vg_uuid: str | None = None
     vdisk_vg_name: str | None = None
     lp3_baseline: dict[str, Any] = field(default_factory=dict)
+    # A media repository this run made: its own create returned PASS (#2527).
     vmedia_repo_created: bool = False
+    # The volume group of a create that did not, so a repository there may be the run's.
+    vmedia_repo_pending: str | None = None
+    # Set before ST20's power-on, cleared when its power-off passes.
+    vmedia_powered_on: bool = False
     vmedia_iso_name: str | None = None
     vmedia_mapping_uuid: str | None = None
     vmedia_orig_boot_order: list[str] = field(default_factory=list)
@@ -84,7 +89,11 @@ _VIOS_BACKUP_ARTIFACTS = (
 )
 
 
-_VMEDIA_REPOSITORY_ARTIFACTS = ("vmedia_vg_uuid", "vmedia_blank_name")
+_VMEDIA_REPOSITORY_ARTIFACTS = (
+    "vmedia_vg_uuid",
+    "vmedia_blank_name",
+    "vmedia_repo_pending",
+)
 
 
 _ARTIFACT_NULLABLE_STRINGS = frozenset(
@@ -146,6 +155,14 @@ def decode_artifacts(value: Any) -> LiveTestArtifacts:
         raise TypeError("ST42 checkpoint must be an object")
     if not isinstance(parsed["st42_connection"], dict):
         raise TypeError("ST42 connection must be an object")
+    if (
+        "vmedia_repo_pending" not in parsed
+        and parsed.get("vmedia_repo_created") is True
+        and parsed.get("vmedia_vg_uuid")
+    ):
+        # Before #2527 a create that failed could leave a claim too, so none is trusted.
+        parsed["vmedia_repo_created"] = False
+        parsed["vmedia_repo_pending"] = parsed["vmedia_vg_uuid"]
     # Likewise a document written before the vios-backup arm (#1349) existed, or
     # before the vmedia arm tracked its repository and medium (#1347).
     for name in (*_VIOS_BACKUP_ARTIFACTS, *_VMEDIA_REPOSITORY_ARTIFACTS):
@@ -156,6 +173,7 @@ def decode_artifacts(value: Any) -> LiveTestArtifacts:
         ("system_profile_phase", None),
         ("system_profile_jobs", []),
         ("vmedia_change_names", []),
+        ("vmedia_powered_on", False),
     ):
         parsed.setdefault(name, default)
     if not isinstance(parsed["vmedia_change_names"], list) or not all(
@@ -180,8 +198,9 @@ def decode_artifacts(value: Any) -> LiveTestArtifacts:
     for name in _ARTIFACT_NULLABLE_INTS:
         if parsed[name] is not None and type(parsed[name]) is not int:
             raise TypeError(f"results artifact {name} must be an integer or null")
-    if type(parsed["vmedia_repo_created"]) is not bool:
-        raise TypeError("results artifact vmedia_repo_created must be a boolean")
+    for name in ("vmedia_repo_created", "vmedia_powered_on"):
+        if type(parsed[name]) is not bool:
+            raise TypeError(f"results artifact {name} must be a boolean")
     baseline = parsed["lp3_baseline"]
     if not isinstance(baseline, dict) or not all(
         isinstance(key, str) for key in baseline

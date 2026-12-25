@@ -2267,6 +2267,8 @@ _FAILED_UPLOAD = _row(18, "hmc_upload_iso (round trip)", "FAIL") | {
         {"artifacts": _media_artifacts() | {"vmedia_blank_name": "blank"}},
         {"artifacts": _media_artifacts() | {"vmedia_repo_created": True}},
         {"artifacts": _media_artifacts() | {"vmedia_orig_boot_order": ["/a"]}},
+        {"artifacts": _media_artifacts() | {"vmedia_repo_pending": _VG}},
+        {"artifacts": _media_artifacts() | {"vmedia_powered_on": True}},
         # Another route's rows: what it wrote is not for this file to offer for removal.
         {"results": [*_MEDIA_ROWS, _row(16, "hmc_create_media_repository")]},
         {"results": [*_MEDIA_ROWS, _row(20, "hmc_set_lpar_boot_order")]},
@@ -2290,6 +2292,95 @@ def test_a_damaged_release_media_file_is_never_clean(
     if set(sections) == {"artifacts"} and "vg_uuid" in sections["artifacts"]:
         assert "run media left" in out
     assert "delete-media-repo" not in out and "boot-order" not in out
+
+
+_REPOSITORY_RUN = {
+    "subtasks": [16, 17, 22],
+    "group": "vmedia-repository",
+    "partial": False,
+}
+_BOOT_RUN = {"subtasks": [16, 20, 21, 22], "group": "vmedia-boot", "partial": False}
+_SPLIT_RECORD = {
+    "vmedia_vg_uuid": None,
+    "vmedia_repo_pending": None,
+    "vmedia_powered_on": False,
+}
+
+
+def _recover_split_file(tmp_path, monkeypatch, selection, **sections) -> int:
+    rows = [_row(task, "hmc_list_volume_groups") for task in selection["subtasks"]]
+    record = _media_artifacts(**_SPLIT_RECORD)
+    whole = {"run": selection, "results": rows, "artifacts": record}
+    return _recover_media_file(tmp_path, monkeypatch, **(whole | sections))
+
+
+@pytest.mark.parametrize("run", [_REPOSITORY_RUN, _BOOT_RUN])
+def test_a_damaged_file_of_a_split_media_group_is_never_clean(
+    tmp_path, monkeypatch, capsys, run
+):
+    assert _recover_split_file(tmp_path, monkeypatch, run) == 0
+    record = _media_artifacts(**_SPLIT_RECORD)
+    rows = [_row(task, "x") for task in run["subtasks"]]
+    damage: list[dict] = [
+        {"run": run | {"group": [run["group"]]}},
+        {"run": run | {"subtasks": [16, 22]}},
+        {"run": run | {"partial": None}},
+        {"config": _MEDIA_CONFIG | {"iso_media_name": " "}},
+        {"results": {}},
+        {"results": [*rows, _row(19, "hmc_create_optical_media")]},
+        *({"results": rows[:n] + rows[n + 1 :]} for n in range(len(rows))),
+        *(
+            {"artifacts": {k: v for k, v in record.items() if k != key}}
+            for key in ("vmedia_repo_created", "vmedia_blank_name", *_SPLIT_RECORD)
+            if key != "vmedia_vg_uuid"
+        ),
+        *(
+            {"artifacts": record | change}
+            for change in (
+                {"vmedia_repo_created": 1},
+                {"vmedia_repo_created": True},  # It names no group.
+                {"vmedia_repo_created": True, "vmedia_vg_uuid": 7},
+                {"vmedia_repo_pending": " "},
+                {"vmedia_repo_pending": 7},
+                {"vmedia_powered_on": None},
+                {"vmedia_orig_boot_order": "/a"},
+                {"vmedia_orig_boot_order": [7]},
+            )
+        ),
+    ]
+    capsys.readouterr()
+    for sections in damage:
+        assert _recover_split_file(tmp_path, monkeypatch, run, **sections) == 2, (
+            sections
+        )
+        out = capsys.readouterr().out
+        assert "file is damaged" in out and "CLEAN" not in out, sections
+
+
+@pytest.mark.parametrize("subtasks", [[16, 17, 22], [2]])
+def test_a_repository_that_may_be_the_runs_is_never_offered_for_deletion(
+    tmp_path, monkeypatch, capsys, subtasks
+):
+    """The second file only restored the mark: it dispatched no media subtask."""
+    monkeypatch.setitem(_LPAR_CLEAN, "hmc_get_media_repository", {"name": "x"})
+    sections = {
+        "run": {"subtasks": subtasks, "group": None, "partial": False},
+        "artifacts": _media_artifacts(vmedia_repo_pending="vg-uuid-2"),
+        "results": [_row(16, "hmc_create_media_repository", "FAIL")],
+    }
+    assert _recover_media_file(tmp_path, monkeypatch, **sections) == 1
+    out = capsys.readouterr().out
+    assert "media repository unconfirmed" in out
+    assert "list-optical-media" in out and "--vg vg-uuid-2" in out
+    assert "delete-media-repo" not in out
+
+
+@pytest.mark.parametrize("saved_before", [True, False])
+def test_only_an_older_file_counts_a_row_as_a_claim(saved_before):
+    rows = [_row(16, "hmc_create_media_repository"), _row(22, "x")]
+    record = {} if saved_before else {"vmedia_repo_pending": None}
+    inputs = _inputs(_lpar_document([16, 17, 22], rows, **record))
+    assert inputs.repository_owned is saved_before
 
 
 def test_a_media_record_that_is_not_a_list_does_not_stop_the_other_checks(

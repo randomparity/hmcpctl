@@ -28,6 +28,8 @@ from live_test import config as live_config  # noqa: E402
 from live_test import http_fixture, observation, runner  # noqa: E402
 from live_test.arms import vmedia  # noqa: E402
 
+#: Subtasks 16 to 22, as a default run dispatches them.
+WHOLE_ARM = range(16, 23)
 SYSTEM = "sys-A"
 LPAR = "sys-A-lp3"
 LPAR_UUID = "0000AAAA-0000-4000-8000-000000000003"
@@ -35,7 +37,8 @@ VIOS = "0000AAAA-0000-4000-8000-000000000001"
 VIOS_ID = 1
 OTHER_VIOS = "0000AAAA-0000-4000-8000-000000000002"
 OTHER_LPAR = "0000AAAA-0000-4000-8000-000000000004"
-ROOTVG = "vg-root-uuid"
+ROOTVG = "0000AAAA-0000-4000-8000-000000000005"
+CONFIGURED_VG = "0000AAAA-0000-4000-8000-000000000006"
 SYSTEM_SCOPED = {"hmc_list_vios", "hmc_get_lpar", "hmc_lpar_summary"}
 OPERATOR_MEDIA = "operator_install.iso"
 DISK_MAPPING = ("vhost0/vtscsi0", LPAR_UUID, "VirtualDisk", "lp3_disk")
@@ -282,6 +285,11 @@ class FakeHMC:
             return "PASS", self.boot_order
         if tool == "hmc_power_on_lpar" and self.power_on_fails:
             return "FAIL", _failure("HMCError: boot job failed")
+        if "_power_" in tool:
+            self.lpar_state = "Running" if "_on_" in tool else "Not Activated"
+        if tool == "hmc_set_lpar_boot_order":
+            pending = " ".join(kwargs["devices"])
+            self.boot_order = self.boot_order | {"pending_boot_string": pending}
         if tool == "hmc_delete_media_repository":
             if self.media:
                 return "FAIL", _failure("HMCError: Cannot delete media repository")
@@ -307,7 +315,7 @@ def _make_arm(monkeypatch, tmp_path):
     )
     state = runner.RunState(config=config)
     hmc = FakeHMC(
-        configured_vg="vg-cfg-uuid", configured_name=config.vdisk_volume_group_name
+        configured_vg=CONFIGURED_VG, configured_name=config.vdisk_volume_group_name
     )
     monkeypatch.setattr(runner.RunState, "call", hmc.call)
     monkeypatch.setattr(state.iso_http_server, "start", lambda _config: None)
@@ -322,11 +330,6 @@ async def _run(state, *subtasks: int) -> None:
         if not marker:
             continue
         command = command.rsplit(")", 1)[0]
-        # The restored-ownership remedy asks the operator to choose a listed group.
-        if "<group: " in command:
-            before, _, rest = command.partition("<group: ")
-            _, _, after = rest.partition(">")
-            command = before + "selected-vg" + after
         tokens = shlex.split(command)
         root = get_command(cli.app)
         storage = root.commands["storage"]
@@ -383,7 +386,7 @@ async def test_the_arm_round_trips_a_blank_medium_and_leaves_the_vios_as_found(a
     state, hmc = arm
     before = hmc.snapshot()
 
-    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    await _run(state, *WHOLE_ARM)
 
     assert hmc.snapshot() == before
     for operation in (
@@ -406,7 +409,7 @@ async def test_the_arm_round_trips_a_blank_medium_and_leaves_the_vios_as_found(a
 async def test_the_arm_never_touches_the_operators_media_or_mapping(arm):
     state, hmc = arm
 
-    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    await _run(state, *WHOLE_ARM)
 
     touched = {kwargs.get("media_name") for _, kwargs in _mutations(hmc)}
     assert OPERATOR_MEDIA not in touched
@@ -423,7 +426,7 @@ async def test_the_arm_never_touches_the_operators_media_or_mapping(arm):
 async def test_without_an_iso_the_upload_and_boot_are_gaps_and_nothing_powers_on(arm):
     state, hmc = arm
 
-    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    await _run(state, *WHOLE_ARM)
 
     tools = {tool for tool, _ in hmc.calls}
     assert not {"hmc_upload_iso", "hmc_power_on_lpar", "hmc_power_off_lpar"} & tools
@@ -461,7 +464,7 @@ async def test_st16_creates_only_when_no_group_holds_a_repository(arm):
 
     assert [t for t, _ in _mutations(hmc)] == ["hmc_create_media_repository"]
     assert state.artifacts.vmedia_repo_created
-    assert state.artifacts.vmedia_vg_uuid == "vg-cfg-uuid"
+    assert state.artifacts.vmedia_vg_uuid == CONFIGURED_VG
     assert state.observations == []
 
 
@@ -514,6 +517,7 @@ async def test_st17_owned_repository_roundtrip_and_failed_restoration(
         state.config.vmedia_repository_size_mib,
     ]
     if restore_fails:
+        assert state.artifacts.vmedia_repo_pending == CONFIGURED_VG
         assert hmc.repository_vg is None
         assert not state.artifacts.vmedia_repo_created
         assert state.artifacts.vmedia_vg_uuid is None
@@ -1095,9 +1099,9 @@ async def test_a_restored_untagged_medium_name_is_never_removed(arm):
 @pytest.mark.asyncio
 async def test_restored_ownership_never_claims_an_existing_repository(arm):
     state, hmc = arm
-    hmc.repository_vg = "vg-cfg-uuid"
+    hmc.repository_vg = CONFIGURED_VG
     state.artifacts.vmedia_repo_created = True
-    state.artifacts.vg_uuid = "vg-cfg-uuid"
+    state.artifacts.vg_uuid = CONFIGURED_VG
     state.artifacts.vdisk_vg_name = state.config.vdisk_volume_group_name
 
     await _run(state, 16, 17, 22)
@@ -1229,7 +1233,7 @@ def _assert_media_calls_scoped(hmc, *required: str) -> None:
 async def test_the_round_trip_scopes_every_media_call_to_the_system(arm):
     state, hmc = arm
 
-    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    await _run(state, *WHOLE_ARM)
 
     _assert_media_calls_scoped(hmc, *MEDIA_TOOLS)
     mounts = [k["lpar_name_or_uuid"] for t, k in hmc.calls if "mount_optical" in t]
@@ -1342,7 +1346,7 @@ async def test_st16_selects_the_vios_that_lists_the_configured_group(with_iso, l
     hmc.replies["hmc_list_vios"] = ("PASS", listing)
     before = hmc.snapshot()
 
-    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    await _run(state, *WHOLE_ARM)
 
     assert state.artifacts.vios_uuid == VIOS
     assert state.artifacts.vios_partition_id == 1
@@ -1372,12 +1376,20 @@ async def test_st16_selects_the_vios_that_lists_the_configured_group(with_iso, l
         ({"hmc_list_vios": ("PASS", [_vios_entry(VIOS, None)])}, "no usable UUID"),
         ({"other_groups": UNREADABLE}, "volume groups of VIOS 2"),
         ({"other_groups": ("PASS", [{"uuid": "vg-other"}])}, "volume groups of VIOS 2"),
+        ({"other_groups": ("PASS", [None])}, "volume groups of VIOS 2"),
         ({"other_groups": "both"}, "2 of the system's 2 VIOSs"),
         ({"configured_name": "elsewhere"}, "0 of the system's 2 VIOSs"),
         ({"hmc_get_lpar": UNREADABLE}, "test partition"),
         ({"hmc_get_lpar": ("PASS", None)}, "test partition"),
         ({"hmc_get_lpar": ("PASS", _lpar_entry("sys-A-lp4"))}, "test partition"),
         ({"root_uuid": None, "repository_vg": None}, "incomplete"),
+        (
+            {
+                "hmc_list_vios": ("PASS", TWO_VIOS[1:]),
+                "hmc_list_volume_groups": ("PASS", [None]),
+            },
+            "incomplete",
+        ),
     ],
 )
 async def test_no_write_without_one_confirmed_target(with_iso, change, reason):
@@ -1391,7 +1403,7 @@ async def test_no_write_without_one_confirmed_target(with_iso, change, reason):
         else:
             setattr(hmc, name, value)
 
-    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    await _run(state, *WHOLE_ARM)
 
     assert _mutations(hmc) == []
     assert reason in str(state.results)
@@ -1881,7 +1893,7 @@ def test_the_core_route_has_one_selection_and_fresh_results(tmp_path, monkeypatc
     assert runner._prepare_selection(None, CORE, str(result)) == ([16, 18, 19, 22], [])
     for subtask, group, name in (
         (22, None, result.name),
-        (None, "vmedia", result.name),
+        (None, vmedia.BOOT_GROUP, result.name),
         (None, CORE, "test-results-vmedia.json"),
         (18, CORE, result.name),
     ):
@@ -1890,6 +1902,359 @@ def test_the_core_route_has_one_selection_and_fresh_results(tmp_path, monkeypatc
     result.with_name("test-results-vmedia-core-observations.json").write_text("{}")
     with pytest.raises(ValueError, match="Preserve prior"):
         runner._prepare_selection(None, CORE, str(result))
+
+
+# ---------------------------------------------------------------------------
+# Two integration groups, and a claim only for a create that passed (#2527)
+# ---------------------------------------------------------------------------
+
+REPOSITORY, BOOT = vmedia.REPOSITORY_GROUP, vmedia.BOOT_GROUP
+CREATE, DELETE = "hmc_create_media_repository", "hmc_delete_media_repository"
+
+
+def _without_repository(hmc) -> None:
+    hmc.repository_vg = None
+    hmc.media.clear()
+    hmc.mappings = {DISK_MAPPING}
+
+
+def _at_call(monkeypatch, hmc, tool: str, number: int, *, reply=None, done=False):
+    """Answer the *number*th call of *tool* with *reply*, or cancel the run there.
+
+    With *done* the HMC carries the call out first.
+    """
+    seen = 0
+
+    async def call(_state, client, name, **kwargs):
+        nonlocal seen
+        seen += name == tool
+        if name != tool or seen != number:
+            return await hmc.call(client, name, **kwargs)
+        if done:
+            await hmc.call(client, name, **kwargs)
+        else:
+            hmc.calls.append((name, kwargs))
+        if reply is None:
+            raise asyncio.CancelledError
+        return reply
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+
+
+def _saved_run(state, hmc, monkeypatch, tmp_path, group: str) -> tuple[int, Path]:
+    """Run *group* as the script does; its exit status (130 for cancelled) and file."""
+    results = tmp_path / f"test-results-{group}.json"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runner.evidence, "destination_is_ignored", lambda _path: True)
+    monkeypatch.setattr(http_fixture.IsoHttpServer, "start", lambda self, config: None)
+    run = runner.main(
+        None,
+        str(results),
+        group=group,
+        config=state.config,
+        hmc_config=offline_hmc_config(),
+    )
+    try:
+        return asyncio.run(run), results
+    except asyncio.CancelledError:
+        return 130, results
+
+
+def _recovered(hmc, monkeypatch, results: Path, capsys) -> tuple[int, str]:
+    """The exit status and the report of the recovery check on *results*."""
+    import live_test_recovery as recovery
+
+    async def call(tool, **arguments):
+        recovery.guard_read_only(tool, arguments)
+        return await hmc.call(None, tool, **arguments)
+
+    async def run_checks(checks, *, users=False):
+        return await recovery.check_run(call, checks, users=users)
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery, "_run_checks", run_checks)
+    capsys.readouterr()
+    return recovery.main(["--results", str(results)]), capsys.readouterr().out
+
+
+def test_the_whole_arm_is_no_group_and_its_parts_have_one_selection():
+    groups = runner.SUBTASK_GROUPS
+    assert vmedia.GROUP not in groups
+    assert groups[REPOSITORY] == [16, 17, 22]
+    assert groups[BOOT] == [16, 20, 21, 22]
+    assert groups["vmedia-media-change"] == [16, 71, 22]
+    assert groups["all"][16:23] == list(WHOLE_ARM)
+    assert runner._selected_tasks(None, None)[16:23] == list(WHOLE_ARM)
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_the_repository_group_needs_a_vios_without_one(
+    arm, monkeypatch, tmp_path, capsys, exists
+):
+    state, hmc = arm
+    if not exists:
+        _without_repository(hmc)
+    before = hmc.snapshot()
+
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+
+    assert status == int(exists)
+    assert hmc.snapshot() == before
+    assert [tool for tool, _ in _mutations(hmc)] == (
+        [] if exists else [CREATE, DELETE] * 3
+    )
+    # The operator's repository, or one made later in the same group, is not the run's.
+    hmc.repository_vg = CONFIGURED_VG
+    assert _recovered(hmc, monkeypatch, results, capsys)[0] == 0
+
+
+@pytest.mark.parametrize("powered", ["off", "on"])
+def test_the_boot_group_boots_and_leaves_the_partition_off(
+    with_iso, monkeypatch, tmp_path, capsys, powered
+):
+    state, hmc = with_iso
+    before = hmc.snapshot(), hmc.boot_order
+    if powered == "on":
+        hmc.lpar_state = "Running"
+
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)
+
+    assert status == 0
+    assert (hmc.snapshot(), hmc.boot_order) == before
+    tools = [tool for tool, _ in _mutations(hmc)]
+    assert "hmc_power_on_lpar" in tools and not {CREATE, DELETE} & set(tools)
+    saved = json.loads(results.read_text())
+    operations = {row["tool"] for row in saved["results"] if row["subtask"] == 21}
+    assert {"hmc_list_storage_mappings", "hmc_list_optical_mappings"} <= {
+        name.split(" ")[0] for name in operations
+    }
+    assert not saved["artifacts"]["vmedia_powered_on"]
+    assert _recovered(hmc, monkeypatch, results, capsys)[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"repository_vg": None}, "0 volume groups"),
+        ({"second_holder": True}, "2 volume groups"),
+        ({"repository_read_fails": True}, "could not be read"),
+        ({"iso_path": "absent.iso"}, "no ISO"),
+        ({"protected_lpar_names": (LPAR,)}, "is protected"),
+        ({"media": {}, "listing_fails": True}, "cannot confirm the ISO name"),
+    ],
+)
+def test_a_boot_group_that_cannot_boot_writes_nothing_and_fails(
+    with_iso, monkeypatch, tmp_path, change, reason
+):
+    state, hmc = with_iso
+    for name, value in change.items():
+        if hasattr(hmc, name):
+            setattr(hmc, name, value)
+        else:
+            state.config = replace(state.config, **{name: value})
+
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)
+
+    assert status == 1
+    assert _mutations(hmc) == []
+    assert reason in results.read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("made", [False, True])
+@pytest.mark.parametrize("passed", [False, True])
+async def test_only_a_create_that_passed_claims_the_repository(
+    arm, monkeypatch, made, passed
+):
+    state, hmc = arm
+    _without_repository(hmc)
+    if not passed:
+        reply = ("FAIL", _failure("HMCError: HTTP 500"))
+        _at_call(monkeypatch, hmc, CREATE, 1, reply=reply, done=made)
+    elif not made:
+        # The create passed, and the read after it fails.
+        _at_call(monkeypatch, hmc, "hmc_get_media_repository", 3, reply=UNREADABLE)
+
+    await _run(state, 16)
+
+    assert state.artifacts.vmedia_repo_created is passed
+    assert state.artifacts.vmedia_repo_pending == (None if passed else CONFIGURED_VG)
+    assert state.vmedia_targets_confirmed is (passed and made)
+    (row,) = [r for r in state.results if r["tool"] == CREATE]
+    assert ("list-optical-media" in row.get("note", "")) is not passed
+
+    await _run(state, 17, 18, 19, 20, 22)
+
+    assert (hmc.repository_vg is None) is (passed or not made)
+    if not passed:
+        assert [tool for tool, _ in _mutations(hmc)] == [CREATE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "number", "left", "claimed"),
+    [
+        (DELETE, 1, [CREATE], True),
+        (CREATE, 2, [CREATE, DELETE], False),
+        (DELETE, 2, [CREATE, DELETE, CREATE], True),
+        ("hmc_get_media_repository", 5, [CREATE, DELETE, CREATE, DELETE], True),
+        (CREATE, 3, [CREATE, DELETE, CREATE, DELETE], False),
+    ],
+)
+async def test_st17_stops_at_the_first_failed_write(
+    arm, monkeypatch, tool, number, left, claimed
+):
+    state, hmc = arm
+    _without_repository(hmc)
+    _at_call(monkeypatch, hmc, tool, number, reply=UNREADABLE)
+
+    await _run(state, 16, 17)
+
+    tools = [name for name, _ in _mutations(hmc)]
+    assert tools == [*left, *([tool] if tool in MUTATIONS else [])]
+    artifacts = state.artifacts
+    assert artifacts.vmedia_repo_created is claimed
+    assert artifacts.vmedia_vg_uuid == (CONFIGURED_VG if claimed else None)
+    assert artifacts.vmedia_repo_pending == (None if claimed else CONFIGURED_VG)
+    rows = [r["tool"] for r in state.results if r["subtask"] == 17]
+    assert sorted(rows) == sorted(vmedia._ST17_ROWS)
+
+    await _run(state, 18, 20, 22)
+
+    assert (DELETE in [name for name, _ in _mutations(hmc)][len(tools) :]) is claimed
+    assert hmc.repository_vg is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", [None, BOOT])
+@pytest.mark.parametrize(
+    ("claim", "holder", "pending"),
+    [
+        (CONFIGURED_VG, CONFIGURED_VG, CONFIGURED_VG),
+        (CONFIGURED_VG.lower(), CONFIGURED_VG, CONFIGURED_VG.lower()),
+        (CONFIGURED_VG, ROOTVG, None),
+        (None, ROOTVG, ROOTVG),
+    ],
+)
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_st16_settles_a_restored_claim_in_its_own_group(
+    with_iso, group, claim, holder, pending, claimed
+):
+    state, hmc = with_iso
+    state.group = group
+    hmc.repository_vg = holder
+    if claimed:
+        state.artifacts.vmedia_repo_created = True
+        state.artifacts.vmedia_vg_uuid = claim
+    else:
+        state.artifacts.vmedia_repo_pending = claim
+        pending = pending and claim
+
+    await _run(state, 16)
+
+    assert not state.artifacts.vmedia_repo_created
+    assert state.artifacts.vmedia_repo_pending == pending
+    assert state.artifacts.vmedia_vg_uuid == holder
+    assert bool(_manual(state)) is bool(pending)
+
+    await _run(state, 22)
+
+    assert not {CREATE, DELETE} & {tool for tool, _ in hmc.calls}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["hmc_list_volume_groups", "hmc_get_media_repository"])
+async def test_an_interrupted_st16_keeps_the_group_of_recorded_media(
+    arm, monkeypatch, tool
+):
+    state, hmc = arm
+    _left_behind(state, hmc)
+    _at_call(monkeypatch, hmc, tool, 1)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run(state, 16)
+
+    assert state.artifacts.vmedia_vg_uuid == ROOTVG
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("record", "reason"),
+    [
+        ({}, "did not create the repository"),
+        ({"vmedia_repo_created": True}, "could not be confirmed"),
+        ({"vmedia_repo_pending": CONFIGURED_VG}, "may be the run's"),
+    ],
+)
+async def test_st22_says_why_it_kept_the_repository(arm, record, reason):
+    state, hmc = arm
+    hmc.repository_vg = CONFIGURED_VG
+    state.artifacts.vios_uuid = VIOS
+    for name, value in record.items():
+        setattr(state.artifacts, name, value)
+
+    await _run(state, 22)
+
+    (row,) = [r for r in state.results if r["tool"] == DELETE]
+    assert row["status"] == "SKIP" and reason in row["note"]
+    assert _mutations(hmc) == []
+
+
+@pytest.mark.parametrize("done", [False, True])
+@pytest.mark.parametrize(
+    ("tool", "number"),
+    [(CREATE, 1), (DELETE, 1), (CREATE, 2), (DELETE, 2), (CREATE, 3)],
+)
+def test_recovery_reads_an_interrupted_repository_change(
+    arm, monkeypatch, tmp_path, capsys, tool, number, done
+):
+    state, hmc = arm
+    _without_repository(hmc)
+    _at_call(monkeypatch, hmc, tool, number, done=done)
+
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+    assert status == 130
+
+    code, report = _recovered(hmc, monkeypatch, results, capsys)
+    assert code == 2 and "file is damaged" not in report
+    # Only a repository whose create returned PASS gets a delete command.
+    assert ("media repository left" in report) is (tool == DELETE and not done)
+    assert ("delete-media-repo" in report) is (tool == DELETE and not done)
+    assert ("media repository unconfirmed" in report) is (tool == CREATE and done)
+
+
+@pytest.mark.parametrize(
+    ("tool", "number", "done", "found"),
+    [
+        ("hmc_upload_iso", 1, True, set()),
+        ("hmc_power_on_lpar", 1, True, {"test partition running", "boot string drift"}),
+        (
+            "hmc_power_off_lpar",
+            1,
+            False,
+            {"test partition running", "boot string drift"},
+        ),
+        ("hmc_set_lpar_boot_order", 1, True, {"boot string drift"}),
+        ("hmc_set_lpar_boot_order", 2, False, {"boot string drift"}),
+        ("hmc_set_lpar_boot_order", 2, True, set()),
+    ],
+)
+def test_recovery_reads_an_interrupted_boot_test(
+    with_iso, monkeypatch, tmp_path, capsys, tool, number, done, found
+):
+    state, hmc = with_iso
+    hmc.boot_order = hmc.boot_order | {"pending_boot_string": BOOT_LAN}
+    _at_call(monkeypatch, hmc, tool, number, done=done)
+
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)
+    assert status == 130
+
+    code, report = _recovered(hmc, monkeypatch, results, capsys)
+    assert code == 2 and "file is damaged" not in report
+    classes = {"test partition running", "boot string drift"}
+    assert {name for name in classes if name in report} == found
+    assert "run media left" in report  # The ISO is there until subtask 22.
+    assert "media repository" not in report
 
 
 def test_every_registered_vmedia_stage_is_covered_here():
@@ -1903,9 +2268,7 @@ def test_every_registered_vmedia_stage_is_covered_here():
         runner.vmedia_teardown,
     }
 
-    assert {
-        runner.SUBTASKS[number] for number in runner.SUBTASK_GROUPS["vmedia"]
-    } == covered
+    assert {runner.SUBTASKS[number] for number in WHOLE_ARM} == covered
 
 
 def test_iso_http_fixture_serves_only_the_iso_once_and_releases_socket(
@@ -2243,7 +2606,7 @@ async def test_st18_upload_restores_original_iso_policy(
 @pytest.mark.asyncio
 async def test_restored_media_has_no_phantom_core_skips(with_iso):
     state, _ = with_iso
-    await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+    await _run(state, *WHOLE_ARM)
     assert any(
         "uploaded-media-listed" in o["observation"]["assertions"]
         for o in state.observations

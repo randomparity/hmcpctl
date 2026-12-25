@@ -14,7 +14,9 @@ removes an adapter: any adapter or mapping a round trip leaves different from it
 baseline is a manual-recovery row.
 
 The release route, group `vmedia-core` (#2526), uses a repository that already exists and
-never writes one, a boot order or a power state.
+never writes one, a boot order or a power state. Two integration groups run the rest (#2527):
+`vmedia-repository` the lifecycle of a repository that the run creates, and `vmedia-boot` the
+boot from the uploaded ISO. A repository is the run's only when its own create returned PASS.
 """
 
 from __future__ import annotations
@@ -61,11 +63,18 @@ if TYPE_CHECKING:
     from live_test.runner import RunState
 
 
+#: The arm's name in a release plan. No runner group has it (#2527).
 GROUP = "vmedia"
 #: The release route: ST16's discovery, the upload, the blank medium and their cleanup.
 CORE_GROUP = "vmedia-core"
 CORE_RESULT = "test-results-vmedia-core.json"
 CORE_TASKS = (16, 18, 19, 22)
+#: The repository lifecycle, on a VIOS that has no media repository.
+REPOSITORY_GROUP = "vmedia-repository"
+REPOSITORY_TASKS = (16, 17, 22)
+#: The boot test and the mapping listings, on a VIOS that has one media repository.
+BOOT_GROUP = "vmedia-boot"
+BOOT_TASKS = (16, 20, 21, 22)
 
 REPOSITORY_SCENARIO = "st16-repository-read"
 UPLOAD_SCENARIO = "st18-iso-upload"
@@ -92,6 +101,15 @@ _EARLIER_MEDIUM = (
     "the file (live_test_runner.py 22 --results-file <file>) and the recovery check again"
 )
 _UNCONFIRMED = "ST16 did not confirm the VIOS, the test partition and the repository"
+_CLAIM_KEPT = (
+    "the recorded claim on the repository could not be confirmed, so the repository is "
+    "kept; run the recovery check on this results file"
+)
+#: A run without a file of its own restores one of the two named files.
+_MOVE_ASIDE = (
+    "move aside this run's results file, test-results-vmedia.json and "
+    "test-results-round2.json"
+)
 _TARGET_ROW = "vmedia targets"
 
 
@@ -106,6 +124,28 @@ def _owns_repository(state: RunState) -> bool:
         state.artifacts.vmedia_repo_created
         and vg is not None
         and state.artifacts.vmedia_vg_uuid == vg
+    )
+
+
+def _pending_note(state: RunState, why: str) -> str:
+    """What to do about a repository that may be the run's; never how to delete it."""
+    artifacts = state.artifacts
+    return (
+        f"MANUAL RECOVERY REQUIRED: {why}. A repository in volume group "
+        f"{artifacts.vmedia_repo_pending} may be the run's, and nothing deletes it. When "
+        f"you know who made it, {_MOVE_ASIDE}. List its media first "
+        f"(hmcpctl storage list-optical-media {shlex.quote(str(artifacts.vios_uuid))} --vg "
+        f"{shlex.quote(str(artifacts.vmedia_repo_pending))} --system "
+        f"{shlex.quote(state.config.system_name)})"
+    )
+
+
+def incomplete(group: str | None, rows: list[dict[str, Any]]) -> bool:
+    """Whether a run of one of this arm's groups left out a step the group is for."""
+    if group in (CORE_GROUP, REPOSITORY_GROUP):
+        return any(row["status"] == "SKIP" for row in rows)
+    return group == BOOT_GROUP and not any(
+        row["tool"] == "hmc_power_on_lpar" and row["status"] == "PASS" for row in rows
     )
 
 
@@ -326,8 +366,7 @@ def _require_recorded(
         f"this run or the saved results it restored recorded {what} "
         f"{recorded or '(missing)'}, but the configured one is {found}. Run "
         "scripts/live_test_recovery.py on the earlier run's file or its copy. "
-        f"{advice} move aside this run's results file, test-results-vmedia.json and "
-        "test-results-round2.json, then rerun"
+        f"{advice} {_MOVE_ASIDE}, then rerun"
     )
 
 
@@ -418,25 +457,32 @@ async def _repository_holders(
     return holders
 
 
-def _drop_restored_ownership(
-    state: RunState, holders: list[tuple[str, object]]
-) -> None:
-    """Never claim an existing repository; say so when a document had claimed it."""
+def _settle_restored_claim(state: RunState, holders: list[tuple[str, object]]) -> None:
+    """Turn what a restored file claims into a pending mark, or drop it.
+
+    A repository found before this run's own create is never the run's. The mark stays on
+    the group that the file named, and only while that group holds a repository.
+    """
     artifacts = state.artifacts
+    recorded = artifacts.vmedia_repo_pending
     if artifacts.vmedia_repo_created:
-        groups = ", ".join(uuid for uuid, _ in holders)
+        # An older arm could save a claim that names no group.
+        recorded = artifacts.vmedia_vg_uuid or (holders[0][0] if holders else None)
+    held = any(same_resource(recorded, uuid) for uuid, _ in holders)
+    artifacts.vmedia_repo_created = False
+    artifacts.vmedia_repo_pending = recorded if held else None
+    if held:
         state.record(
             16,
             "hmc_get_media_repository (restored ownership)",
             "FAIL",
             None,
-            "MANUAL RECOVERY REQUIRED: a restored document recorded the repository "
-            f"as this arm's; it is no longer treated as owned. If an earlier run "
-            f"created it, delete it by hand (hmcpctl storage delete-media-repo "
-            f"{shlex.quote(str(artifacts.vios_uuid))} --vg <group: {groups}> --system "
-            f"{shlex.quote(state.config.system_name)})",
+            _pending_note(
+                state,
+                "a restored document recorded the repository as an earlier run's; it is "
+                "no longer treated as owned",
+            ),
         )
-    artifacts.vmedia_repo_created = False
 
 
 def _record_repository_read(state: RunState, data: object) -> None:
@@ -455,14 +501,59 @@ def _record_repository_read(state: RunState, data: object) -> None:
     )
 
 
+async def _create_repository(
+    client: Client, state: RunState, subtask: int, row: str, vg: str, size_mib: int
+) -> bool:
+    """Create the repository. Only a PASS claims it; any other end leaves it pending."""
+    artifacts = state.artifacts
+    artifacts.vmedia_repo_created, artifacts.vmedia_repo_pending = False, vg
+    st, data = await state.call(
+        client,
+        "hmc_create_media_repository",
+        vios_name_or_uuid=artifacts.vios_uuid,
+        vg_uuid=vg,
+        size_mib=size_mib,
+    )
+    if st != "PASS":
+        note = _pending_note(state, "the create did not return success")
+        state.record(subtask, row, st, data, note)
+        return False
+    artifacts.vmedia_repo_created, artifacts.vmedia_repo_pending = True, None
+    artifacts.vmedia_vg_uuid = vg
+    state.vmedia_created_here = True
+    state.record(subtask, row, st, data)
+    return True
+
+
+async def _repository_reads(
+    client: Client, state: RunState, subtask: int, row: str, vg: str, *, present: bool
+) -> bool:
+    """Whether a read of *vg* passed and shows the repository *present*, or gone."""
+    st, data = await state.call(
+        client,
+        "hmc_get_media_repository",
+        vios_name_or_uuid=state.artifacts.vios_uuid,
+        vg_uuid=vg,
+    )
+    if st != "PASS" or bool(data) is present:
+        state.record(subtask, row, st, data)
+        return st == "PASS"
+    found = "still has a" if data else "has no"
+    state.record(subtask, row, "FAIL", data, f"the volume group {found} repository")
+    return False
+
+
 async def _create_vmedia_repository(
     client: Client, state: RunState, data: object, repo_size_mib: int
-) -> None:
-    """Create the repository in the configured group, which must have the space."""
+) -> str | None:
+    """Create the repository in the configured group, which must have the space.
+
+    Returns the group once the repository was created and reads back.
+    """
     dependents = ("hmc_create_media_repository", "hmc_get_media_repository")
     group = resolve_configured_volume_group(state, 16, data, dependents)
     if group is None:
-        return
+        return None
     free_mib = group.free_space_mib
     print(f"  VG UUID: {group.uuid}  free space: {free_mib} MiB")
     if free_mib is not None and free_mib < repo_size_mib:
@@ -472,32 +563,17 @@ async def _create_vmedia_repository(
                 name,
                 f"insufficient free space: {free_mib} MiB < {repo_size_mib} MiB",
             )
-        return
-    artifacts = state.artifacts
-    st, created = await state.call(
-        client,
-        "hmc_create_media_repository",
-        vios_name_or_uuid=artifacts.vios_uuid,
-        vg_uuid=group.uuid,
-        size_mib=repo_size_mib,
+        return None
+    created = await _create_repository(
+        client, state, 16, "hmc_create_media_repository", group.uuid, repo_size_mib
     )
-    state.record(16, "hmc_create_media_repository", st, created)
-    st, read = await state.call(
-        client,
-        "hmc_get_media_repository",
-        vios_name_or_uuid=artifacts.vios_uuid,
-        vg_uuid=group.uuid,
-    )
-    state.record(16, "hmc_get_media_repository (post-create)", st, read)
-    if st == "PASS" and read:
-        # Owned once it reads back, whatever the create call returned.
-        artifacts.vmedia_repo_created = True
-        artifacts.vmedia_vg_uuid = group.uuid
-        print("  ✅ Repository created — vmedia_repo_created=True")
+    row = "hmc_get_media_repository (post-create)"
+    reads = await _repository_reads(client, state, 16, row, group.uuid, present=True)
+    return group.uuid if created and reads else None
 
 
 async def _find_repository(client: Client, state: RunState) -> None:
-    """The release route's ST16: confirm the targets and one repository by reading alone."""
+    """ST16 of the release route and the boot group: confirm one repository by reading."""
     print("\n=== ST16: Media Repository Discovery (read only) ===")
     artifacts = state.artifacts
     state.vmedia_targets_confirmed = False
@@ -511,6 +587,7 @@ async def _find_repository(client: Client, state: RunState) -> None:
         holders = await _repository_holders(client, state, groups)
         if holders is None:
             raise _Refused("a volume group's media repository could not be read")
+        _settle_restored_claim(state, holders)
         if len(holders) != 1:
             raise _Refused(
                 f"{len(holders)} volume groups of the VIOS hold a media repository, and "
@@ -529,7 +606,7 @@ async def _find_repository(client: Client, state: RunState) -> None:
 
 
 async def vmedia_bootstrap_and_create_repo(client: Client, state: RunState) -> None:
-    if state.group == CORE_GROUP:
+    if state.group in (CORE_GROUP, BOOT_GROUP):
         return await _find_repository(client, state)
     print("\n=== ST16: Media Repository Discovery (create only when absent) ===")
     artifacts = state.artifacts
@@ -545,13 +622,12 @@ async def vmedia_bootstrap_and_create_repo(client: Client, state: RunState) -> N
         ):
             state.skip(16, name, "the media targets are not confirmed")
         return
-    # Re-derived every run: a restored document's group may no longer hold it.
-    recorded, artifacts.vmedia_vg_uuid = artifacts.vmedia_vg_uuid, None
-    await _find_or_create_repository(client, state)
-    state.vmedia_targets_confirmed = artifacts.vmedia_vg_uuid is not None
-    if not state.vmedia_targets_confirmed and run_media_names(state):
-        # Only ST22 and recovery use it, to reach the media still recorded.
-        artifacts.vmedia_vg_uuid = recorded
+    # Re-derived every run, because a restored document's group may no longer hold it. The
+    # recorded one stays until then: ST22 and recovery need it for what is still on record.
+    found = await _find_or_create_repository(client, state)
+    state.vmedia_targets_confirmed = found is not None
+    if found or not (artifacts.vmedia_repo_created or run_media_names(state)):
+        artifacts.vmedia_vg_uuid = found
 
 
 async def _volume_groups(
@@ -573,31 +649,30 @@ async def _volume_groups(
     return groups, data
 
 
-async def _find_or_create_repository(client: Client, state: RunState) -> None:
+async def _find_or_create_repository(client: Client, state: RunState) -> str | None:
+    """The one volume group whose repository this step read, or None."""
     groups, data = await _volume_groups(client, state)
     if groups is None:
         for name in ("hmc_create_media_repository", "hmc_get_media_repository"):
             state.skip(16, name, "volume group listing failed or is incomplete")
-        return
+        return None
     holders = await _repository_holders(client, state, groups)
-    if holders:
-        # A repository found before this invocation's own create is never the run's,
-        # whatever a restored document recorded.
-        _drop_restored_ownership(state, holders)
     if holders is None:
         state.skip(16, "hmc_create_media_repository", "a repository read failed")
-    elif len(holders) > 1:
+        return None
+    _settle_restored_claim(state, holders)
+    if len(holders) > 1:
         for name in ("hmc_create_media_repository", "hmc_get_media_repository"):
             state.skip(16, name, f"{len(holders)} groups report a repository")
-    elif holders:
+        return None
+    if holders:
         uuid, repository = holders[0]
         _record_repository_read(state, repository)
-        state.artifacts.vmedia_vg_uuid = uuid
         state.skip(16, "hmc_create_media_repository", _REPOSITORY_EXISTS)
-    else:
-        await _create_vmedia_repository(
-            client, state, data, state.config.vmedia_repository_size_mib
-        )
+        return uuid
+    return await _create_vmedia_repository(
+        client, state, data, state.config.vmedia_repository_size_mib
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -605,100 +680,75 @@ async def _find_or_create_repository(client: Client, state: RunState) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def vmedia_short_repo_lifecycle(client: Client, state: RunState) -> None:
-    config = state.config
-    artifacts = state.artifacts
-    print("\n=== ST17: Short Repository Lifecycle (no ISO) ===")
+_ST17_ROWS = (
+    "hmc_delete_media_repository (main)",
+    "hmc_create_media_repository (small)",
+    "hmc_get_media_repository (small)",
+    "hmc_list_optical_media (empty)",
+    "hmc_delete_media_repository (small)",
+    "hmc_get_media_repository (confirm gone)",
+    "hmc_create_media_repository (restore main)",
+)
+(
+    _DELETE_MAIN,
+    _CREATE_SMALL,
+    _READ_SMALL,
+    _LIST_SMALL,
+    _DELETE_SMALL,
+    _READ_GONE,
+    _RESTORE,
+) = _ST17_ROWS
 
-    reason = (
+
+async def _cycle_repository(client: Client, state: RunState, vg: str) -> str | None:
+    """Replace the run's repository with a small one and back; why it stopped, or None."""
+    config, artifacts = state.config, state.artifacts
+    vios = artifacts.vios_uuid
+    st, data = await state.call(
+        client, "hmc_delete_media_repository", vios_name_or_uuid=vios, vg_uuid=vg
+    )
+    state.record(17, _DELETE_MAIN, st, data)
+    if st != "PASS":
+        return "the main repository was not deleted"
+    artifacts.vmedia_repo_created = False
+    size = config.vmedia_short_repository_size_mib
+    if not await _create_repository(client, state, 17, _CREATE_SMALL, vg, size):
+        return "the small repository was not created"
+    await _repository_reads(client, state, 17, _READ_SMALL, vg, present=True)
+    st, data = await state.call(
+        client, "hmc_list_optical_media", vios_name_or_uuid=vios, vg_uuid=vg
+    )
+    state.record(17, _LIST_SMALL, st, data)
+    st, data = await state.call(
+        client, "hmc_delete_media_repository", vios_name_or_uuid=vios, vg_uuid=vg
+    )
+    state.record(17, _DELETE_SMALL, st, data)
+    if st != "PASS":
+        return "the small repository was not deleted"
+    if not await _repository_reads(client, state, 17, _READ_GONE, vg, present=False):
+        return "the small repository may still be there"
+    artifacts.vmedia_repo_created = False
+    size = config.vmedia_repository_size_mib
+    if not await _create_repository(client, state, 17, _RESTORE, vg, size):
+        return "the main repository was not restored"
+    return None
+
+
+async def vmedia_short_repo_lifecycle(client: Client, state: RunState) -> None:
+    print("\n=== ST17: Short Repository Lifecycle (no ISO) ===")
+    first = len(state.results)
+    stopped = (
         await _not_ready(client, state, 17) if _owns_repository(state) else _NOT_OWNED
     )
-    if reason:
-        for name in [
-            "hmc_delete_media_repository (main)",
-            "hmc_create_media_repository (small)",
-            "hmc_get_media_repository (small)",
-            "hmc_list_optical_media (empty)",
-            "hmc_delete_media_repository (small)",
-            "hmc_get_media_repository (confirm gone)",
-            "hmc_create_media_repository (restore main)",
-        ]:
-            state.skip(17, name, reason)
-        return
-
-    vios = artifacts.vios_uuid
-    vg = configured_vg_uuid(state)
-
-    # Step 2 — Delete the ST16 main repository
-    st, data = await state.call(
-        client,
-        "hmc_delete_media_repository",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-    )
-    state.record(17, "hmc_delete_media_repository (main)", st, data)
-
-    # Step 3 — Create small repository
-    st, data = await state.call(
-        client,
-        "hmc_create_media_repository",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-        size_mib=config.vmedia_short_repository_size_mib,
-    )
-    state.record(17, "hmc_create_media_repository (small)", st, data)
-
-    # Step 4 — Verify small repository
-    st, data = await state.call(
-        client,
-        "hmc_get_media_repository",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-    )
-    state.record(17, "hmc_get_media_repository (small)", st, data)
-
-    # Step 5 — List optical media (must be empty)
-    st, data = await state.call(
-        client,
-        "hmc_list_optical_media",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-    )
-    state.record(17, "hmc_list_optical_media (empty)", st, data)
-
-    # Step 6 — Delete small repository
-    st, data = await state.call(
-        client,
-        "hmc_delete_media_repository",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-    )
-    state.record(17, "hmc_delete_media_repository (small)", st, data)
-
-    # Step 7 — Confirm gone
-    st, data = await state.call(
-        client,
-        "hmc_get_media_repository",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-    )
-    state.record(17, "hmc_get_media_repository (confirm gone)", st, data)
-
-    # Step 8 — Re-create main repository for subsequent sub-tasks
-    st, data = await state.call(
-        client,
-        "hmc_create_media_repository",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-        size_mib=config.vmedia_repository_size_mib,
-    )
-    state.record(17, "hmc_create_media_repository (restore main)", st, data)
-    if st == "PASS":
-        artifacts.vmedia_repo_created = True
-    else:
-        artifacts.vmedia_repo_created = False
-        artifacts.vmedia_vg_uuid = None
-        print("  ⚠  Failed to restore main repository — ST18–ST22 may be skipped")
+    if stopped is None:
+        vg = cast(str, configured_vg_uuid(state))
+        stopped = await _cycle_repository(client, state, vg)
+        if not state.artifacts.vmedia_repo_created:
+            state.artifacts.vmedia_vg_uuid = None  # ST18 to ST20 have no repository.
+    reached = {row["tool"] for row in state.results[first:]}
+    for name in _ST17_ROWS:
+        if stopped and name not in reached:
+            state.skip(17, name, stopped)
 
 
 # ---------------------------------------------------------------------------
@@ -1677,6 +1727,7 @@ async def _configure_boot_order(
 async def _run_boot_probe(client: Client, state: RunState) -> None:
     """Boot the test partition, report its state, and power it off again."""
     config = state.config
+    state.artifacts.vmedia_powered_on = True  # Recovery needs it if the reply is lost.
     status, data = await state.call(
         client,
         "hmc_power_on_lpar",
@@ -1708,6 +1759,8 @@ async def _run_boot_probe(client: Client, state: RunState) -> None:
         wait=True,
     )
     state.record(20, "hmc_power_off_lpar (post-boot)", status, data)
+    if status == "PASS":
+        state.artifacts.vmedia_powered_on = False
 
 
 async def _restore_boot_configuration(
@@ -2147,15 +2200,15 @@ async def _remove_repository(
         data,
         [_REPOSITORY_ALREADY_GONE],
     )
-    if st == "PASS":
+    if await _repository_reads(client, state, 22, _READ_GONE, vg, present=False):
         state.artifacts.vmedia_repo_created = False
-    st, data = await state.call(
-        client,
-        "hmc_get_media_repository",
-        vios_name_or_uuid=vios,
-        vg_uuid=vg,
-    )
-    state.record(22, "hmc_get_media_repository (confirm gone)", st, data)
+
+
+def _kept_reason(state: RunState) -> str:
+    """Why ST22 deletes no repository."""
+    if state.artifacts.vmedia_repo_pending:
+        return _pending_note(state, "no create of the run returned success")
+    return _CLAIM_KEPT if state.artifacts.vmedia_repo_created else _NOT_OWNED
 
 
 async def _remove_leftovers(client: Client, state: RunState) -> None:
@@ -2192,7 +2245,7 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
     )
     await _restore_teardown_boot_order(client, state, partition)
     if not artifacts.vios_uuid:
-        if owned or artifacts.vmedia_repo_created:
+        if owned or artifacts.vmedia_repo_created or artifacts.vmedia_repo_pending:
             state.record(
                 22,
                 _TARGET_ROW,
@@ -2218,9 +2271,11 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
         if name and name not in owned:
             # Not a name this arm generates (an older arm recorded it): never removed.
             _forget_run_media(state, name)
-    # A repository claim that ST16 could not check again is left for recovery.
+    # A restored repository claim that ST16 could not check again is left for recovery.
     vg = configured_vg_uuid(state)
-    claimed = _owns_repository(state) and state.vmedia_targets_confirmed is not False
+    claimed = _owns_repository(state) and (
+        state.vmedia_created_here or state.vmedia_targets_confirmed is not False
+    )
     vios = bool(owned or claimed) and await _confirmed(
         state, _recorded_vios_listed(client, state)
     )
@@ -2242,7 +2297,7 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
     if claimed and vios and vg is not None:
         await _remove_repository(client, state, artifacts.vios_uuid, vg)
     else:
-        state.skip(22, "hmc_delete_media_repository", _NOT_OWNED)
+        state.skip(22, "hmc_delete_media_repository", _kept_reason(state))
 
     st, data = await state.call(
         client, "hmc_list_volume_groups", vios_name_or_uuid=artifacts.vios_uuid

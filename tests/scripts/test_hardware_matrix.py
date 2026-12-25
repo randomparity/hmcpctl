@@ -764,6 +764,17 @@ def test_qualification_refuses_a_git_metadata_root(monkeypatch, candidate, capsy
     assert "select the tested checkout" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("arm", ["vmedia-repository", "vmedia-boot"])
+def test_a_release_plan_cannot_name_a_media_integration_group(
+    monkeypatch, candidate, arm
+):
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    selected = dict(plan(sha), arms=[arm])
+    with pytest.raises(matrix.MatrixError, match="unsupported named arm"):
+        matrix.validate_plan(selected, root, sha)
+
+
 @pytest.mark.parametrize("target", ["plan", "matrix", "history", "live"])
 def test_unicode_scenario_digits_are_rejected_before_persistence(
     monkeypatch, candidate, target
@@ -1903,10 +1914,16 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             matrix.qualify(selected, invalid, root)
     assert "unfiltered" not in json.dumps(coverage)
 
-    for arm in ("dedicated", "lpar-power", "vmedia"):
+    for arm, group, reason in (
+        ("dedicated", "dedicated", "full dedicated"),
+        ("lpar-power", "lpar-power", "full lpar-power"),
+        ("vmedia", "vmedia", "vmedia cannot"),
+        ("vmedia", "vmedia-repository", "vmedia-repository cannot"),
+        ("vmedia", "vmedia-boot", "vmedia-boot cannot"),
+    ):
         full = copy.deepcopy(matrices)
-        full[list(states).index(arm)]["group"] = arm
-        with pytest.raises(matrix.MatrixError, match=f"full {arm}"):
+        full[list(states).index(arm)]["group"] = group
+        with pytest.raises(matrix.MatrixError, match=reason):
             matrix.qualify(selected, full, root)
     for field, value in (
         ("group", "partition-profiles"),

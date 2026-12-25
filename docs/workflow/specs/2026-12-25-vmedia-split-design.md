@@ -23,7 +23,8 @@ lists the mappings on that VIOS and moves with it.
 The full group goes. ST18 and ST19 are the release route, a default or `all` run still dispatches
 16 to 22 in order, and #2484 kept its full group only because no other group ran that test.
 Keeping it would leave a third way to run the same subtasks. `vmedia` stays the name of the arm in
-a release plan, and saved `vmedia` files stay recoverable.
+a release plan, and saved `vmedia` files stay recoverable. This replaces the line of the #2526
+design that keeps the full group.
 
 ## Ownership
 
@@ -45,7 +46,8 @@ new artifact that names a volume group whose repository may be the run's.
   then to move aside every saved file that the runner may restore: the run's own,
   `test-results-vmedia.json` and `test-results-round2.json`.
 - ST16 settles a restored claim by the last two rows in both of its forms, read-only and creating,
-  before it records the group it found. So a claim never moves to a repository in another group.
+  before it records the group it found. So a claim never moves to a repository in another group. A claim that
+  names no group becomes a pending mark on the first group that holds a repository.
 - A file saved before this change may hold a claim on a create that failed. When a run restores
   it, the claim becomes a pending mark, so ST22 does not delete on it.
 - ST17 deletes only a repository that it still claims. It stops at the first failed create or
@@ -56,8 +58,8 @@ new artifact that names a volume group whose repository may be the run's.
   depends on the result of the search, not on a kept group.
 - ST22 deletes a claimed repository. Its SKIP row gives one of three reasons: the run created
   none, a claim is kept because it could not be confirmed, or a create is pending.
-- A create that passed stays claimed, and the targets count as confirmed, when the read after it
-  fails. ST22 of the same run then removes the repository.
+- A create that passed stays claimed when the read after it fails. The targets stay unconfirmed, as
+  today, so ST17 to ST20 and ST71 skip. ST22 of the same run removes the repository.
 
 ST16 and ST22 also serve `vmedia-media-change` and default runs, which get the same claims. Their
 steps, and every step of ST71, stay as they are.

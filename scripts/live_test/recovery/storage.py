@@ -21,8 +21,12 @@ from live_test.arms.storage import scsi_adapter_listing
 from live_test.arms.vmedia import (
     _BOOT_BASELINE_STEP,
     BLANK_PREFIX,
+    BOOT_GROUP,
+    BOOT_TASKS,
     CORE_GROUP,
     CORE_TASKS,
+    REPOSITORY_GROUP,
+    REPOSITORY_TASKS,
     _mapping_identity,
     is_run_media_name,
 )
@@ -31,10 +35,18 @@ from live_test.recovery.common import Finding, StateUnreadable
 from .common import NOT_ACTIVATED, damaged_rows, is_damaged, recorded_calls
 from .pcie import without_damaged_rows
 
-#: The vMedia arm (`SUBTASK_GROUPS["vmedia"]`) and its media-change capture (#1284),
+#: The vMedia arm's subtasks and its media-change capture (#1284),
 #: whose residue is the same test-partition classes. Any other dispatched subtask is
 #: reported as not witnessed.
 MEDIA_SUBTASKS = frozenset(range(16, 23)) | {vmedia_media_change.SUBTASK}
+
+
+#: The groups of that arm whose files must be whole, and what each runs (#2526, #2527).
+_MEDIA_ROUTES = {
+    CORE_GROUP: CORE_TASKS,
+    REPOSITORY_GROUP: REPOSITORY_TASKS,
+    BOOT_GROUP: BOOT_TASKS,
+}
 
 
 #: The vMedia calls that make the repository the run's own. Media calls are not
@@ -155,6 +167,8 @@ class LparResidueInputs:
     scratch_vg_ran: bool = False
     scratch_vg_pending: str | None = None
     volume_group: str = ""
+    #: The volume group whose repository may be the run's (#2527).
+    repository_pending: str | None = None
     #: Why some saved rows cannot be read, reported beside the other checks.
     damage: str = ""
 
@@ -167,6 +181,7 @@ class LparResidueInputs:
             or self.scratch_vg_ran
             or self.provisioned
             or self.repository_owned
+            or self.repository_pending is not None
             or self.powered_on
             or self.boot_written
         )
@@ -253,15 +268,61 @@ def _made_media(rows: list[dict[str, Any]]) -> list[tuple[int, Any, str]]:
     ]
 
 
+#: What only the other groups record, so a release file that holds one is damaged.
+_NEVER_IN_CORE = (
+    "vmedia_repo_created",
+    "vmedia_repo_pending",
+    "vmedia_orig_boot_order",
+    "vmedia_powered_on",
+)
+
+
+def _repository_claim(
+    artifacts: dict[str, Any], document: dict[str, Any]
+) -> tuple[bool, str | None]:
+    """Whether the repository is the run's, and the group where one may be.
+
+    This alone decides ownership. A file from before #2527 has no pending record, and any
+    create or delete row still counts as a claim there.
+    """
+    created = artifacts.get("vmedia_repo_created") is True
+    if "vmedia_repo_pending" in artifacts:
+        return created, artifacts["vmedia_repo_pending"]
+    rows = recorded_calls(document, MEDIA_SUBTASKS, _REPOSITORY_TOOLS)
+    return created or bool(rows), None
+
+
+def _unreadable_claims(record: dict[str, Any]) -> bool:
+    """Whether a file of a #2527 group does not say what it claims or powered on."""
+    created, group = (record.get(k) for k in ("vmedia_repo_created", "vmedia_vg_uuid"))
+    pending = record.get("vmedia_repo_pending", 0)
+    order = record.get("vmedia_orig_boot_order")
+    return (
+        type(created) is not bool
+        or not (group is None or isinstance(group, str) and group.strip())
+        or (created and group is None)
+        or not (pending is None or isinstance(pending, str) and pending.strip())
+        or type(record.get("vmedia_powered_on")) is not bool
+        or not isinstance(order, list)
+        or not all(isinstance(path, str) for path in order)
+    )
+
+
 def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None:
-    """Why this file cannot show what its release media run left; None for other files."""
+    """Why this file cannot show what its media run left; None for other files."""
     run, artifacts = document.get("run"), document.get("artifacts")
     group = run.get("group") if isinstance(run, dict) else None
     unlabeled = isinstance(group, (list, dict))
-    if not _is_core_media(document, subtasks) and not (
+    if _is_core_media(document, subtasks) or (
         unlabeled and MEDIA_SUBTASKS & set(subtasks)
     ):
+        route = CORE_GROUP
+    elif not unlabeled and group in _MEDIA_ROUTES:
+        route = cast(str, group)
+    else:
         return None
+    tasks = _MEDIA_ROUTES[route]
+    core = route == CORE_GROUP
     config = document.get("config")
     settings = config if isinstance(config, dict) else {}
     record = artifacts if isinstance(artifacts, dict) else {}
@@ -278,28 +339,35 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
     single = [record.get(key, 0) for key in ("vmedia_iso_name", "vmedia_blank_name")]
     recorded = [name for name in single if name is not None]
     recorded += names if isinstance(names, list) else [0]
+    # The release route's subtask 22 has a row only when it had something to remove.
+    needed = set(tasks) - ({22} if core else set())
     if (
         unlabeled
         or not isinstance(document.get("results"), list)
         or without_damaged_rows(document) != document
     ):
         problem = "its group or a row label is a list or an object, or it has no rows"
-    elif group != CORE_GROUP or tuple(subtasks) != CORE_TASKS:
-        problem = f"only group {CORE_GROUP} runs subtasks {CORE_TASKS}, and only those"
+    elif group != route or tuple(subtasks) != tasks:
+        problem = f"only group {route} runs subtasks {tasks}, and only those"
     elif type(cast(dict, run).get("partial")) is not bool:
         problem = "it does not say whether the run completed"
     elif missing:
         problem = f"it has no readable {' or '.join(missing)}"
     elif not all(is_run_media_name(name, cast(str, iso)) for name in recorded):
         problem = "its record of the run's media is missing or unreadable"
-    elif (
-        record.get("vmedia_repo_created")
-        or record.get("vmedia_orig_boot_order")
-        or not ran <= set(CORE_TASKS)
-        or recorded_calls(document, set(CORE_TASKS), _REPOSITORY_TOOLS)
+    elif not ran <= set(tasks) or (
+        core
+        and (
+            any(record.get(key) for key in _NEVER_IN_CORE)
+            or recorded_calls(document, set(tasks), _REPOSITORY_TOOLS)
+        )
     ):
         problem = (
             "it holds a repository, a boot order or a step that is not this route's"
+        )
+    elif not core and _unreadable_claims(record):
+        problem = (
+            "its record of the repository, the boot order or the power is unreadable"
         )
     elif any(
         "cleanup failed" in note
@@ -309,15 +377,16 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
         for task, name, note in _made_media(rows)
     ):
         problem = "a step that failed to clean up does not name its medium"
-    elif cast(dict, run)["partial"] is False and not {16, 18, 19} <= ran:
+    elif cast(dict, run)["partial"] is False and not needed <= ran:
         problem = (
-            "a finished run has rows of subtasks 16, 18 and 19, and one is missing"
+            f"a finished run has rows of subtasks {sorted(needed)}, and one is missing"
         )
     else:
         return None
     return (
         f"the media file is damaged: {problem}; look in the VIOS's media repository by "
         f"hand for {BLANK_PREFIX}<8 hex> and <ISO name>_<8 hex> media of this run"
+        + ("" if core else ", and check the repository, boot order and power state")
     )
 
 
@@ -347,10 +416,14 @@ def lpar_inputs_from_document(
     if _is_core_media(document, subtasks):
         made = _made_media(_media_rows(document))
         # A release run makes nothing else, so no other claim may prompt a removal.
-        unowned = {"vmedia_repo_created": False, "vmedia_orig_boot_order": []}
+        unowned = dict.fromkeys(_NEVER_IN_CORE)
         artifacts, document = artifacts | unowned, document | {"results": []}
+    owned, pending = _repository_claim(artifacts, document)
     saved_boot = artifacts.get("vmedia_orig_boot_order")
-    saved_boot = saved_boot if isinstance(saved_boot, list) else []
+    if not (
+        isinstance(saved_boot, list) and all(isinstance(p, str) for p in saved_boot)
+    ):
+        saved_boot = []
     inputs = LparResidueInputs(
         system_name=str(config.get("system_name") or ""),
         lpar_name=str(config.get("lp3_name") or ""),
@@ -375,9 +448,10 @@ def lpar_inputs_from_document(
         provisioned=bool(
             recorded_calls(document, {14}, {"hmc_provision_lpar", "hmc_delete_lpar"})
         ),
-        repository_owned=artifacts.get("vmedia_repo_created") is True
-        or bool(recorded_calls(document, MEDIA_SUBTASKS, _REPOSITORY_TOOLS)),
-        powered_on=bool(
+        repository_owned=owned,
+        repository_pending=pending,
+        powered_on=artifacts.get("vmedia_powered_on") is True
+        or bool(
             recorded_calls(
                 document, {20, vmedia_media_change.SUBTASK}, {"hmc_power_on_lpar"}
             )
@@ -631,12 +705,12 @@ async def _empty_optical_target_left(
     )
 
 
-async def _repository_left(call, inputs: LparResidueInputs) -> Finding | None:
-    """Whether the media repository this run owned is still there."""
-    if not inputs.repository_owned:
-        return None
+async def _repository_there(call, inputs: LparResidueInputs, vg: Any) -> bool:
+    """Whether volume group *vg* of the run's VIOS holds a media repository."""
     vios = _required(inputs.vios_uuid, "artifacts.vios_uuid", "the media repository")
-    vg = _required(inputs.vg_uuid, "artifacts.vmedia_vg_uuid", "the media repository")
+    vg = _required(
+        isinstance(vg, str) and vg, "artifacts.vmedia_vg_uuid", "the media repository"
+    )
     status, data = await call(
         "hmc_get_media_repository",
         vios_name_or_uuid=vios,
@@ -645,7 +719,13 @@ async def _repository_left(call, inputs: LparResidueInputs) -> Finding | None:
     )
     if status != "PASS":
         raise StateUnreadable(f"could not read the media repository in {vg} ({status})")
-    if not data:
+    return bool(data)
+
+
+async def _repository_left(call, inputs: LparResidueInputs) -> Finding | None:
+    """Whether the media repository this run owned is still there."""
+    vios, vg = inputs.vios_uuid, inputs.vg_uuid
+    if not inputs.repository_owned or not await _repository_there(call, inputs, vg):
         return None
     where = f"{_q(vios)} --vg {_q(vg)}"
     system = f"--system {_q(inputs.system_name)}"
@@ -656,6 +736,20 @@ async def _repository_left(call, inputs: LparResidueInputs) -> Finding | None:
         f"hmcpctl storage list-optical-media {where} {system}; "
         f"hmcpctl storage delete-media {where} --name <each ISO> {system}; "
         f"hmcpctl storage delete-media-repo {where} {system}",
+    )
+
+
+async def _repository_unconfirmed(call, inputs: LparResidueInputs) -> Finding | None:
+    """Whether a repository exists where a create of the run gave no clear success."""
+    vios, vg = inputs.vios_uuid, inputs.repository_pending
+    if vg is None or not await _repository_there(call, inputs, vg):
+        return None
+    return Finding(
+        "media repository unconfirmed",
+        f"volume group {vg} on VIOS {vios} has a media repository. A create of this run or "
+        "an earlier one may have made it, but the file cannot show that",
+        f"hmcpctl storage list-optical-media {_q(vios)} --vg {_q(vg)} "
+        f"--system {_q(inputs.system_name)}; find out who made it before you delete it",
     )
 
 
@@ -933,6 +1027,7 @@ async def check_test_partition(call, inputs: LparResidueInputs) -> list[Finding]
     await check(_run_volume_group_left)
     await check(_unmapped_server_adapters)
     await check(_repository_left)
+    await check(_repository_unconfirmed)
     await check(_boot_string_drift)
     await check(_empty_optical_target_left, disputed=disputed)
 
