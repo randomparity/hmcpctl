@@ -434,7 +434,8 @@ class _Boundary:
 
 
 Listing = dict[str, Mapping[str, object]]
-Networks = dict[str, tuple[int, str]]
+#: UUID -> (VLAN, name), and with an approved target the switch reading.
+Networks = dict[str, tuple[Any, ...]]
 
 
 def _group_member(row: dict[str, str], boundary: _Boundary) -> bool:
@@ -482,15 +483,34 @@ def _csv_rows(text: str, fields: str) -> list[dict[str, str]] | None:
     return [dict(zip(names, row, strict=True)) for row in rows]
 
 
+def _switch_reading(resource: Mapping, kind: str, system: str) -> tuple[Any, ...]:
+    """The switch's checked (ID, UUID), or the listed ID and link when they are not one.
+
+    Listed values keep a change visible, and never equal a checked pair.
+    """
+    try:
+        return network_rest.switch_of(resource, kind, system)
+    except ValueError:
+        return tuple(
+            repr(resource.get(field))
+            for field in (
+                "VswitchID",
+                "AssociatedSwitch",
+                "VirtualSwitchID",
+                "AssociatedVirtualSwitch",
+            )
+        )
+
+
 def _added_network(
-    before: Networks, after: Networks, vlan: int, name: str
+    before: Networks, after: Networks, vlan: int, name: str, *switch: object
 ) -> str | None:
     """Return the single new UUID only if every earlier network is unchanged."""
     added = after.keys() - before.keys()
     if len(added) != 1 or not before.items() <= after.items():
         return None
     identity = next(iter(added))
-    return identity if after[identity] == (vlan, name) else None
+    return identity if after[identity] == (vlan, name, *switch) else None
 
 
 def _server_rows(
@@ -532,13 +552,19 @@ _PLACEMENT_FIELDS = (
     "LocalPartitionID",
 )
 
+_ETHERNET = "ClientNetworkAdapter"
+
 #: A partition's adapters of one type: UUID -> placement.
-Adapters = dict[str, tuple[str, ...]]
+Adapters = dict[str, tuple[Any, ...]]
 
 
-def _placements(listed: Listing) -> Adapters:
+def _placements(listed: Listing, system: str = "") -> Adapters:
+    """Each adapter's placement, and its switch reading when `system` is given."""
     return {
-        key: tuple(str(resource.get(field, "")) for field in _PLACEMENT_FIELDS)
+        key: (
+            *(str(resource.get(field, "")) for field in _PLACEMENT_FIELDS),
+            *([_switch_reading(resource, _ETHERNET, system)] if system else []),
+        )
         for key, resource in listed.items()
     }
 
@@ -693,6 +719,8 @@ def _network_fixture(
     switch: int,
     *,
     lpar_id: str,
+    system: str = "",
+    verified: tuple[int, str] | None = None,
 ) -> str | None:
     keys, original = _network_keys(listed), _network_keys(baseline)
     if (
@@ -707,7 +735,9 @@ def _network_fixture(
         return None
     if not _local_adapters(listed, lpar_id):
         return None
-    placed = _placements(listed)
+    placed = _placements(listed, system)
+    if verified is not None and placed[keys[wanted]][-1] != verified:
+        return None
     if any(placed[keys[key]] != baseline[original[key]] for key in original):
         return None
     resource = listed[keys[wanted]]
@@ -942,6 +972,9 @@ class _Arm:
         self.system_uuid = ""
         self.lpar_uuid = ""
         self.lpar_id = ""
+        self.target = network_target.configured(state.config.network_target_json)
+        #: The approved switch's ID and UUID, once the approved-target check passed.
+        self.switch: tuple[int, str] | None = None
         self.vioses: object = None
         self.owners: network_rest.Owners | None = None
         #: Tool data the approved-target check reads, by its reading name.
@@ -950,6 +983,27 @@ class _Arm:
         self.tag = secrets.token_hex(4)
         self.mapping_baseline: dict[str, Any] | None = None
         self.baselines: dict[str, tuple[Callable[[], Any], object]] = {}
+
+    @property
+    def bound(self) -> str:
+        """The system whose switch links are checked; "" without an approved target."""
+        return self.system_uuid if self.target else ""
+
+    @property
+    def frame(self) -> str:
+        """The system as Ethernet calls name it: a UUID with an approved target."""
+        return self.bound or self.system
+
+    @property
+    def guest(self) -> str:
+        """The partition as Ethernet calls name it: a UUID with an approved target."""
+        return self.lpar_uuid if self.target else self.lpar
+
+    def hint(self, what: str) -> str:
+        """What else to inspect by hand when the switch decides whose *what* is."""
+        if self.switch is None:
+            return ""
+        return f"; compare the switch link of {what} with {self.switch}"
 
     def skip(self, tool: str, reason: str) -> None:
         self.state.skip(SUBTASK, tool, reason)
@@ -1022,9 +1076,9 @@ class _Arm:
         return text if isinstance(text, str) else None
 
     async def networks(self, label: str) -> Networks | None:
-        """The system's virtual networks as UUID -> (VLAN, name); None if unreadable."""
+        """The system's virtual networks by UUID; None if unreadable."""
         result = await self.state.call(
-            self.client, "hmc_list_virtual_networks", system_name_or_uuid=self.system
+            self.client, "hmc_list_virtual_networks", system_name_or_uuid=self.frame
         )
         data = self.seen["networks"] = self.data(
             label, "hmc_list_virtual_networks", result
@@ -1038,15 +1092,19 @@ class _Arm:
             if vlan is None:
                 return None
             networks[key] = (vlan, str(resource.get("NetworkName", "")))
+            if self.bound:
+                kind = network_rest.NETWORK
+                networks[key] += (_switch_reading(resource, kind, self.bound),)
         return networks
 
     async def adapters(self, adapter_type: str, label: str) -> Listing | None:
+        ethernet = adapter_type == _ETHERNET
         result = await self.state.call(
             self.client,
             "hmc_list_adapters",
-            lpar_name_or_uuid=self.lpar,
+            lpar_name_or_uuid=self.guest if ethernet else self.lpar,
             adapter_type=adapter_type,
-            system_name_or_uuid=self.system,
+            system_name_or_uuid=self.frame if ethernet else self.system,
         )
         data = self.data(f"{adapter_type}, {label}", "hmc_list_adapters", result)
         if adapter_type not in _REMOTE_FIELDS:
@@ -1063,7 +1121,46 @@ class _Arm:
             return None
         if adapter_type in _REMOTE_FIELDS:
             return storage_placements(listed)
-        return _placements(listed)
+        return _placements(listed, self.bound)
+
+    def fixture(
+        self,
+        listed: Listing | None,
+        baseline: Adapters,
+        identity: object,
+        vlan: int,
+        switch: int,
+    ) -> str | None:
+        """The UUID of the run's own adapter when `listed` proves it, else None."""
+        return _network_fixture(
+            listed,
+            baseline,
+            identity,
+            vlan,
+            switch,
+            lpar_id=self.lpar_id,
+            system=self.bound,
+            verified=self.switch,
+        )
+
+    async def confirm_switch(self, label: str) -> None:
+        """Stop before a write if the approved switch ID now names another switch."""
+        if self.target is None or self.switch is None:
+            return
+        result = await self.state.call(
+            self.client, "hmc_list_virtual_switches", system_name_or_uuid=self.frame
+        )
+        listing = self.data(f"before {label}", "hmc_list_virtual_switches", result)
+        try:
+            network_target.check_switch(self.target, listing, self.switch[1])
+        except network_target.Refused as error:
+            self.refused(error)
+            raise _Stop("the approved switch moved") from None
+
+    def refused(self, error: network_target.Refused) -> None:
+        self.state.record(
+            SUBTASK, "network target", "FAIL", f"not the approved target: {error}"
+        )
 
     async def scsi_rows(
         self, label: str, *, keep_lines: bool = False
@@ -1369,7 +1466,7 @@ class _Arm:
         """The network set, the test VLAN and trunked switch, and the partition's CNAs."""
         baseline = await self.networks("baseline")
         result = await self.state.call(
-            self.client, "hmc_list_virtual_switches", system_name_or_uuid=self.system
+            self.client, "hmc_list_virtual_switches", system_name_or_uuid=self.frame
         )
         switches = self.data("baseline", "hmc_list_virtual_switches", result)
         result = await self.state.call(
@@ -1395,7 +1492,7 @@ class _Arm:
         if chosen is None:
             return None
         vlan, switch = chosen
-        cna = _placements(clients)
+        cna = _placements(clients, self.bound)
         self.switch_name = _switch_name(switches, switch)
         self.state.artifacts.test_vlan_id = vlan
         self.state.artifacts.test_vswitch_id = switch
@@ -1414,7 +1511,7 @@ class _Arm:
 
         Raises `network_target.Refused` before ST9's first write.
         """
-        target = network_target.configured(self.state.config.network_target_json)
+        target = self.target
         if target is None:
             return None
         phase = "approved target"
@@ -1424,7 +1521,7 @@ class _Arm:
             self.client, "hmc_list_lpars", system_name_or_uuid=self.system
         )
         lpars = self.data(phase, "hmc_list_lpars", result)
-        network_target.check(
+        switch_uuid = network_target.check(
             target,
             network_target.Readings(
                 console=console,
@@ -1434,6 +1531,7 @@ class _Arm:
                 **self.seen,
             ),
         )
+        self.switch = target.switch_id, switch_uuid
         return target
 
     def search_target(
@@ -1468,10 +1566,11 @@ class _Arm:
     async def create_network(
         self, label: str, name: str, vlan: int, switch: int
     ) -> str:
+        await self.confirm_switch(label)
         result = await self.state.call(
             self.client,
             "hmc_create_virtual_network",
-            system_name_or_uuid=self.system,
+            system_name_or_uuid=self.frame,
             name=name,
             vlan_id=vlan,
             virtual_switch_id=switch,
@@ -1486,33 +1585,44 @@ class _Arm:
 
     async def verify_vlan_probe(
         self, baseline: Networks, name: str, vlan: int, switch: int
-    ) -> tuple[Networks | None, bool]:
-        """Return the proven inventory for cleanup and whether the duplicate was refused."""
+    ) -> tuple[Networks | None, bool, _Stop | None]:
+        """Return the proven inventory for cleanup and whether the duplicate was refused.
+
+        The last item is the stop to raise after cleanup when the duplicate was not sent.
+        """
+        verified = () if self.switch is None else (self.switch,)
         current = await self.networks("after create")
         if current == baseline:
-            return baseline, False
+            return baseline, False, None
         if current is None:
             self.manual(
-                "unreadable network inventory", "inspect networks before cleanup"
+                "unreadable network inventory",
+                f"inspect networks before cleanup{self.hint(name)}",
             )
-        identity = _added_network(baseline, current, vlan, name)
+        identity = _added_network(baseline, current, vlan, name, *verified)
         if identity is None:
-            return None, False
+            return None, False, None
         self.state.artifacts.test_network_uuid = identity
         duplicate_name = f"{name}-dup"
-        duplicate = await self.create_network(
-            "duplicate VLAN", duplicate_name, vlan, switch
-        )
+        try:
+            duplicate = await self.create_network(
+                "duplicate VLAN", duplicate_name, vlan, switch
+            )
+        except _Stop as stop:
+            return current, False, stop
         again = await self.networks("after duplicate")
         if again == current:
-            return current, duplicate == "REFUSED"
+            return current, duplicate == "REFUSED", None
         if (
             duplicate == "PASS"
             and again is not None
-            and _added_network(current, again, vlan, duplicate_name)
+            and _added_network(current, again, vlan, duplicate_name, *verified)
         ):
-            return again, False
-        self.manual("network drift after duplicate", "inspect networks before cleanup")
+            return again, False, None
+        self.manual(
+            "network drift after duplicate",
+            f"inspect networks before cleanup{self.hint(f'{name} and its duplicate')}",
+        )
 
     async def vlan_round_trip(self) -> None:
         found = await self.vlan_baseline()
@@ -1521,10 +1631,9 @@ class _Arm:
         baseline, vlan, switch, cna = found
         name = f"{NAME_PREFIX}vlan{vlan}-{self.tag}"
         created = await self.create_network("create", name, vlan, switch)
-        expected, duplicate_refused = await self.verify_vlan_probe(
+        expected, duplicate_refused, stopped = await self.verify_vlan_probe(
             baseline, name, vlan, switch
         )
-        stopped: _Stop | None = None
         if duplicate_refused and created == "PASS":
             try:
                 await self.client_network_adapter(vlan, switch, cna)
@@ -1572,7 +1681,8 @@ class _Arm:
         if not restored:
             self.manual(
                 f"virtual networks on test VLAN {vlan} remain",
-                f"inspect {name}, the recorded UUID and baseline on {self.system}",
+                f"inspect {name}, the recorded UUID and baseline on {self.system}"
+                f"{self.hint(name)}",
             )
         if stopped is not None:
             raise stopped
@@ -1594,7 +1704,7 @@ class _Arm:
             result = await self.state.call(
                 self.client,
                 "hmc_delete_virtual_network",
-                system_name_or_uuid=self.system,
+                system_name_or_uuid=self.frame,
                 network_uuid=network_uuid,
             )
             status = self.note("delete", "hmc_delete_virtual_network", result)
@@ -1620,13 +1730,14 @@ class _Arm:
                 "client adapter baseline identity is unavailable",
                 "inspect the baseline; no adapter was created",
             )
+        await self.confirm_switch("adapter add")
         result = await self.state.call(
             self.client,
             "hmc_add_network_adapter",
-            lpar_name_or_uuid=self.lpar,
+            lpar_name_or_uuid=self.guest,
             port_vlan_id=vlan,
             virtual_switch_id=switch,
-            system_name_or_uuid=self.system,
+            system_name_or_uuid=self.frame,
         )
         added = self.note("test VLAN", "hmc_add_network_adapter", result)
         after = await self.adapters(kind, "after add")
@@ -1634,13 +1745,13 @@ class _Arm:
         identity = None
         if isinstance(response, Mapping):
             created = response.get("Resource", response)
-            if isinstance(created, Mapping) and _local_partition_matches(
-                created, self.lpar_id
+            if (
+                isinstance(created, Mapping)
+                and _local_partition_matches(created, self.lpar_id)
+                and self.reply_on_switch(created)
             ):
                 identity = response.get("UUID")
-        fixture = _network_fixture(
-            after, baseline, identity, vlan, switch, lpar_id=self.lpar_id
-        )
+        fixture = self.fixture(after, baseline, identity, vlan, switch)
         after_keys = _network_keys(after)
         if (
             added == "FAIL"
@@ -1651,7 +1762,8 @@ class _Arm:
         if added != "PASS" or after is None or fixture is None:
             self.manual(
                 "N1 creation identity is unverified",
-                "inspect adapter residue; no automatic cleanup or retry",
+                "inspect adapter residue; no automatic cleanup or retry"
+                f"{self.hint('each new adapter')}",
             )
         unknown = str(uuid.uuid4())
         if unknown.casefold() in {key.casefold() for key in after}:
@@ -1662,25 +1774,22 @@ class _Arm:
         result = await self.state.call(
             self.client,
             "hmc_delete_adapter",
-            lpar_name_or_uuid=self.lpar,
+            lpar_name_or_uuid=self.guest,
             adapter_type=kind,
             adapter_uuid=unknown,
-            system_name_or_uuid=self.system,
+            system_name_or_uuid=self.frame,
         )
         refused = self.note("unknown UUID", "hmc_delete_adapter", result, probe=unknown)
         unchanged = await self.adapters(kind, "after unknown delete")
         unknown_refused = (
             refused == "REFUSED"
             and unchanged == after
-            and _network_fixture(
-                unchanged, baseline, fixture, vlan, switch, lpar_id=self.lpar_id
-            )
-            is not None
+            and self.fixture(unchanged, baseline, fixture, vlan, switch) is not None
         )
         if not unknown_refused:
             self.manual(
                 "unknown delete changed or obscured the adapter baseline",
-                "inspect residue; no automatic cleanup or retry",
+                f"inspect residue; no automatic cleanup or retry{self.hint(fixture)}",
             )
         deleted, restored = await self.delete_network_fixture(
             baseline, fixture, vlan, switch, after
@@ -1711,6 +1820,13 @@ class _Arm:
             data=None,
         )
 
+    def reply_on_switch(self, created: Mapping[str, object]) -> bool:
+        """Whether a switch link the add's reply gives names the verified switch."""
+        if self.switch is None or "AssociatedVirtualSwitch" not in created:
+            return True
+        fields = {"VirtualSwitchID": str(self.switch[0]), **created}
+        return _switch_reading(fields, _ETHERNET, self.bound) == self.switch
+
     async def delete_network_fixture(
         self,
         baseline: Adapters,
@@ -1723,21 +1839,19 @@ class _Arm:
         current = await self.adapters(
             "ClientNetworkAdapter", "before verified fixture delete"
         )
-        target = _network_fixture(
-            current, baseline, fixture, vlan, switch, lpar_id=self.lpar_id
-        )
+        target = self.fixture(current, baseline, fixture, vlan, switch)
         if current != verified or target is None:
             self.manual(
                 "adapter drift before fixture cleanup",
-                "inspect residue; no automatic deletion",
+                f"inspect residue; no automatic deletion{self.hint(fixture)}",
             )
         result = await self.state.call(
             self.client,
             "hmc_delete_adapter",
-            lpar_name_or_uuid=self.lpar,
+            lpar_name_or_uuid=self.guest,
             adapter_type="ClientNetworkAdapter",
             adapter_uuid=target,
-            system_name_or_uuid=self.system,
+            system_name_or_uuid=self.frame,
         )
         accepted = (
             self.note("verified fixture delete", "hmc_delete_adapter", result) == "PASS"
@@ -2284,7 +2398,5 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
     except _Stop:
         arm.skip("remaining round trips", "stopped after a reversal was not confirmed")
     except network_target.Refused as error:
-        state.record(
-            SUBTASK, "network target", "FAIL", f"not the approved target: {error}"
-        )
+        arm.refused(error)
     await arm.compare_baselines()

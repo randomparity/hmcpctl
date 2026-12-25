@@ -53,14 +53,18 @@ APPROVED: dict[str, Any] = {
 FRAME = f"https://hmc.test:443/rest/api/uom/ManagedSystem/{SYSTEM_ID}"
 
 
+def _linked(switch: int) -> dict[str, str]:
+    href = f"{FRAME}/VirtualSwitch/{SWITCH_IDS[switch]}"
+    return {"href": href, "rel": "related"}
+
+
 def _trunk(slot: int, switch: int) -> dict[str, Any]:
     """A trunk adapter with the fields of the captured VIOS responses."""
-    href = f"{FRAME}/VirtualSwitch/{SWITCH_IDS[switch]}"
     return {
         "LocalPartitionID": "1",
         "VirtualSlotNumber": str(slot),
         "PortVLANID": "1",
-        "AssociatedVirtualSwitch": {"link": {"href": href, "rel": "related"}},
+        "AssociatedVirtualSwitch": {"link": _linked(switch)},
         "VirtualSwitchID": str(switch),
     }
 
@@ -441,7 +445,17 @@ class ApprovedHMC(FakeHMC):
         if self.read["networks"] is None:
             return "FAIL", "HTTP 500"
         status, data = super()._hmc_list_virtual_networks(kwargs)
+        for row in data:
+            row["Resource"] |= {"VswitchID": "1", "AssociatedSwitch": _linked(1)}
         return status, data + deepcopy(self.fixed_networks)
+
+    def _hmc_list_adapters(self, kwargs):
+        status, data = super()._hmc_list_adapters(kwargs)
+        for fields in (row["Resource"] for row in data):
+            if "VirtualSwitchID" in fields:
+                link = _linked(int(fields["VirtualSwitchID"]))
+                fields["AssociatedVirtualSwitch"] = {"link": link}
+        return status, data
 
 
 def _approved_state(monkeypatch, hmc: FakeHMC, **approved: Any):
