@@ -238,10 +238,11 @@ def _media_rows(document: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _made_media(rows: list[dict[str, Any]]) -> list[tuple[Any, str]]:
-    """The medium each upload or create row names, None when unreadable, and its note."""
+def _made_media(rows: list[dict[str, Any]]) -> list[tuple[int, Any, str]]:
+    """The subtask, medium (None when unreadable) and note of each upload or create row."""
     return [
         (
+            row["subtask"],
             data.get("media_name")
             if isinstance(data := row.get("data"), dict)
             else None,
@@ -271,6 +272,7 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
         if not isinstance(value := settings.get(key), str) or not value.strip()
     ]
     rows = _media_rows(document)
+    ran = {row.get("subtask") for row in rows}
     names = record.get("vmedia_change_names")
     # 0 stands for an entry that is absent, which no run leaves; None is a cleared name.
     single = [record.get(key, 0) for key in ("vmedia_iso_name", "vmedia_blank_name")]
@@ -290,18 +292,24 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
         problem = f"it has no readable {' or '.join(missing)}"
     elif not all(is_run_media_name(name, cast(str, iso)) for name in recorded):
         problem = "its record of the run's media is missing or unreadable"
-    elif record.get("vmedia_repo_created") or record.get("vmedia_orig_boot_order"):
+    elif (
+        record.get("vmedia_repo_created")
+        or record.get("vmedia_orig_boot_order")
+        or not ran <= set(CORE_TASKS)
+        or recorded_calls(document, set(CORE_TASKS), _REPOSITORY_TOOLS)
+    ):
         problem = (
-            "it claims a repository or a boot order, which this route never writes"
+            "it holds a repository, a boot order or a step that is not this route's"
         )
-    elif not recorded and any(
-        "cleanup failed" in note and not is_run_media_name(name, cast(str, iso))
-        for name, note in _made_media(rows)
+    elif any(
+        "cleanup failed" in note
+        and not is_run_media_name(name, cast(str, iso))
+        # Subtask 18 makes the ISO and 19 the blank medium; only its own kind stands in.
+        and not any(n.startswith(BLANK_PREFIX) == (task == 19) for n in recorded)
+        for task, name, note in _made_media(rows)
     ):
         problem = "a step that failed to clean up does not name its medium"
-    elif cast(dict, run)["partial"] is False and not {16, 18, 19} <= {
-        row.get("subtask") for row in rows
-    }:
+    elif cast(dict, run)["partial"] is False and not {16, 18, 19} <= ran:
         problem = (
             "a finished run has rows of subtasks 16, 18 and 19, and one is missing"
         )
@@ -338,9 +346,9 @@ def lpar_inputs_from_document(
     made = []
     if _is_core_media(document, subtasks):
         made = _made_media(_media_rows(document))
-        # A release run owns neither, so a file that claims one must not prompt its removal.
+        # A release run makes nothing else, so no other claim may prompt a removal.
         unowned = {"vmedia_repo_created": False, "vmedia_orig_boot_order": []}
-        artifacts = artifacts | unowned
+        artifacts, document = artifacts | unowned, document | {"results": []}
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     saved_boot = saved_boot if isinstance(saved_boot, list) else []
     inputs = LparResidueInputs(
@@ -359,7 +367,7 @@ def lpar_inputs_from_document(
                 artifacts.get("vmedia_blank_name"),
                 *(changes or []),
                 # A finished release run clears its record, and so does a damaged one.
-                *(name for name, _ in made),
+                *(name for _, name, _ in made),
             )
             if is_run_media_name(name, str(config.get("iso_media_name") or ""))
         ),

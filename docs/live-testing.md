@@ -339,7 +339,22 @@ runs `scripts/live_vmedia.py --core`: subtasks 16, 18, 19 and 22. That route upl
 ISO once, checks that a second upload under its name is refused, and deletes it. Then it
 creates, mounts, unmounts and deletes one blank medium.
 It never creates, resizes or deletes a repository, changes a boot order or powers a partition.
-Before the window, arrange these on the target:
+Before the window, and before you arrange a repository or move an old results file aside, check
+that no medium remains from an earlier run.
+Run `scripts/live_test_recovery.py` on the latest saved file of each of the
+`vmedia-core`, `vmedia` and `vmedia-media-change` arms and require exit 0. The file of an
+interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
+line. The [vmedia arm](#the-vmedia-arm) section names the core files that keep a NOT READ line.
+If a run ended without saving a file, list the repository with
+`hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
+`hmcpctl_live_<8 hex>` and `<ISO name stem>_<8 hex><suffix>`. The core route neither looks for
+such a medium nor removes it, and its own recovery does not report it.
+
+Recovery of an older `vmedia` or `vmedia-media-change` file calls any repository now in the
+volume group that its run used the run's own. If yours was made later, do not run the printed
+`delete-media` and `delete-media-repo` commands for it; record who made it and continue.
+
+Then arrange these on the target:
 
 - a VIOS with exactly one media repository and room in it for the ISO and then for 1 GiB;
 - the ISO at `LIVE_TEST_ISO_PATH`, before you prepare the window;
@@ -348,16 +363,6 @@ Before the window, arrange these on the target:
 Every step must pass; a failed or skipped one holds qualification.
 The [full vmedia arm](#the-vmedia-arm) is a separate integration test and cannot qualify the release.
 Keep `test-results-vmedia-core.json` and its `-observations.json` file private.
-
-Before the window, and before you move an old results file aside, check that no medium remains
-from an earlier run. Run `scripts/live_test_recovery.py` on the latest saved file of each of the
-`vmedia-core`, `vmedia` and `vmedia-media-change` arms and require exit 0. The file of an
-interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
-line. The [vmedia arm](#the-vmedia-arm) section names the core files that keep a NOT READ line.
-If a run ended without saving a file, list the repository with
-`hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
-`hmcpctl_live_<8 hex>` and `<ISO name stem>_<8 hex><suffix>`. The core route neither looks for
-such a medium nor removes it, and its own recovery does not report it.
 
 For `media.list_mappings`, use `mounted-media-listed` in `st19-optical-round-trip`.
 ST19 confirms the run medium on the intended partition before unmounting.

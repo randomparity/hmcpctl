@@ -66,10 +66,10 @@ claims the route, by group or by subtasks, when:
 - the group and the subtasks do not agree, or the completion marker is not true or false;
 - the system name, partition name or ISO media name is missing, blank or not text;
 - the record of the run's media is missing, or holds a name that this arm does not generate;
-- the file claims a repository or a saved boot order, which this route never writes, and recovery
-  prints no command for either;
-- no medium is recorded, and an upload or create row reports a failed cleanup without a
-  readable name. The runner's redaction can hide an ISO name in a FAIL row;
+- the file claims a repository or a saved boot order, or has a row of another subtask or of a
+  repository write. Recovery prints no command for a repository or a boot order of a core file;
+- an upload or create row reports a failed cleanup without a readable name, and no medium of
+  its kind is recorded. The runner's redaction can hide an ISO name in a FAIL row;
 - the run finished, and subtask 16, 18 or 19 has no row.
 
 A passing run records no medium, so an empty record alone cannot show damage. For a core file,
@@ -87,8 +87,9 @@ keep their current result.
 The reserved name refuses the guide's `22 --results-file` command, and a new core run restores
 nothing. The operator runs recovery on the core file, runs the unmount and delete commands it
 prints, and runs recovery again on the same unchanged file. A partial file always exits 2, so
-that one needs a report without a STRANDED or NOT READ line. Before a window, and before the old
-file is moved aside, the guide asks for this check on the latest `vmedia-core`, `vmedia` and
+that one needs a report without a STRANDED or NOT READ line. Before a window,
+before the operator arranges a repository, which recovery of an old `vmedia` file would call that
+run's, and before the old file is moved aside, the guide asks for this check on the latest `vmedia-core`, `vmedia` and
 `vmedia-media-change` file, the groups whose media have these generated names. When a run saved
 no file, it asks for a listing of the repository, with the two name patterns to look for.
 
@@ -118,7 +119,9 @@ code changes.
   - a finished file that lost single rows of a subtask but kept others
   - a file edited by hand to remove both the group and the subtasks: the runbook's custody rule
 - Covered elsewhere
-  - target checks: #2525; repository and boot tests and the full group's open notes: #2527
+  - target checks: #2525
+  - repository and boot tests, the open notes from #2525 and the repository claim fix: #2527
+  - ST0 and ST1 recording the first listed VIOS: #2532
   - attempt custody: #2347, #2348; whole route: #2354; selective reruns: #2343; runbook: #2344
 
 ## Threat model

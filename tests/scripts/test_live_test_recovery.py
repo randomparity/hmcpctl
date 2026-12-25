@@ -2267,6 +2267,13 @@ _FAILED_UPLOAD = _row(18, "hmc_upload_iso (round trip)", "FAIL") | {
         {"artifacts": _media_artifacts() | {"vmedia_blank_name": "blank"}},
         {"artifacts": _media_artifacts() | {"vmedia_repo_created": True}},
         {"artifacts": _media_artifacts() | {"vmedia_orig_boot_order": ["/a"]}},
+        # Another route's rows: what it wrote is not for this file to offer for removal.
+        {"results": [*_MEDIA_ROWS, _row(16, "hmc_create_media_repository")]},
+        {"results": [*_MEDIA_ROWS, _row(20, "hmc_set_lpar_boot_order")]},
+        {
+            "artifacts": _media_artifacts() | {"vmedia_blank_name": _BLANK},
+            "results": [_row(16, "x"), _row(19, "x"), _FAILED_UPLOAD],
+        },
         *(
             {"artifacts": _media_artifacts() | {"vmedia_change_names": value}}
             for value in (5, True, {"a": 1}, [7])
