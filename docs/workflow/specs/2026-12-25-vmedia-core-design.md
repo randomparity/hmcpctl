@@ -63,12 +63,30 @@ clean when the damage hides the partition or the media names. It exits 2 instead
 claims the route, by group or by subtasks, when:
 
 - the group, or a row label, is a list or an object, or the rows are not a list;
-- the group and the subtasks do not agree;
+- the group and the subtasks do not agree, or the completion marker is not true or false;
 - the system name, partition name or ISO media name is missing, blank or not text;
-- the record of the run's media is missing, or holds a name that this arm does not generate.
+- the record of the run's media is missing, or holds a name that this arm does not generate;
+- no medium is recorded, and an upload or create row reports a failed cleanup without a
+  readable name. The runner's redaction can hide an ISO name in a FAIL row.
 
-A group that is a list or an object is refused for any file with a media subtask. Recovery still
-runs every check the file allows. Files of the `vmedia` group keep their current result.
+A passing run records no medium, so an empty record alone cannot show damage. For a core file,
+recovery therefore also looks for every generated name in the rows of ST18 and ST19. A medium
+that is gone reads as clean, and one that is still listed or mapped is reported.
+
+A group that is a list or an object is refused for any file with a media subtask. A recorded
+media list that is not a list gives exit 2 for every group, where recovery now ends with a
+traceback. Recovery still runs every check the file allows. Other files of the `vmedia` group
+keep their current result.
+
+### Cleanup after a stopped run
+
+The reserved name refuses the guide's `22 --results-file` command, and a new core run restores
+nothing. The operator runs recovery on the core file, runs the unmount and delete commands it
+prints, and runs recovery again on the same unchanged file. A partial file always exits 2, so
+that one needs a report without a STRANDED or NOT READ line. Before a window, and before the old
+file is moved aside, the guide asks for this check on the latest file of each group that makes
+media. When a run saved no file, it asks for a listing of the repository, with the two name
+patterns to look for.
 
 ## Global Constraints
 
