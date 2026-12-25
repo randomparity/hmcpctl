@@ -251,6 +251,15 @@ def successful(outcome):
     )
 
 
+def _require_created(journal, current, name):
+    created = {journal["name"]: journal["steps"][0]["outcome"]["profile_uuid"]}
+    if "recovery" in journal:
+        created[journal["recovery"]["name"]] = journal["recovery"]["uuid"]
+    found = next(p["uuid"] for p in current["profiles"] if p["name"] == name)
+    if not same_resource(found, created[name]):
+        raise ValueError(f"{name} is not the profile this run created")
+
+
 def _delete_uuid(journal, current, name):
     saved = journal["created"]
     selected = next(p for p in current["profiles"] if p["name"] == name)
@@ -289,6 +298,8 @@ def _request(config, journal, current, stage):
         name = journal["recovery"]["name"]
     if stage == "default-original":
         name = journal["before"]["resource"]["DefaultProfileName"]
+    if stage not in {"create", "default-original"}:
+        _require_created(journal, current, name)
     if action == "save_current":
         args["name"] = name
         args["overwrite"] = stage == "overwrite"

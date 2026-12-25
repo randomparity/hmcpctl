@@ -167,9 +167,9 @@ still uses the packet's spelling, and the packet may use any letter case.
 `same_resource` or keys. So do `_baseline`, `_check_fresh_save`, `_read_identity` and
 the check of the delete result in `_check_stage`, which the inventory does not list.
 Before the core delete, the arm still requires the scratch profile to have the saved
-UUID, ETag, setting ID and content. As before, the full group identifies its scratch
-and recovery profiles by exact name and fresh ETag, and relies on the exclusive writer
-window. It does not compare them with a saved UUID before it changes or deletes them.
+UUID, ETag, setting ID and content. Before every later write to the scratch or recovery
+profile, both groups now also require the profile with that name to have the UUID that
+the save or the overwrite reported. Until now the full group checked only the name.
 
 **Selectors.** `_matches` in subtask 46 compares the configured system and partition
 with the resolved ones. A selector in UUID form is only compared with the UUID, and
@@ -256,8 +256,8 @@ final slash, so this check does not use it.
    includes a packet whose system UUID is uppercase.
 2. If an inventory shows the target partition or an original profile as missing,
    malformed, duplicated or different, the arm makes no later write. The same holds for
-   the fixture and its profile list in subtask 45, and for the scratch profile in the
-   core group. In the full group it holds if the scratch or recovery profile is missing.
+   the fixture and its profile list in subtask 45, and for the scratch and recovery
+   profiles in subtask 46.
 3. Subtask 45 sends the partition and system UUIDs as the HMC spelled them.
 4. Recovery accepts the contents of a file from an earlier run. It refuses one in which
    the UUID of an original partition or profile is malformed, names another resource or
@@ -280,7 +280,7 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     the packet's commit, and offline CI.
 - Invariants and assets at stake
   - Each arm powers off and deletes only partitions its run created. Subtask 46 changes
-    and deletes only profiles with the names its run chose, in an exclusive writer
+    and deletes only profiles whose name and UUID its run saved, in an exclusive writer
     window, and restores the default profile name. A run that stops early leaves them
     for the operator.
   - The boot case writes only to the target its packet names. It does not restore the

@@ -21,7 +21,8 @@ from lpar.test_partition_profile_operations import (
     fresh_xml,
 )
 from lpar.test_partition_profiles import field
-from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS, Respelled
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS
+from respelled_uuids import Respelled
 
 from hmcpctl.documents.partition_profile import ProfilePatch
 from hmcpctl.errors import HMCError
@@ -736,23 +737,6 @@ async def test_bound_three_field_create_is_standalone_only(monkeypatch, core):
             await arm.recover_document(state.hmc_config, doc)
 
 
-HMC_CALLS = [
-    "list_system_summaries",
-    "get_managed_system",
-    "list_logical_partitions",
-    "list_vios",
-    "get_uom",
-    "list_child",
-    "_request_with_uuid_path_arguments",
-    "_request",
-    "submit_job",
-    "_submit_job_response",
-    "wait_for_job_entry",
-    "get_job_entry",
-    "delete_child",
-]
-
-
 def respell(service, state):
     """Change the case of every UUID the HMC sends, at each session and tool call."""
     spelling = Respelled()
@@ -775,7 +759,8 @@ def respell(service, state):
 
         return call
 
-    for name in HMC_CALLS:
+    calls = [n for n in dir(service.hmc) if not n.startswith("__")]
+    for name in (n for n in calls if isinstance(getattr(service.hmc, n), AsyncMock)):
         setattr(
             service.hmc, name, AsyncMock(side_effect=wrap(getattr(service.hmc, name)))
         )
@@ -904,6 +889,29 @@ async def test_core_delete_sends_the_saved_spelling_of_the_same_profile(complete
     assert arm._delete_uuid(journal, swapped, name) == saved["uuid"]
     with pytest.raises(ValueError, match="profile changed"):
         arm._delete_uuid(journal, {"profiles": [renamed(row, OTHER)]}, name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
+async def test_each_later_write_needs_the_profile_the_run_created(monkeypatch, kind):
+    service, state, _ = make_environment(monkeypatch, kind)
+    respell(service, state)
+    await arm.exercise_partition_profiles(None, state)
+    journal = state.artifacts.partition_profile_lifecycle
+    steps, take = journal["steps"], await arm.snapshot(state.hmc_config, state.config)
+    created, copied = steps[0]["outcome"]["profile_uuid"], journal["recovery"]["uuid"]
+    source = next(iter(take["profiles"]))
+    for stage, name, uuid in (
+        *((s, journal["name"], created) for s in arm.STAGES[1:4] + arm.STAGES[5:6]),
+        ("delete-recovery", journal["recovery"]["name"], copied),
+    ):
+
+        def request(row, stage=stage):
+            current = dict(take, profiles=[row])
+            return arm._request(state.config, journal, current, stage)
+
+        row = dict(source, name=name, uuid=uuid)
+        same_only(request, row, ["uuid"], "not the profile this run created")
 
 
 @pytest.mark.asyncio

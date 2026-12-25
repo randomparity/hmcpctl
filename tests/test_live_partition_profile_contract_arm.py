@@ -3,10 +3,12 @@
 import copy
 import sys
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 
 import pytest
-from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS, Respelled
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS
+from respelled_uuids import Respelled
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test.arms import partition_profile_contract as arm
@@ -1326,11 +1328,7 @@ def _twin(rows, uuid):
 @pytest.mark.parametrize(
     "target,fault",
     [
-        *(
-            (t, f)
-            for t in ("system", "partitions")
-            for f in ("missing", "malformed", "other")
-        ),
+        *product(("system", "partitions"), ("missing", "malformed", "other")),
         ("partitions", "absent"),
         ("partitions", "duplicate"),
     ],
@@ -1455,20 +1453,12 @@ async def test_record_checks_ignore_only_letter_case(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match="bound inactive"):
             check(entry, value)
     child = entry["profiles"][0]["UUID"]
-    for links in (
-        [
-            link["href"].replace(child, OTHER)
-            for link in entry["Resource"]["PartitionProfiles"]["link"]
-        ],
-        [None] * len(names),
-    ):
-        wrong = copy.deepcopy(entry)
-        for link, href in zip(
-            wrong["Resource"]["PartitionProfiles"]["link"], links, strict=True
-        ):
-            link["href"] = href
-        with pytest.raises((ValueError, TypeError)):
-            check(wrong)
+    wrong = copy.deepcopy(entry)
+    wrong["Resource"]["PartitionProfiles"] = respell(child, OTHER)["Resource"][
+        "PartitionProfiles"
+    ]
+    with pytest.raises(ValueError, match="links contradict"):
+        check(wrong)
 
     before = {"partitions": [entry]}
     assert flow.observations_equal(before, {"partitions": [swapped]})
