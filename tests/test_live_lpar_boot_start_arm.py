@@ -740,11 +740,11 @@ def physical_world(monkeypatch, tmp_path):
         bits = path.split("/")
         if path.endswith("LogicalPartitionProfile"):
             uid = bits[-2]
-            pid, r = w.profiles[uid]
+            saved = [w.profiles[uid]] if uid in w.profiles else []
             xml = feed(
                 path,
                 "LogicalPartitionProfile",
-                [(pid, r), *w.extra_profiles.get(uid, [])],
+                [*saved, *w.extra_profiles.get(uid, [])],
             )
         elif "LogicalPartitionProfile" in bits:
             uid = bits[5]
@@ -2061,6 +2061,38 @@ async def admitted_run(w):
                 )
 
     return h, run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrong", [None, "current", "saved"])
+async def test_new_partition_with_other_power_controllers_is_not_deleted(
+    physical_world, monkeypatch, wrong
+):
+    """One controller without a saved profile runs within the real request limits."""
+    w = physical_world
+    controller = w.add(PEER, "LogicalPartition", "peer")
+    controller["Description"] = "[hmcpctl owner:test created:2026-10-28]"
+    controller["PartitionProfiles"] = controller["DefaultProfileName"] = ""
+    del controller["AssociatedPartitionProfile"], w.profiles[PEER]
+    w.packet.update(identity_at("controllers", PEER))
+    create = arm.core.create_and_stamp_lpar
+
+    async def created(*args, **kwargs):
+        result = await create(*args, **kwargs)
+        planes = {"current": w.entries, "saved": w.profiles}
+        if wrong:
+            planes[wrong][TARGET][1]["PowerControlPartitions"] = ""
+        return result
+
+    monkeypatch.setattr(arm.core, "create_and_stamp_lpar", created)
+    h, run = await admitted_run(w)
+    if wrong:
+        with pytest.raises(ValueError, match="power-controller set differs"):
+            await run()
+    else:
+        await run()
+    assert h.sent == {"create", "stamp"} | (set() if wrong else {"delete"})
+    assert (TARGET in w.entries) == bool(wrong)
 
 
 @pytest.mark.asyncio
