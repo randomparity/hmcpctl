@@ -334,12 +334,32 @@ but it does not look for a volume, and its recovery would report the old one.
 The [provisioned cycle](#the-lpar-power-arm) is a separate integration test and cannot
 qualify the release.
 
-Include the ST18 post-upload media listing.
-Select a VIOS without a repository so ST17 can check the empty media listing.
-Keep existing operator repositories intact. A skipped listing holds qualification.
+Keep `vmedia` in the verification plan. The window preflights `--group vmedia-core` and
+runs `scripts/live_vmedia.py --core`: subtasks 16, 18, 19 and 22. That route uploads the
+ISO once, checks that a second upload under its name is refused, and deletes it. Then it
+creates, mounts, unmounts and deletes one blank medium.
+It never creates, resizes or deletes a repository, changes a boot order or powers a partition.
+Before the window, arrange these on the target:
+
+- a VIOS with exactly one media repository and room in it for the ISO and then for 1 GiB;
+- the ISO at `LIVE_TEST_ISO_PATH`, before you prepare the window;
+- a test partition that is `Not Activated` and not in `LIVE_TEST_PROTECTED_LPAR_NAMES`.
+
+Every step must pass; a failed or skipped one holds qualification.
+The [full vmedia arm](#the-vmedia-arm) is a separate integration test and cannot qualify the release.
+Keep `test-results-vmedia-core.json` and its `-observations.json` file private.
+
+Before the window, and before you move an old results file aside, check that no medium remains
+from an earlier run. Run `scripts/live_test_recovery.py` on the latest saved file of each of the
+`vmedia-core`, `vmedia` and `vmedia-media-change` arms and require exit 0. The file of an
+interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
+line. If a run ended without saving a file, list the repository with
+`hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
+`hmcpctl_live_<8 hex>` and `<ISO name stem>_<8 hex><suffix>`. The core route neither looks for
+such a medium nor removes it, and its own recovery does not report it.
+
 For `media.list_mappings`, use `mounted-media-listed` in `st19-optical-round-trip`.
 ST19 confirms the run medium on the intended partition before unmounting.
-The later ST21 listing can be empty once the disk-only baseline is restored.
 An expected refusal alone cannot prove deletion. Unrecognized HMC refusal
 wording or a missing target holds the run. Confirm supported guard responses
 before scheduling a window. The route tests recording sites
@@ -418,6 +438,7 @@ below. The table does not grant hardware or VIOS access.
 | Arm | Command | Covers |
 |---|---|---|
 | round2 | `uv run --no-sync python scripts/live_round2.py` | subtasks 0–15 except 11 |
+| vmedia-core (release) | `uv run --no-sync python scripts/live_vmedia.py --core` | subtasks 16, 18, 19 and 22; needs an existing repository |
 | vmedia | `uv run --no-sync python scripts/live_vmedia.py` | subtasks 16–22 |
 | vmedia-media-change | `uv run --no-sync python scripts/live_vmedia_media_change.py` | subtasks 16, 71 and 22; a capture, not a release arm |
 | sriov | `uv run --no-sync python scripts/live_sriov.py` | subtask 23 |
@@ -996,7 +1017,23 @@ removes an adapter. Subtask 22 unmounts any medium of this run's that is left fr
 test partition, deletes it once no mapping names it, and removes nothing else. A medium
 mapped to another partition stays, with a FAIL row.
 
-After an interrupted run, work in this order, with recovery's findings acted on each time:
+**The release route, `vmedia-core` (#2526).** Subtask 16 only reads. It stops with a
+`vmedia targets` FAIL row when the ISO is missing, the test partition is protected, a target is
+not confirmed, or the VIOS does not hold exactly one readable repository; then nothing is
+written. Subtask 22 acts only on a medium that a failed step left. The run starts without any
+saved record and exits 1 for a skipped step.
+
+After a failed or interrupted core run, do not use subtask 22 on its file: the runner refuses that
+name, and a new core run would not know the medium. Work on the same unchanged file:
+
+1. Run `scripts/live_test_recovery.py --results test-results-vmedia-core.json`.
+2. For each STRANDED line, check who made what it names, then run its command. Unmount before you
+   delete. For a NOT READ line that says the file is damaged, look for the media by hand.
+3. Run recovery again. Require exit 0, or for an interrupted run a report without a STRANDED or
+   NOT READ line. A run refused before its VIOS was confirmed wrote nothing and still exits 2.
+4. Only then move the file and its `-observations.json` file aside, and keep them.
+
+After an interrupted `vmedia` run, work in this order, with recovery's findings acted on each time:
 
 ```bash
 uv run --no-sync python scripts/live_test_recovery.py --results <file>
@@ -1950,7 +1987,7 @@ uv run --no-sync python scripts/live_test_recovery.py --results test-results-ded
 
 After the other arms pass `test-results-<arm>.json` the same way: `vmedia`,
 `bare-cec`, `round2`, `sriov`, `profiles`, `users`, `vios-backup`, `pcm`,
-`network`, `lpar-config`, `storage`, `dedicated-core`, `lpar-power-core`, `lpar-power`, `provision-boot`,
+`network`, `lpar-config`, `storage`, `vmedia-core`, `dedicated-core`, `lpar-power-core`, `lpar-power`, `provision-boot`,
 `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow`,
 `vg-if-match`, `vdisk-resize` or `vmedia-media-change`.
 
@@ -1960,6 +1997,7 @@ these sets of them:
 | Subtasks | What it reads |
 |---|---|
 | 16–22 (vmedia) | the test partition left running, its pending boot string changed, a medium of the run's still mounted to it or still in the repository, a VIOS vSCSI server adapter toward it with no mapping, and the media repository the run created |
+| 16, 18, 19, 22 (vmedia-core) | the same reads as for 16–22. It also looks for the medium that each upload and create row names, because a finished run keeps no other record. Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, that does not say whether the run completed, or that lost its system, partition or ISO name or its record of the run's media. It still runs every check the file allows |
 | 71 (vmedia-media-change) | everything 16–22 reads, for its own two media and its power-on, and a virtual optical device toward the test partition mapped with no medium |
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
 | 23 (sriov) | the configured logical port and its physical parent, plus the partition profile’s `sriov_eth_logical_ports` |
@@ -2060,8 +2098,8 @@ in an ownership stamp this checkout cannot parse, such as one written before the
 
 The vmedia classes key on the configured test partition (`LIVE_TEST_LPAR_NAME`
 as the run recorded it), not on a marker. A medium is the run's only when its
-artifacts name it (`vmedia_blank_name`, `vmedia_iso_name`); the configured ISO
-name alone never is. An unmapped server adapter toward that partition is
+artifacts name it (`vmedia_blank_name`, `vmedia_iso_name`), or in a `vmedia-core` file its
+upload or create row; the configured ISO name alone never is. An unmapped server adapter toward that partition is
 reported whoever left it. REST shows such an adapter only as a mapping holding just its
 server adapter, with no partition link, so `storage list-mappings --lpar` never lists
 it; the `lshwres` listing is the witness (#1250).
