@@ -1,23 +1,3 @@
-#2376	scripts/live_capture_sweep.py	resolve_system	compare	1	system.lower() == uuid
-#2376	scripts/live_capture_sweep.py	resolve_system	fold	1	system.lower()
-#2376	scripts/live_test/arms/bare_cec.py	<module>	pattern	1	r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\\Z"
-#2376	scripts/live_test/arms/bare_cec.py	_activation_profile_uuid	pattern	1	_UUID_AT_END.search(href)
-#2376	scripts/live_test/arms/bare_cec.py	_identity_matches	compare	1	observed.lpar_uuid == fixture.lpar_uuid
-#2376	scripts/live_test/arms/connectivity.py	_discover_partitions	compare	1	lpar_uuid != artifacts.lp3_uuid
-#2376	scripts/live_test/arms/connectivity.py	_discover_system	compare	1	listed_uuids == feed
-#2376	scripts/live_test/arms/connectivity.py	_uuids	fold	1	uuid.lower()
-#2376	scripts/live_test/arms/lpar_config.py	<module>	pattern	1	r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\\Z"
-#2376	scripts/live_test/arms/lpar_config.py	_profile_uuid	pattern	1	_UUID_AT_END.search(href)
-#2376	scripts/live_test/arms/lpar_config.py	_rename_case	fold	1	(_uuid_of(data) or "").lower()
-#2376	scripts/live_test/arms/lpar_config.py	_rename_case	fold	1	(run.uuid or "").lower()
-#2376	scripts/live_test/arms/metrics.py	_document_assertions	fold	1	str(info.get("uuid", "")).lower()
-#2376	scripts/live_test/arms/metrics.py	_document_assertions	fold	1	system_uuid.lower()
-#2376	scripts/live_test/arms/metrics.py	_link_assertions	fold	1	system_uuid.lower()
-#2376	scripts/live_test/arms/metrics.py	_template_get_assertions	fold	1	str(uuid or "").lower()
-#2376	scripts/live_test/arms/metrics.py	_template_get_assertions	fold	1	template_uuid.lower()
-#2376	scripts/live_test/baseline.py	_validate_relationships	key	1	(row["vios_id"], row["uuid"])
-#2376	scripts/live_test/packets.py	_uuid	fold	1	value.casefold()
-#2376	scripts/live_test/recovery/baseline.py	round2_inputs_from_document	compare	1	core_uuid != artifacts.get("lp3_uuid")
 #2380	scripts/live_test/arms/lpar_boot_start.py	admit	key	1	baseline["partitions"].get(c["uuid"])
 #2380	scripts/live_test/arms/lpar_boot_start.py	admit	key	1	baseline["partitions"].get(target["uuid"])
 #2380	scripts/live_test/arms/lpar_boot_start.py	identity	compare	1	str(uuid.UUID(c["uuid"])) != c["uuid"]

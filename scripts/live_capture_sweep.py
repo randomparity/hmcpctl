@@ -39,6 +39,7 @@ import asyncssh
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_test.capture import capture, inside_work_tree
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 
 LOGON_PATH = "/rest/api/web/Logon"
@@ -540,11 +541,10 @@ async def resolve_system(
     the half the operator supplied is kept, so the raw phase still runs.
     """
     from hmcpctl.errors import HMCError
-    from hmcpctl.resource_identity import is_uuid
 
     given = (system, None) if is_uuid(system) else (None, system)
     try:
-        by_uuid = await hmc._quick_all_system_names()
+        listed = await hmc._quick_all_system_names()
     except HMCError as exc:
         log.write(
             {
@@ -555,9 +555,14 @@ async def resolve_system(
             }
         )
         return given
-    for uuid, name in by_uuid.items():
-        if system.lower() == uuid or system == name:
-            return uuid, name
+    if is_uuid(system):
+        key = resource_uuid_key(system)
+        if name := listed.get(key):
+            return key, name
+    else:
+        for uuid, name in listed.items():
+            if name == system:
+                return uuid, name
     raise ValueError(f"no managed system {system!r} in ManagedSystem/quick/All")
 
 

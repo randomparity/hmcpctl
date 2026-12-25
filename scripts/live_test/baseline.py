@@ -17,9 +17,10 @@ from xml.etree.ElementTree import Element
 
 from defusedxml import ElementTree as ET
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig, build_config
-from hmcpctl.resource_identity import is_uuid, resolve_vios_uuid
+from hmcpctl.resource_identity import resolve_vios_uuid
 from hmcpctl.ssh.commands import parse_hmc_result_rows
 from hmcpctl.ssh.io_inventory import list_dedicated_pcie_slot_rows
 from hmcpctl.ssh.profiles import parse_profile_io_slots, read_profile_io_slot_rows
@@ -267,9 +268,16 @@ def _validate_relationships(
             or not is_uuid(row["uuid"])
         ):
             raise ValueError("VIOS identity does not match its partition")
-    groups = {(row["vios_id"], row["uuid"]) for row in result["vios_groups"]}
+    groups = {
+        (row["vios_id"], resource_uuid_key(row["uuid"]))
+        for row in result["vios_groups"]
+    }
+    if len(groups) != len(result["vios_groups"]):
+        raise ValueError("volume group is listed twice")
     if any(
-        (row["vios_id"], row["group"]) not in groups for row in result["vios_volumes"]
+        not is_uuid(row["group"])
+        or (row["vios_id"], resource_uuid_key(row["group"])) not in groups
+        for row in result["vios_volumes"]
     ):
         raise ValueError("volume has no captured group")
     for name in ("vios_mappings", "vios_groups", "vios_volumes"):

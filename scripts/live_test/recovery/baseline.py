@@ -13,6 +13,7 @@ from live_test.arms.profiles import ARTIFACT_PREFIX, backup_artifact_names
 from live_test.config import hmc_identity
 from live_test.inventory import core_partition_uuid, core_partitions_match
 from live_test.recovery.common import Finding, StateUnreadable
+from live_test.results import same_resource
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,7 @@ def round2_inputs_from_document(
     core_uuid = None
     if group == runner.ROUND2_CORE:
         core_uuid = core_partition_uuid(saved.get("lpars"), config.lp3_name)
-        if not core_uuid or core_uuid != artifacts.get("lp3_uuid"):
+        if not same_resource(core_uuid, artifacts.get("lp3_uuid")):
             raise ValueError("round2 partition identity differs from its baseline")
     return Round2Inputs(
         captured,

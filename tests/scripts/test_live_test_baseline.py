@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 from live_test import baseline
@@ -445,6 +446,51 @@ async def test_selected_vios_reads_only(monkeypatch, document):
         f"/rest/api/uom/VirtualIOServer/{vios_uuid}?group=ViosSCSIMapping",
         f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup",
     ]
+
+
+def _group_tables(document, groups, volume_group):
+    document["scope"]["vios_ids"] = [2]
+    document["tables"]["vios"] = [{"id": "2", "name": "vios-R1", "uuid": NIL}]
+    document["tables"]["vios_groups"] = [
+        {"vios_id": "2", "uuid": uuid, "name": f"vg{index}"}
+        for index, uuid in enumerate(groups)
+    ]
+    document["tables"]["vios_volumes"] = [
+        {
+            "vios_id": "2",
+            "group": volume_group,
+            "name": "x",
+            "type": "jfs2",
+            "lps": "4",
+            "pps": "4",
+            "pvs": "1",
+            "state": "open/syncd",
+            "mount": "N/A",
+        }
+    ]
+    return document
+
+
+def test_volume_group_references_ignore_case_and_keep_their_spelling(document):
+    saved = _group_tables(document, [MIXED], MIXED.upper())
+    before = json.dumps(saved)
+    tables = baseline.validate(saved)["tables"]
+    assert tables["vios_groups"][0]["uuid"] == MIXED
+    assert tables["vios_volumes"][0]["group"] == MIXED.upper()
+    assert json.dumps(saved) == before
+
+
+def test_a_volume_group_listed_twice_in_another_case_is_refused(document):
+    with pytest.raises(ValueError, match="listed twice"):
+        baseline.validate(_group_tables(document, [MIXED, MIXED.upper()], MIXED))
+
+
+@pytest.mark.parametrize("malformed", [value for value in INVALID_UUIDS if value])
+def test_malformed_volume_group_identities_are_refused(document, malformed):
+    with pytest.raises(ValueError, match="no captured group"):
+        baseline.validate(_group_tables(document, [MIXED], malformed))
+    with pytest.raises(ValueError, match="resource UUID"):
+        baseline.validate(_group_tables(document, [malformed], malformed))
 
 
 def test_missing_group_rejected(document):
