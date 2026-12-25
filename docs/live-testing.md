@@ -198,10 +198,12 @@ preflight also checks that target for each selection that runs subtask 2: `netwo
 trunk adapters and networks, changes nothing, and applies the check subtask 9 uses. Unlike the
 two reports above, this one blocks. If the readings differ from the target, or one cannot be
 read, it prints `preflight refused: not the approved network target:` with the reading and the
-difference, or the tool that failed, and exits 2. It stops at the first failed read. A
-misspelled system or partition name fails its read, so it shows as `could not be read` and not
-as a difference. Correct the setting or the system and run preflight again. `--skip-hardware` cannot check the target:
-it says `network target NOT checked`, and its exit code says nothing about the target.
+difference, or the tool that failed, and exits 2. It stops at the first failed read. The reads
+use the runner's own system and partition name settings, so a misspelling there fails a read and
+shows as `could not be read`. A misspelled name inside `LIVE_TEST_NETWORK_TARGET_JSON` shows as a
+difference. Correct the setting or the system and run preflight again. `--skip-hardware` cannot
+check the target: it says `network target NOT checked`, and its exit code says nothing about the
+target.
 
 Preflight predicts. Only the run decides — an arm can SKIP where preflight said
 RUNNABLE, because it checks preconditions against hardware at dispatch.
