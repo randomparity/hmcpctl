@@ -19,6 +19,7 @@ from hmcpctl.operations.lpar.ownership import (
 )
 from hmcpctl.ssh.lpar import create_lpar_via_cli, stamp_lpar_ownership
 
+from ..results import comparable_xml, link_key, same_resource
 from . import partition_profile_contract as contract
 from . import system_profile_activation_source as fixture_safety
 
@@ -31,20 +32,38 @@ if TYPE_CHECKING:
     from ..runner import RunState
 
 
+IDENTITY_FIELDS = {"UUID", "PartitionUUID", "AtomID", "href", "link"}
+
+
 class ContractMismatch(ValueError):
     """Known settled effect with a captured but nonconforming postcondition."""
 
 
+def _folded(value: Any, identity: bool = False) -> Any:
+    """Copy records for comparison only, ignoring letter case in their UUIDs."""
+    if isinstance(value, dict):
+        return {
+            k: _folded(v, identity or k in IDENTITY_FIELDS) for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_folded(v, identity) for v in value]
+    return link_key(value) if identity and isinstance(value, str) else value
+
+
 def stable(snapshot, fixture_uuid=None):
     return {
-        "partitions": [e for e in snapshot["partitions"] if e["UUID"] != fixture_uuid],
+        "partitions": [
+            e
+            for e in snapshot["partitions"]
+            if not same_resource(e["UUID"], fixture_uuid)
+        ],
         "namespace": snapshot["namespace"],
         "system_auto_off": snapshot["system_auto_off"],
     }
 
 
 def observations_equal(before, after):
-    left, right = copy.deepcopy(before), copy.deepcopy(after)
+    left, right = _folded(before), _folded(after)
     if len(left["partitions"]) != len(right["partitions"]):
         return False
     for a, b in zip(left["partitions"], right["partitions"], strict=True):
@@ -115,7 +134,7 @@ def fixture(api, snapshot, names, *, owned=True, uuid=None):
         or resource.get("PartitionType") != "AIX/Linux"
         or resource.get("PartitionState") != "not activated"
         or uuid is not None
-        and entry["UUID"] != uuid
+        and not same_resource(entry["UUID"], uuid)
     ):
         raise ValueError("bound inactive AIX/Linux fixture required")
     fixture_safety._runtime_limits(resource)
@@ -156,8 +175,8 @@ def fixture(api, snapshot, names, *, owned=True, uuid=None):
             or link["rel"] != "related"
             for link in links
         )
-        or sorted(link["href"] for link in links)
-        != sorted(child["link"] for child in children)
+        or sorted(_folded([link["href"] for link in links], identity=True))
+        != sorted(_folded([child["link"] for child in children], identity=True))
     ):
         raise ValueError("partition links contradict child profile feed")
     if owned:
@@ -188,7 +207,8 @@ def same_read(before, after):
         if len(published) != 1 or list(published[0]):
             return False
         published[0].text = ""
-    return contract.canonical(roots[0]) == contract.canonical(roots[1])
+    left, right = (contract.canonical(comparable_xml(root)) for root in roots)
+    return left == right
 
 
 async def observe(
@@ -447,7 +467,7 @@ async def cleanup(api, journal, names):
         raise ValueError("insufficient reserved arm budget for guarded cleanup")
     previous = journal.data["latest_fixture"]
     entry = await observe(api, journal, names)
-    if entry != previous:
+    if _folded(entry) != _folded(previous):
         raise ValueError("fixture full state changed before cleanup")
     journal.intent("delete")
     # Normal authorization reads the description and may fall back to an SSH system-name lookup.
@@ -456,14 +476,14 @@ async def cleanup(api, journal, names):
     await delete_lpar(
         api,
         entry["UUID"],
-        system_name_or_uuid=api.packet["system_uuid"],
+        system_name_or_uuid=api.system_uuid,
         ownership_override=False,
     )
     journal.settle("delete")
     snapshot = await api.snapshot()
     check_original(journal, snapshot)
     if any(
-        e["UUID"] == entry["UUID"]
+        same_resource(e["UUID"], entry["UUID"])
         or e["Resource"].get("PartitionName") == api.packet["fixture"]
         for e in snapshot["partitions"]
     ):
@@ -581,7 +601,7 @@ async def recover(hmc_config: HMCConfig, config: LiveTestConfig) -> dict[str, An
             if not observations_equal(journal["baseline"], stable(snapshot)):
                 raise ValueError("fresh independent original baseline differs")
             if any(
-                e["UUID"] == journal.get("fixture_uuid")
+                same_resource(e["UUID"], journal.get("fixture_uuid"))
                 or e["Resource"].get("PartitionName", "").startswith(contract.PREFIX)
                 for e in snapshot["partitions"]
             ):

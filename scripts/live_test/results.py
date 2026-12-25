@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
+from xml.etree.ElementTree import Element
 
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 
@@ -37,6 +39,26 @@ def same_resource(found: object, expected: object) -> bool:
         return resource_uuid_key(found) == resource_uuid_key(expected)
     except ValueError:
         return False
+
+
+def link_key(link: str) -> str:
+    """A link for comparison only: its UUID path segments ignore letter case."""
+    route, mark, query = link.partition("?")
+    parts = (resource_uuid_key(s) if is_uuid(s) else s for s in route.split("/"))
+    return "/".join(parts) + mark + query
+
+
+def comparable_xml(root: Element) -> Element:
+    """Copy XML for comparison only, ignoring letter case in its identity UUIDs."""
+    root = deepcopy(root)
+    for node in root.iter():
+        if "href" in node.attrib:
+            node.set("href", link_key(node.attrib["href"]))
+        if node.tag.endswith(("}AtomID", "}id")):
+            prefix, colon, identity = (node.text or "").rpartition(":")
+            if is_uuid(identity):
+                node.text = prefix + colon + resource_uuid_key(identity)
+    return root
 
 
 def profile_link_uuid(link: object) -> str | None:
