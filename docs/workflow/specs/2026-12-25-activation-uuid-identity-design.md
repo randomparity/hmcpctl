@@ -9,19 +9,19 @@ another resource. The arms then stop before cleanup and leave partitions behind.
 UUID rules, so this work needs no new decision record.
 
 The operator split #2380 into four pull requests, in this order. This design
-covers all four. The sections for #2518 and #2519 are complete. The later pieces
-confirm their own sites against the rules here.
+covers all four. The sections for #2518, #2519 and #2520 are complete. #2521
+confirms its own sites against the rules here.
 
 | Issue | Files under `scripts/live_test/arms/` | Rows |
 |---|---|---|
 | #2518 | `system_profile_activation_source.py` | 29 |
 | #2519 | `lpar_boot_start.py`, `lpar_power.py` (`_create_cases`) | 16 |
-| #2520 | `partition_profiles.py`, `profile_contract_run.py`, `partition_profile_contract.py` | 20 |
+| #2520 | `partition_profiles.py`, `profile_contract_run.py`, `partition_profile_contract.py`; also `calibrated` in `system_profile_activation_source.py` | 20 |
 | #2521 | `system_profile_source.py`, `system_profiles.py`, `product_netboot.py`, `netboot_jobs.py` | 17 |
 
 Other owners: storage mapping #2382, compute fixtures #2381, other writes #2383,
-hardware runs #2279. The profile link check in `calibrated`, described below, has
-no owner today.
+hardware runs #2279, and the product's check after a create with start options
+#2533.
 
 ## Rules for every piece
 
@@ -61,10 +61,8 @@ Some checks stay as text on purpose. `_baseline_digest` hashes the original
 spelling, and `capture` compares its two preflight reads exactly. A difference in
 either refuses the run before its first write.
 
-`calibrated` also compares the end of the activated profile link as text. The
-approved exclusions leave profile links out of #2518, and no open issue owns this
-check today. If only letter case differs there, the run stops before teardown and
-keeps its two partitions.
+`calibrated` compares the end of the activated profile link with the profile's UUID.
+#2518 left this check as text, and #2520 changes it, as described there.
 
 Damaged values can change the exception type. Where a saved UUID or a parent link
 is not text, a check may now raise `TypeError` instead of `ValueError`, or the
@@ -138,11 +136,85 @@ checks that the name still belongs to A. That check now uses `same_resource`. Th
 seven storage-mapping rows move to #2382 unchanged, as the operator decided on
 2026-12-25.
 
-## Later pieces
+## #2520: partition profiles
 
-- **#2520.** `partition_profiles.py` also compares UUIDs as text in `_baseline`,
-  `_check_fresh_save` and `_read_identity`, which the inventory does not list.
-  The piece covers them. Recovery must still accept files from earlier runs.
+Two arms change saved profiles. Subtask 46 (`partition_profiles.py`) saves a scratch
+profile on a prepared partition, changes it, and deletes it and the recovery copy
+through the product's tools. Subtask 45 (`profile_contract_run.py` and
+`partition_profile_contract.py`) creates a partition, writes its profiles over REST
+and deletes the partition. Each has a recovery that only reads.
+
+**What each write names.**
+
+| Write | How it names the target |
+|---|---|
+| 46: save, change default | The partition UUID from the latest `snapshot`, and the exact profile name |
+| 46: patch, overwrite, delete the scratch or recovery profile | The same, plus the profile's ETag from that `snapshot` |
+| 46: create the recovery copy | The product does this inside the overwrite call, under a new random name |
+| 46, core group: delete the scratch profile | The same, but the profile's UUID as saved after its creation |
+| 45: create, stamp | System and partition names |
+| 45: patch | System, partition and profile UUIDs in the path, plus the ETag |
+| 45: copy | System and partition UUIDs in the path, and the new name in the body |
+| 45: delete | The partition UUID from the latest inventory |
+
+In subtask 46 the product tool looks the profile up again and sends the spelling
+from its own read. In subtask 45 the arm sends the UUIDs itself. Until now it saved
+and sent the partition UUID in lowercase and the system UUID as the packet spells it.
+It now uses the spelling in the HMC's replies for both. The first read of the system
+still uses the packet's spelling, and the packet may use any letter case.
+
+**Single UUIDs.** All lookups and checks in the inventory's 20 rows use
+`same_resource` or keys. So do `_baseline`, `_check_fresh_save`, `_read_identity` and
+the check of the delete result in `_check_stage`, which the inventory does not list.
+Before the core delete, the arm still requires the scratch profile to have the saved
+UUID, ETag, setting ID and content. As before, the full group identifies its scratch
+and recovery profiles by exact name and fresh ETag, and relies on the exclusive writer
+window. It does not compare them with a saved UUID before it changes or deletes them.
+
+**Selectors.** `_matches` in subtask 46 compares the configured system and partition
+with the resolved ones. A selector in UUID form is only compared with the UUID, and
+any other selector only with the exact name. A partition whose name looks like a UUID
+still matches nothing by that name.
+
+**Whole records.** Both arms also compare whole records from different moments:
+
+- Subtask 46 compares profile XML in `_baseline`, `_delete_uuid`, `_check_copy` and
+  the check of the retained copy in recovery. The partition record it saves already
+  has keys in its profile link.
+- Subtask 45 compares partition records in `observations_equal` and `cleanup`, link
+  lists in `fixture`, and profile XML in `same_read`, `compare_profiles` and
+  `normalization_permitted`. `compare_profiles` still reports a case difference in
+  `strict_equal`, `root_identity_deltas` and `differences`, which describe the raw
+  text. Only `configuration_equal`, which decides whether the experiment goes on,
+  ignores it.
+
+Subtask 45 sorts partitions, profiles and links by key, so that order does not depend
+on case. Copies with keys are used for these comparisons only. In XML the keys replace the
+UUIDs in `AtomID` and Atom `id` text and in `href` attributes. In records they replace
+those in `UUID`, `PartitionUUID`, `AtomID`, `href` and `link` values.
+
+**Helpers.** Both arms compare XML, so `scripts/live_test/results.py` gets
+`comparable_xml`, and `link_key`, which it uses for links. Only subtask 45 compares
+parsed records, so its `_folded` stays private. #2518 and #2519 keep theirs. The three
+differ in which fields hold a UUID, in how a field is named, and in whether a query
+after a UUID is allowed. One shared version would need options for each and would change
+two reviewed arms to save about ten lines.
+
+**Earlier results files.** The format of both files is unchanged. Subtask 46 recovery
+has no commit check, so it reads files from earlier commits, and it accepts every file
+that it accepted before. Subtask 45 recovery first requires a clean checkout of the
+commit named in the packet, so an earlier journal is recovered from its own commit.
+
+**Refusals.** If the UUID in a saved profile row of subtask 46 is not text, recovery now
+raises `ValueError` instead of `AttributeError`.
+
+**`calibrated`.** The link must still end in a slash and the profile's UUID. The UUID
+may now differ in letter case. Another profile, a missing link or a link that ends
+differently, for example with a slash, is still refused. `profile_link_uuid` accepts a
+final slash, so this check does not use it.
+
+## Later piece
+
 - **#2521.** Recovery in `system_profile_source.py`, `system_profiles.py` and
   `product_netboot.py` must also accept files from earlier runs.
 
@@ -176,6 +248,26 @@ seven storage-mapping rows move to #2382 unchanged, as the operator decided on
 5. Exactly 16 rows leave `scripts/resource_uuid_sites.tsv`, seven rows name #2382,
    and `just static` passes.
 
+## Success of #2520
+
+1. Both arms complete and recover when the case of UUIDs and links in the replies
+   changes from one snapshot or profile read of the arm to the next, and the replies
+   within one product tool call or one inventory share a spelling. For subtask 45 this
+   includes a packet whose system UUID is uppercase.
+2. If an inventory shows the target partition or an original profile as missing,
+   malformed, duplicated or different, the arm makes no later write. The same holds for
+   the fixture and its profile list in subtask 45, and for the scratch profile in the
+   core group. In the full group it holds if the scratch or recovery profile is missing.
+3. Subtask 45 sends the partition and system UUIDs as the HMC spelled them.
+4. Recovery accepts the contents of a file from an earlier run. It refuses one in which
+   the UUID of an original partition or profile is malformed, names another resource or
+   shares a key with another. For an LPAR, subtask 46 also refuses this for the profile
+   it created. The other saved UUIDs are not a reason to refuse: subtask 45 uses the saved
+   fixture UUID only to look for a leftover partition.
+5. `calibrated` accepts a link that differs only in letter case, and refuses another
+   profile and a malformed link.
+6. Exactly 20 rows leave `scripts/resource_uuid_sites.tsv`, and `just static` passes.
+
 ## Global constraints
 
 Python >=3.11, existing dependencies, offline tests only. Reuse
@@ -187,18 +279,23 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
   - An operator running the named arm or its recovery from a clean checkout of
     the packet's commit, and offline CI.
 - Invariants and assets at stake
-  - Each arm powers off and deletes only partitions its run created.
+  - Each arm powers off and deletes only partitions its run created. Subtask 46 changes
+    and deletes only profiles with the names its run chose, in an exclusive writer
+    window, and restores the default profile name. A run that stops early leaves them
+    for the operator.
   - The boot case writes only to the target its packet names. It does not restore the
     target if the state after the test write is unknown or has changed, if the time,
     request limits or approval no longer allow it, or if the restore itself fails.
     The results file keeps the original boot order.
-  - A case difference alone does not strand those partitions, except in the
-    profile link check named above and in the product's create check named below.
+  - A case difference alone does not strand those partitions or profiles, except in
+    the product's checks named below.
 - Accepted failure classes
   - A case change between preparing the baseline digest and the first write
     refuses the run. Nothing exists yet to clean up.
-  - A profile link whose case differs from the UUID in the profile list, which is
-    a separate read, stops calibration and keeps the partitions, as today.
+  - The profile tools in `src/hmcpctl/operations/lpar/profiles/core.py` compare whole
+    profile XML as text between the reads of one call. If the case of a UUID in it
+    changes between those reads, the call fails or reports a difference. Subtask 46 then
+    stops and can keep its scratch or recovery profile, as today. No issue owns this.
   - `lpar_boot_start.py` reads the system and the boot target by the packet's
     spelling. Whether an HMC accepts another case in a path is not tested here. If it
     does not, a read fails before any write.
@@ -207,7 +304,7 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     new partition in the list and detail replies, each power controller before and
     after the create, and the links to power controllers with the system and
     controller UUIDs. If their case differs, the run can stop and keep the partition.
-    That file is outside this work, and no open issue owns the check.
+    That file is outside this work. #2533 owns the check.
   - One such case is new. The link check used the packet's lowercase system UUID and
     now uses the spelling in the system reply. A VIOS case with power controllers
     stops if that reply and the links spell the system differently. In the offline
@@ -228,5 +325,8 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
   inline checks in `_create_fixture` cover, and deleting the run's own finished
   jobs, which the job identity check covers. In `lpar_boot_start.py`, `admit` checks
   the packet's targets, `fixture` and the ownership marker identify the partition to
-  delete, and the packet's approval is checked again before each write.
+  delete, and the packet's approval is checked again before each write. In
+  `partition_profiles.py`, `_baseline` runs before and after each write. In
+  `profile_contract_run.py`, an inventory check runs before each write, and the
+  ownership stamp is checked before each write after the stamp itself.
 - Out of scope: a forged results file, which the operator owns.
