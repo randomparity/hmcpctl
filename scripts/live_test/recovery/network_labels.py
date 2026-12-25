@@ -20,6 +20,8 @@ _GROUPS = "hmc_list_vios_vfc_group_labels"
 _SET = "hmc_set_vios_fc_port_label"
 _REMOVE = "hmc_remove_vios_fc_port_label"
 _CREATE = "hmc_create_vios_vfc_group_label"
+_UPDATE = "hmc_update_vios_vfc_group_label"
+_REMOVE_GROUP = "hmc_remove_vios_vfc_group_label"
 _SAVED_TYPES = (str, dict, list)
 _REFUSED = "device refused probe"
 _UNAVAILABLE = "unverified label inventories or owners"
@@ -37,20 +39,6 @@ _READS = {
     "hmc_run_command (group names, ": "names",
     **{f"{tool} (label owners, ": tool for tool in _PROBES},
     "hmc_run_command (vSCSI adapters, label owners, ": "serving",
-}
-
-
-#: The readbacks the group steps take after the port is restored.
-_GROUP_READS = {
-    f"{prefix}{phase})"
-    for prefix in _READS
-    for phase in (
-        "after create",
-        "after duplicate",
-        "after rename",
-        "before remove",
-        "after group remove",
-    )
 }
 
 
@@ -577,24 +565,64 @@ def _confirm_final(inputs, baseline, final, mapping, name, *, failed=False):
 
 @dataclass(frozen=True)
 class _Step:
-    """One label write: its row, its readback and the label the port then holds."""
+    """One label write, or a read alone, and the inventory that shows it was reached."""
 
     tool: str
     label: str
     phase: str
-    value: str
+    ports: labels.Rows
+    groups: labels.Rows | None
     probe: tuple[str, str] | None = None
 
 
-def _port_steps(name, original, probe):
+def _port_steps(baseline, name, probe):
     """The order of `fc_port_label_round_trip` in the arm."""
+    port, before = next(iter(baseline.ports.items()))
+    original = before["port_label"]
     steps = [
-        _Step(_SET, "test label", "after set", name),
-        _Step(_SET, "absent port", "after absent port", name, probe),
-        _Step(_REMOVE, "remove", "after remove", ""),
-        _Step(_SET, "restore", "after restore", original),
+        _Step(
+            tool,
+            label,
+            phase,
+            baseline.ports | {port: before | {"port_label": value}},
+            baseline.groups,
+            refusal,
+        )
+        for tool, label, phase, value, refusal in (
+            (_SET, "test label", "after set", name, None),
+            (_SET, "absent port", "after absent port", name, probe),
+            (_REMOVE, "remove", "after remove", "", None),
+            (_SET, "restore", "after restore", original, None),
+        )
     ]
     return steps if original else steps[:3]
+
+
+def _group_steps(baseline, name, mapping, created, probe):
+    """The order of `group_label_round_trip` in the arm.
+
+    *created* is the readback of the first step. Its complete row for *name* is the
+    record that each later step must show again.
+    """
+    group = (created.groups or {}).get(name)
+    boundary = network._Boundary("", mapping["vios"], mapping["server_id"])
+    first = renamed = None
+    if group and network._group_member(group, boundary):
+        first = baseline.groups | {name: group}
+        renamed = baseline.groups | {f"{name}-r": group | {"name": f"{name}-r"}}
+    return [
+        _Step(_CREATE, "create", "after create", baseline.ports, first),
+        _Step(_CREATE, "duplicate", "after duplicate", baseline.ports, first, probe),
+        _Step(_UPDATE, "rename", "after rename", baseline.ports, renamed),
+        _Step("", "", "before remove", baseline.ports, renamed),
+        _Step(
+            _REMOVE_GROUP,
+            "remove",
+            "after group remove",
+            baseline.ports,
+            baseline.groups,
+        ),
+    ]
 
 
 def _take(rows, title, where):
@@ -619,16 +647,16 @@ def _take_summary(rows, tool, assertions, restored):
         raise ValueError("a summary contradicts the steps reached")
 
 
-def _refusal(text, probe):
+def _refusal(text, step):
     """The arm's own refusal check, on text that the recorder has redacted."""
-    if not probe or not isinstance(text, str):
+    if not step.probe or not isinstance(text, str):
         return False
-    prefix = f"ToolError: Error calling tool '{_SET}': "
+    prefix = f"ToolError: Error calling tool '{step.tool}': "
     marker = " failed with exit status "
     reply = text.rpartition(marker)[2]
-    message = f"{prefix}SSH command {probe[0]!r}{marker}{reply}"
+    message = f"{prefix}SSH command {step.probe[0]!r}{marker}{reply}"
     return (
-        network._label_refused(_SET, prefix, message, probe)
+        network._label_refused(step.tool, prefix, message, step.probe)
         and redact_failure_text(message) == text
     )
 
@@ -636,7 +664,7 @@ def _refusal(text, probe):
 def _succeeded(row, step):
     """Whether the arm took this reply as success."""
     data = row.get("data")
-    if _refusal(data, step.probe):
+    if _refusal(data, step):
         if _record(row, "PASS", "observed", _REFUSED):
             return True
     elif _record(row, "PASS", "observed"):
@@ -665,23 +693,6 @@ def _test_label(inputs, saved, port):
     return name
 
 
-def _group_failed(rows, restored):
-    """Check the place and kind of the group rows. #2474 checks the steps themselves."""
-    if not restored:
-        if rows:
-            raise ValueError("rows follow a port that was not restored")
-        return False
-    if not rows or rows[0]["tool"] != f"{_CREATE} (create)":
-        raise ValueError("no group step follows the restored port")
-    for row in rows:
-        tool = row["tool"].partition(" ")[0]
-        if row["tool"] not in _GROUP_READS and not tool.endswith("_vfc_group_label"):
-            raise ValueError("a port row among the group steps")
-    return not any(
-        row["tool"] == _CREATE and row.get("status") == "PASS" for row in rows
-    )
-
-
 def _writable(inputs, saved, mapping):
     """The baseline and the test label, when ST9 would have written it there."""
     baseline = saved.get("baseline")
@@ -695,24 +706,24 @@ def _writable(inputs, saved, mapping):
 
 
 def _take_steps(rows, inputs, saved, steps, name):
-    """Take each step's rows up to the first step not reached."""
-    baseline = saved["baseline"]
-    port, before = next(iter(baseline.ports.items()))
+    """Take each step's rows up to the first step not reached, and its last reply."""
     reached = []
+    accepted = False
     for step in steps:
-        row = _take(rows, f"{step.tool} ({step.label})", step.label)
-        accepted = _succeeded(row, step)
+        if step.tool:
+            row = _take(rows, f"{step.tool} ({step.label})", step.label)
+            accepted = _succeeded(row, step)
         _take_reads(rows, step.phase)
-        ports = baseline.ports | {port: before | {"port_label": step.value}}
         stage = saved.get(step.phase, Inventory())
         reached.append(
             accepted
-            and (stage.ports, stage.groups) == (ports, baseline.groups)
+            and step.groups is not None
+            and (stage.ports, stage.groups) == (step.ports, step.groups)
             and not _occupied(inputs.stages[step.phase], name)
         )
         if not reached[-1]:
             break
-    return reached
+    return reached, accepted
 
 
 def _take_port_summaries(rows, reached, restored):
@@ -724,8 +735,29 @@ def _take_port_summaries(rows, reached, restored):
         _take_summary(rows, _REMOVE, {"label-removed": removed} | same, restored)
 
 
+def _take_group_summaries(rows, reached, accepted):
+    created, refused, renamed, confirmed, restored = [*reached, *[False] * 4][:5]
+    checks = {"group-created": created, "duplicate-refused": refused}
+    _take_summary(rows, _CREATE, checks, restored)
+    if refused:
+        _take_summary(rows, _UPDATE, {"group-renamed": renamed}, restored)
+    if confirmed:
+        # The arm records the reply here, not what the readback shows.
+        checks = {"group-removed": accepted, "groups-equal-baseline": restored}
+        _take_summary(rows, _REMOVE_GROUP, checks, restored)
+
+
+@dataclass(frozen=True)
+class _Stop:
+    """Where an attempt ended before it had restored everything."""
+
+    name: str
+    phase: str
+    grouped: bool
+
+
 def _replay(inputs, saved, mapping, records):
-    """Match an attempt to the arm's steps. Return the phase the port stopped at."""
+    """Match an attempt to the arm's steps. Return where it stopped, if it did."""
     vios = mapping["vios"]
     start = records[0][0]
     if [i for i, _ in records] != list(range(start, start + len(records))):
@@ -734,53 +766,65 @@ def _replay(inputs, saved, mapping, records):
     rows = [row for _, row in records]
     _take_reads(rows, "baseline")
     baseline, name = _writable(inputs, saved, mapping)
-    original = next(iter(baseline.ports.values()))["port_label"]
-    probe = network._label_probe(inputs.system_name, vios, name, network.ABSENT_PORT)
-    steps = _port_steps(name, original, probe)
-    reached = _take_steps(rows, inputs, saved, steps, name)
-    restored = all(reached)
-    _take_port_summaries(rows, reached, restored)
-    end = [f"{prefix}final)" for prefix in _READS]
-    end += [f"network baseline compare ({vios} FC-port labels)", _GROUP_CHECK]
-    failed = _group_failed(rows[: -len(end)], restored) or not restored
-    if [row["tool"] for row in rows[-len(end) :]] != end:
+    system = inputs.system_name
+    probe = network._label_probe(system, vios, name, network.ABSENT_PORT)
+    steps = _port_steps(baseline, name, probe)
+    reached, _ = _take_steps(rows, inputs, saved, steps, name)
+    grouped = all(reached)
+    _take_port_summaries(rows, reached, grouped)
+    if grouped:
+        probe = network._label_probe(system, vios, name)
+        created = saved.get("after create", Inventory())
+        steps = _group_steps(baseline, name, mapping, created, probe)
+        reached, accepted = _take_steps(rows, inputs, saved, steps, name)
+        _take_group_summaries(rows, reached, accepted)
+    failed = not all(reached)
+    _take_reads(rows, "final")
+    comparisons = [f"network baseline compare ({vios} FC-port labels)", _GROUP_CHECK]
+    if [row["tool"] for row in rows] != comparisons:
         raise ValueError("missing, extra or misplaced row at 'final'")
-    final = saved.get("final")
-    if not _confirm_final(inputs, baseline, final, mapping, name, failed=failed):
+    if not _confirm_final(
+        inputs, baseline, saved.get("final"), mapping, name, failed=failed
+    ):
         raise ValueError("the comparisons or the warning contradict the final reads")
-    if restored:
-        return None
-    if {name, f"{name}-r"} & set(final.groups or ()):
-        raise ValueError("a group of this run after a port that was not restored")
-    return steps[len(reached) - 1].phase
+    return _Stop(name, steps[len(reached) - 1].phase, grouped) if failed else None
 
 
-def _left(saved, phase, fresh):
-    """Whether the last, final and current reads agree on a label that is off."""
-    before = saved["baseline"].ports
-    port = next(iter(before))
-    seen = [
-        stage and stage.ports for stage in (saved.get(phase), saved["final"], fresh)
-    ]
-    return (
-        bool(seen[0])
-        and seen[0] == seen[1] == seen[2]
-        and seen[0].get(port) != before[port]
-    )
+def _check_stop(stop, saved, fresh, mapping):
+    """Why the last, final and current reads do not prove what is left, if so."""
+    port, before = next(iter(saved["baseline"].ports.items()))
+    reads = [saved.get(stop.phase), saved["final"], fresh]
+    seen = [(read.ports, read.groups) if read else (None, None) for read in reads]
+    own = {stop.name, f"{stop.name}-r"}
+    shown = sorted(own & {key for _, groups in seen for key in groups or ()})
+    if stop.grouped:
+        agree = None not in seen[0] and seen[0] == seen[1] == seen[2]
+        if agree and shown:
+            return None
+        what = f"vFC groups {sorted(own)}: ST9 did not prove its group removed"
+    elif shown:
+        return f"vFC groups {shown}: ST9 stopped before it created a group"
+    else:
+        ports = [p for p, _ in seen]
+        if (
+            ports[0]
+            and ports[0] == ports[1] == ports[2]
+            and ports[0].get(port) != before
+        ):
+            return None
+        what = f"port {port!r}: ST9 did not prove its label restored"
+    return f"{what}, and the reads do not agree that it is left"
 
 
 def _check_attempt(inputs, saved, mapping, records, *, fresh, unreadable):
+    vios = mapping["vios"]
     try:
-        phase = _replay(inputs, saved, mapping, records)
+        stop = _replay(inputs, saved, mapping, records)
     except ValueError as error:
-        unreadable.append(f"Inspect {mapping['vios']!r} ST9 port label rows: {error}")
+        unreadable.append(f"Inspect {vios!r} ST9 label rows: {error}")
         return
-    if phase and not _left(saved, phase, fresh):
-        port = next(iter(saved["baseline"].ports))
-        unreadable.append(
-            f"Inspect {mapping['vios']!r} port {port!r}: ST9 did not prove its label "
-            "restored, and the reads do not agree that it is left"
-        )
+    if stop and (problem := _check_stop(stop, saved, fresh, mapping)):
+        unreadable.append(f"Inspect {vios!r} {problem}")
 
 
 def _names(text):

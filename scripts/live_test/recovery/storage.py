@@ -25,7 +25,7 @@ from live_test.arms.vmedia import (
 )
 from live_test.recovery.common import Finding, StateUnreadable
 
-from .common import NOT_ACTIVATED, recorded_calls
+from .common import NOT_ACTIVATED, damaged_rows, is_damaged, recorded_calls
 
 #: The vMedia arm (`SUBTASK_GROUPS["vmedia"]`) and its media-change capture (#1284),
 #: whose residue is the same test-partition classes. Any other dispatched subtask is
@@ -151,11 +151,14 @@ class LparResidueInputs:
     scratch_vg_ran: bool = False
     scratch_vg_pending: str | None = None
     volume_group: str = ""
+    #: Why some saved rows cannot be read, reported beside the other checks.
+    damage: str = ""
 
     @property
     def applies(self) -> bool:
         return (
-            self.vmedia_ran
+            bool(self.damage)
+            or self.vmedia_ran
             or self.storage_ran
             or self.scratch_vg_ran
             or self.provisioned
@@ -163,6 +166,24 @@ class LparResidueInputs:
             or self.powered_on
             or self.boot_written
         )
+
+
+def _damage_only(damage: str) -> LparResidueInputs:
+    return LparResidueInputs(
+        system_name="",
+        lpar_name="",
+        vios_uuid=None,
+        vios_partition_id=None,
+        vg_uuid=None,
+        iso_names=frozenset(),
+        vmedia_ran=False,
+        provisioned=False,
+        repository_owned=False,
+        powered_on=False,
+        boot_written=False,
+        boot_baseline=None,
+        damage=damage,
+    )
 
 
 def _boot_baseline(document: dict[str, Any], saved: list[str]) -> str | None:
@@ -200,10 +221,15 @@ def lpar_inputs_from_document(
     """Read the test-partition residue a run could have left, or `None` for none."""
     if not isinstance(document, dict):
         return None
+    damage = damaged_rows(document)
+    if damage:
+        readable = [row for row in document["results"] if not is_damaged(row)]
+        document = document | {"results": readable}
     config = document.get("config")
     artifacts = document.get("artifacts")
     if not isinstance(config, dict) or not isinstance(artifacts, dict):
-        return None
+        # Nothing names a partition to read, but the damage must still be reported.
+        return _damage_only(damage) if damage else None
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     saved_boot = saved_boot if isinstance(saved_boot, list) else []
     inputs = LparResidueInputs(
@@ -246,6 +272,7 @@ def lpar_inputs_from_document(
         or artifacts.get("storage_volume_group_name") is not None,
         scratch_vg_pending=artifacts.get("storage_volume_group_name"),
         volume_group=str(config.get("vdisk_volume_group_name") or ""),
+        damage=damage,
     )
     return inputs if inputs.applies else None
 
@@ -749,7 +776,7 @@ async def _run_volume_group_left(call, inputs: LparResidueInputs) -> Finding | N
 async def check_test_partition(call, inputs: LparResidueInputs) -> list[Finding]:
     """Read independent classes in order and resolve advice after the final read."""
     findings: list[Finding] = []
-    unread: list[str] = []
+    unread: list[str] = [inputs.damage] if inputs.damage else []
     pairs: set[tuple[str, str]] = set()
     disputed: set[str] = set()
     mounted: dict[str, tuple[str, set[str | None]]] = {}

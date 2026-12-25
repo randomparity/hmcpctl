@@ -928,17 +928,19 @@ Check any `hmcl-*` groups separately. Disputed evidence, including a mismatch
 between mapped slots and the serving adapters, gives exit 2. A saved change
 alone does not show current residue. Subtask 2 only reads.
 
-If ST9 wrote a port label, recovery also compares the saved port label rows with the
-steps ST9 takes. The group steps are not compared yet. For the port:
+If ST9 wrote a port label, recovery also compares the saved label rows with the steps ST9
+takes: first those of the port, then those of its vFC port group. The group's complete
+record must stay the same from its creation to the read before its removal. Only the
+rename may change it, and only its name.
 
-- Exit 0 needs rows that match those steps, a proven restoration, and final and current
-  inventories that equal the baseline.
+- Exit 0 needs rows that match those steps, a proven restoration of the port, a proven
+  removal of the group, and final and current inventories that equal the baseline.
 - Exit 1 needs rows that match those steps and a current difference from the baseline. If
-  ST9 did not restore the port, its last, final and current reads must also agree on the
-  label left there.
+  ST9 stopped early, its last, final and current reads must also agree on what is left: the
+  label on the port, or this run's group, `hmcl-<8 hex>` with or without `-r`.
 - Anything else gives exit 2. That includes a missing, extra or contradictory row, a
   write that the live runner rejected before sending it, and a failed write that left
-  nothing behind. Inspect the named VIOS and port.
+  nothing behind. Inspect the named VIOS, port and groups.
 
 Recovery also checks every native vSCSI and vFC listing that ST9 saved, and one fresh
 listing of each kind, by the rule ST9 uses. A bad one gives exit 2, and the message
