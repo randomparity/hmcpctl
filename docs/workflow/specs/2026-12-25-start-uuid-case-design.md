@@ -41,8 +41,9 @@ guide says which power controller case can run. No owner, caller or signature ch
    present failure types.
 3. Their reads send the spelling from the reply that named the resource.
 4. A test fails when the live test's controller check is removed.
-5. The guide names the one power controller case that fits the limits: an LPAR create whose one
-   controller is the only original partition and has no saved profile.
+5. The guide names the power controller case that fits the limits: an AIX/Linux create, with a
+   65536-byte response cap, whose one controller is the only original partition and has no
+   saved profile.
 
 ## Validation
 
