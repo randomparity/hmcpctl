@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
@@ -36,10 +37,12 @@ from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import render_mtms
 from live_test.config import LiveInputError
 from live_test.packet_profile import load_profile, load_profile_document
+from live_test.results import same_resource
 
 from . import system_profile_source as source
 
 GROUP = "system-profile-activation-source"
+IDENTITY_FIELDS = {"UUID", "PartitionUUID", "href"}
 STABLE_POWERED_STATES = ACTIVATED_STATES & {"running", "open firmware"}
 # Public integrity digest of the private immutable target packet, not a credential.
 BINDING_SHA256 = "4c727c9ee2f4f9d0534b1023fdac5d3df50e5d1c40b9fa3f8307156eb492838c"  # pragma: allowlist secret
@@ -209,6 +212,21 @@ def _text(value: Any) -> str:
     return str(value.get("text", "")) if isinstance(value, dict) else str(value or "")
 
 
+def _path_key(path: str) -> str:
+    return "/".join(resource_uuid_key(s) if is_uuid(s) else s for s in path.split("/"))
+
+
+def _folded(value: Any, identity: bool = False) -> Any:
+    """Copy records for comparison only, ignoring letter case in their UUIDs."""
+    if isinstance(value, dict):
+        return {
+            k: _folded(v, identity or k in IDENTITY_FIELDS) for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_folded(v, identity) for v in value]
+    return _path_key(value) if identity and isinstance(value, str) else value
+
+
 def _source_packet(b: dict) -> dict:
     return {
         "context_host": b["host"],
@@ -228,7 +246,7 @@ async def _observe(hmc: HMCClient, packet: dict) -> dict:
     r = (system or {}).get("Resource", {})
     original = b["selected_inventory"]["Resource"]
     if (
-        (system or {}).get("UUID") != b["system_uuid"]
+        not same_resource((system or {}).get("UUID"), b["system_uuid"])
         or r.get("SystemName") != original["SystemName"]
         or render_mtms(r) != render_mtms(original)
         or _text(r.get("State")).casefold() != "operating"
@@ -241,7 +259,7 @@ async def _observe(hmc: HMCClient, packet: dict) -> dict:
             or not e.get("Resource", {}).get("PartitionName")
             for e in entries
         )
-        or len({e["UUID"].casefold() for e in entries}) != len(entries)
+        or len({resource_uuid_key(e["UUID"]) for e in entries}) != len(entries)
         or len({e["Resource"]["PartitionName"] for e in entries}) != len(entries)
     ):
         raise ValueError("complete unique target partition inventory required")
@@ -256,7 +274,7 @@ async def _observe(hmc: HMCClient, packet: dict) -> dict:
                 or not p.get("Resource", {}).get("ProfileName")
                 for p in profiles
             )
-            or len({p["UUID"].casefold() for p in profiles}) != len(profiles)
+            or len({resource_uuid_key(p["UUID"]) for p in profiles}) != len(profiles)
             or len({p["Resource"]["ProfileName"] for p in profiles}) != len(profiles)
         ):
             raise ValueError("complete unique contained profile inventory required")
@@ -269,7 +287,7 @@ async def _observe(hmc: HMCClient, packet: dict) -> dict:
                         {"UUID": p["UUID"], "Resource": source._stable(p["Resource"])}
                         for p in profiles
                     ],
-                    key=lambda e: e["UUID"],
+                    key=lambda e: resource_uuid_key(e["UUID"]),
                 ),
             }
         )
@@ -278,7 +296,7 @@ async def _observe(hmc: HMCClient, packet: dict) -> dict:
         "system_auto_off": ipl.get("PowerOffWhenLastLogicalPartitionIsShutdown")
         if isinstance(ipl, dict)
         else None,
-        "partitions": sorted(partitions, key=lambda e: e["UUID"]),
+        "partitions": sorted(partitions, key=lambda e: resource_uuid_key(e["UUID"])),
         "namespace": await source.namespace(hmc, _source_packet(b)),
         "capacity": source._stable(
             {
@@ -389,10 +407,10 @@ def _safe_profile(profile: dict, desired: int) -> None:
 def _profile_parent(profile, uuid, b):
     link = urlsplit(profile["Resource"].get("AssociatedPartition", {}).get("href", ""))
     if (
-        link.path
+        _path_key(link.path)
         not in {
-            f"/rest/api/uom/LogicalPartition/{uuid}",
-            f"/rest/api/uom/ManagedSystem/{b['system_uuid']}/LogicalPartition/{uuid}",
+            _path_key(f"/rest/api/uom/{system}LogicalPartition/{uuid}")
+            for system in ("", f"ManagedSystem/{b['system_uuid']}/")
         }
         or link.query
         or link.fragment
@@ -443,7 +461,7 @@ def _owned(hmc: HMCClient, packet: dict, entry: dict, record: dict) -> None:
         hmc, _cli_name(b), r["PartitionName"], desc, operation="lpar-mutation"
     )
     if (
-        entry["UUID"] != record["uuid"]
+        not same_resource(entry["UUID"], record["uuid"])
         or r["PartitionName"] != record["name"]
         or owner != packet["owner"]
         or parse_lpar_ownership_caller_token(desc) != packet["caller_token"]
@@ -457,7 +475,7 @@ def _owned(hmc: HMCClient, packet: dict, entry: dict, record: dict) -> None:
         )
     _runtime_limits(r)
     expected = record["profiles"]
-    if source.digest(entry["profiles"]) != source.digest(expected):
+    if source.digest(_folded(entry["profiles"])) != source.digest(_folded(expected)):
         raise ValueError(
             "owned contained profiles changed since their recorded baseline"
         )
@@ -472,9 +490,15 @@ def _owned(hmc: HMCClient, packet: dict, entry: dict, record: dict) -> None:
 
 async def guard(hmc: HMCClient, packet: dict, document: dict) -> dict:
     current = await observe(hmc, packet)
-    known = {r["uuid"]: r for r in document["fixtures"] if not r.get("deleted")}
-    unrelated = [e for e in current["partitions"] if e["UUID"] not in known]
-    if unrelated != document["before"]["partitions"]:
+    known = {
+        resource_uuid_key(r["uuid"]): r
+        for r in document["fixtures"]
+        if not r.get("deleted")
+    }
+    unrelated = [
+        e for e in current["partitions"] if resource_uuid_key(e["UUID"]) not in known
+    ]
+    if _folded(unrelated) != _folded(document["before"]["partitions"]):
         raise ValueError("pre-existing members or unrelated namespace changed")
     if current["namespace"] != sorted(
         document["before"]["namespace"] + document["system_profiles"]
@@ -483,8 +507,8 @@ async def guard(hmc: HMCClient, packet: dict, document: dict) -> dict:
     if len(current["partitions"]) != len(unrelated) + len(known):
         raise ValueError("created fixture identity is missing")
     for e in current["partitions"]:
-        if e["UUID"] in known:
-            _owned(hmc, packet, e, known[e["UUID"]])
+        if record := known.get(resource_uuid_key(e["UUID"])):
+            _owned(hmc, packet, e, record)
     return current
 
 
@@ -538,18 +562,23 @@ async def _create_fixture(hmc, packet, document, directory, index):
         "profiles": entry["profiles"],
         "partition_id": partition_id,
     }
-    known_ids = {r["uuid"] for r in document["fixtures"]}
-    if [
-        e for e in current["partitions"] if e["UUID"] not in known_ids | {entry["UUID"]}
-    ] != document["before"]["partitions"] or current["namespace"] != sorted(
-        document["before"]["namespace"] + document["system_profiles"]
-    ):
+    known = {resource_uuid_key(r["uuid"]) for r in (*document["fixtures"], record)}
+    unrelated = [
+        e for e in current["partitions"] if resource_uuid_key(e["UUID"]) not in known
+    ]
+    if _folded(unrelated) != _folded(document["before"]["partitions"]) or current[
+        "namespace"
+    ] != sorted(document["before"]["namespace"] + document["system_profiles"]):
         raise ValueError("pre-existing state drifted; no initial stamp")
     for prior in document["fixtures"]:
         _owned(
             hmc,
             packet,
-            next(e for e in current["partitions"] if e["UUID"] == prior["uuid"]),
+            next(
+                e
+                for e in current["partitions"]
+                if same_resource(e["UUID"], prior["uuid"])
+            ),
             prior,
         )
     document["fixtures"].append(record)
@@ -568,7 +597,9 @@ async def _create_fixture(hmc, packet, document, directory, index):
             "initial ownership stamp unconfirmed; STOP all later writes"
         )
     fresh = await observe(hmc, packet)
-    entry = next(e for e in fresh["partitions"] if e["UUID"] == record["uuid"])
+    entry = next(
+        e for e in fresh["partitions"] if same_resource(e["UUID"], record["uuid"])
+    )
     record["description"] = confirmed
     _owned(hmc, packet, entry, record)
     _settled(document, directory)
@@ -583,12 +614,18 @@ async def _create_profile(hmc, packet, document, directory, index):
         hmc.config, profile_command(_cli_name(binding(packet)), index)
     )
     fresh = await observe(hmc, packet)
-    entry = next(e for e in fresh["partitions"] if e["UUID"] == record["uuid"])
+    entry = next(
+        e for e in fresh["partitions"] if same_resource(e["UUID"], record["uuid"])
+    )
     old = [p for p in entry["profiles"] if p["Resource"]["ProfileName"] == BASE[index]]
     new = [
         p for p in entry["profiles"] if p["Resource"]["ProfileName"] == WITNESS[index]
     ]
-    if old != record["profiles"] or len(new) != 1 or len(entry["profiles"]) != 2:
+    if (
+        _folded(old) != _folded(record["profiles"])
+        or len(new) != 1
+        or len(entry["profiles"]) != 2
+    ):
         raise ValueError("witness profile creation or existing profile changed")
     _profile_parent(new[0], record["uuid"], binding(packet))
     _safe_profile(new[0], 1024)
@@ -699,7 +736,11 @@ def _check_inventory(rows, fresh, document, names):
         expected = []
         for fixture_index, profile_name in PROFILE_PAIRS[index]:
             record = document["fixtures"][fixture_index]
-            entry = next(e for e in fresh["partitions"] if e["UUID"] == record["uuid"])
+            entry = next(
+                e
+                for e in fresh["partitions"]
+                if same_resource(e["UUID"], record["uuid"])
+            )
             if entry["Resource"]["PartitionName"] != record["name"]:
                 raise ValueError("current member name binding differs")
             profiles = [
@@ -712,7 +753,7 @@ def _check_inventory(rows, fresh, document, names):
                 for p in record["profiles"]
                 if p["Resource"]["ProfileName"] == profile_name
             ]
-            if len(profiles) != 1 or profiles != recorded:
+            if len(profiles) != 1 or _folded(profiles) != _folded(recorded):
                 raise ValueError("contained profile binding differs")
             expected.append((_text(entry["Resource"]["PartitionID"]), profile_name))
         if (
@@ -769,7 +810,9 @@ async def facts(hmc, packet, document):
     observed = []
     system = _cli_name(binding(packet))
     for rec in document["fixtures"]:
-        e = next(e for e in current["partitions"] if e["UUID"] == rec["uuid"])
+        e = next(
+            e for e in current["partitions"] if same_resource(e["UUID"], rec["uuid"])
+        )
         command = f"lssyscfg -r lpar -m {shlex.quote(system)} --filter {shlex.quote(build_filter([('lpar_ids', _text(e['Resource']['PartitionID']))]))} -F name:lpar_id:curr_profile --header"
         raw = await run_hmc_command(hmc.config, command, include_stderr=True)
         if len(raw.encode()) > source.LIMIT:
@@ -803,8 +846,8 @@ def _check_validation(packet, document, proof):
         or not isinstance(proof.get("raw"), str)
         or len(proof["raw"].encode()) > source.LIMIT
         or "[stderr]" in proof["raw"].splitlines()
-        or proof["before_facts"] != proof["after_facts"]
-        or proof["before"] != proof["after"]
+        or _folded(proof["before_facts"]) != _folded(proof["after_facts"])
+        or _folded(proof["before"]) != _folded(proof["after"])
     ):
         raise ValueError(
             "fixed validation command proof is incomplete or contradictory"
@@ -818,13 +861,15 @@ def _check_validation(packet, document, proof):
             [SYSTEM_PROFILES[0]],
         )
         expected = [
-            next(e for e in observed["partitions"] if e["UUID"] == r["uuid"])
+            next(
+                e for e in observed["partitions"] if same_resource(e["UUID"], r["uuid"])
+            )
             for r in document["fixtures"]
         ]
         facts = proof[phase + "_facts"]
         if (
             len(facts) != 2
-            or [f["partition"] for f in facts] != expected
+            or _folded([f["partition"] for f in facts]) != _folded(expected)
             or any(not isinstance(f["cli_current_profile"], str) for f in facts)
             or any(
                 _text(e["Resource"].get("PartitionState")).lower() != "not activated"
@@ -851,10 +896,16 @@ async def _validate(hmc, packet, document, directory):
         for f in proof["before_facts"]
     ):
         raise ValueError("complete-path members must both be shut down")
-    if [f["partition"] for f in proof["before_facts"]] != [
-        next(e for e in proof["before"]["partitions"] if e["UUID"] == r["uuid"])
-        for r in document["fixtures"]
-    ]:
+    if _folded([f["partition"] for f in proof["before_facts"]]) != _folded(
+        [
+            next(
+                e
+                for e in proof["before"]["partitions"]
+                if same_resource(e["UUID"], r["uuid"])
+            )
+            for r in document["fixtures"]
+        ]
+    ):
         raise ValueError("validation admission observations changed")
     _intent(document, directory, "validate-scratch-system-profile", SYSTEM_PROFILES[0])
     document["validation_commands"].append(proof)
@@ -899,7 +950,9 @@ def calibrated(before: list, after: list) -> bool:
 async def _stop(hmc, packet, document, directory, index):
     current = await guard(hmc, packet, document)
     record = document["fixtures"][index]
-    e = next(e for e in current["partitions"] if e["UUID"] == record["uuid"])
+    e = next(
+        e for e in current["partitions"] if same_resource(e["UUID"], record["uuid"])
+    )
     state = _text(e["Resource"].get("PartitionState")).lower()
     if state == "not activated":
         return
@@ -911,7 +964,7 @@ async def _stop(hmc, packet, document, directory, index):
     )
     await _finish_job(hmc, packet, document, directory, "PowerOff", submitted)
     fresh = await guard(hmc, packet, document)
-    e = next(e for e in fresh["partitions"] if e["UUID"] == record["uuid"])
+    e = next(e for e in fresh["partitions"] if same_resource(e["UUID"], record["uuid"]))
     if _text(e["Resource"].get("PartitionState")).lower() != "not activated":
         raise ValueError("new fixture did not reach known stopped state")
 
@@ -1006,7 +1059,7 @@ async def capture(hmc, packet, directory):
         await teardown(hmc, packet, document, directory)
         current = await observe(hmc, packet)
         if (
-            current["partitions"] != before["partitions"]
+            _folded(current["partitions"]) != _folded(before["partitions"])
             or current["namespace"] != before["namespace"]
         ):
             raise ValueError("final existing-member/namespace baseline differs")
@@ -1035,7 +1088,10 @@ def _same_fixture_facts(before, after, fixtures):
         before, after, compared, fixtures, strict=True
     ):
         resources = [fact["partition"]["Resource"] for fact in (old, new)]
-        if any(fact["partition"]["UUID"] != record["uuid"] for fact in (old, new)):
+        if any(
+            not same_resource(fact["partition"]["UUID"], record["uuid"])
+            for fact in (old, new)
+        ):
             raise ValueError("mixed facts are not bound to the created UUIDs")
         for resource in resources:
             _runtime_limits(resource)
@@ -1064,7 +1120,7 @@ def _same_fixture_facts(before, after, fixtures):
                     "powered fixture uptime shape changed or counter decreased"
                 )
             copy_old["partition"]["Resource"]["Uptime"]["text"] = uptimes[1]["text"]
-    return same_states and compared == after
+    return same_states and _folded(compared) == _folded(after)
 
 
 async def _negative_cases(hmc, packet, document, directory):
@@ -1116,11 +1172,13 @@ def _completed_effects(packet, document):
     fixtures = document["fixtures"]
     uuids = [r["uuid"] for r in fixtures]
     if (
-        len(set(uuids)) != 2
-        or any(not is_uuid(u) for u in uuids)
+        any(not is_uuid(u) for u in uuids)
+        or len({resource_uuid_key(u) for u in uuids}) != 2
         or [r["name"] for r in fixtures] != list(NAMES)
         or any(
-            u in {e["UUID"] for e in document["before"]["partitions"]} for u in uuids
+            same_resource(e["UUID"], u)
+            for e in document["before"]["partitions"]
+            for u in uuids
         )
     ):
         raise ValueError("journal fixture identities are inconsistent")
@@ -1197,7 +1255,7 @@ def _completed_effects(packet, document):
     if len(teardown) != 2:
         raise ValueError("complete pre-teardown facts missing")
     for uuid, fact in zip(uuids, teardown, strict=True):
-        if fact["partition"]["UUID"] != uuid:
+        if not same_resource(fact["partition"]["UUID"], uuid):
             raise ValueError("teardown target changed")
         state = _text(fact["partition"]["Resource"]["PartitionState"]).lower()
         if state in STABLE_POWERED_STATES:
@@ -1323,16 +1381,19 @@ async def recover(hmc, packet, document):
     observations.extend(validations[0][phase] for phase in ("before", "after"))
     for observed in observations:
         _require_stay_on(observed)
-        known = {r["uuid"]: r for r in document["fixtures"]}
-        if [e for e in observed["partitions"] if e["UUID"] not in known] != before[
-            "partitions"
-        ]:
+        known = {resource_uuid_key(r["uuid"]): r for r in document["fixtures"]}
+        unrelated = [
+            e
+            for e in observed["partitions"]
+            if resource_uuid_key(e["UUID"]) not in known
+        ]
+        if _folded(unrelated) != _folded(before["partitions"]):
             raise ValueError("inventory proof original baseline differs")
         if len(observed["partitions"]) != len(before["partitions"]) + 2:
             raise ValueError("inventory proof fixture identities missing")
         for entry in observed["partitions"]:
-            if entry["UUID"] in known:
-                _owned(hmc, packet, entry, known[entry["UUID"]])
+            if record := known.get(resource_uuid_key(entry["UUID"])):
+                _owned(hmc, packet, entry, record)
     fact_sets = [
         document["calibration"]["before"],
         document["calibration"]["after"],
@@ -1353,7 +1414,7 @@ async def recover(hmc, packet, document):
         set(names) & set(NAMES)
         or set(before.get("namespace", [])) & set(SYSTEM_PROFILES)
         or _baseline_digest(before) != packet["baseline_sha256"]
-        or current["partitions"] != before.get("partitions")
+        or _folded(current["partitions"]) != _folded(before.get("partitions"))
         or current["namespace"] != before.get("namespace")
     ):
         raise ValueError("fixture residue or pre-existing baseline mismatch; not CLEAN")

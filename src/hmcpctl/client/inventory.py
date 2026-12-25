@@ -144,7 +144,7 @@ def _entries(
         entries = [root]
     else:
         entries = _guarded_feed(root, kind)
-        _check_links(root, {path}, request, required=not entries)
+        _check_links(root, {path}, request, required=not entries, plain=True)
         if not collection and len(entries) != 1:
             raise ValueError("Expected a single inventory entry")
     return [(entry, _entry(entry, {_UOM + kind})) for entry in entries]
@@ -182,7 +182,10 @@ def _document_rows(
             if _entry_key(element) != identity:
                 raise ValueError("Conflicting identity")
             _check_links(
-                element, {f"{path}/{identity}" if collection else path}, request
+                element,
+                {f"{path}/{identity}" if collection else path},
+                request,
+                plain=True,
             )
         if identity in seen:
             raise ValueError("Duplicate identity")

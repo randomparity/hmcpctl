@@ -1,7 +1,9 @@
 """ST68 proves finite input, physical boundaries and refusal before further effects."""
 
 import copy
+import re
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -10,11 +12,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test.arms import lpar_boot_start as arm
+from resource_uuid_cases import INVALID_UUIDS, MIXED, NON_STRING_UUIDS
 
 from hmcpctl.config import HMCConfig
 
 SYSTEM = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-TARGET = "22222222-2222-4222-8222-222222222222"
+TARGET = "22222222-2222-4222-8222-22222222abcd"
+PEER = "55555555-5555-4555-8555-55555555abcd"
+UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 def packet():
@@ -48,7 +53,6 @@ def packet():
         {"extra": 1},
         {"case": "create-auto-2"},
         {"controllers": [{}]},
-        {"system_uuid": SYSTEM.upper()},
         {"cleanup_authorized": 1},
         {"name": "existing"},
         {"caller_token": "q1770-other"},
@@ -422,6 +426,7 @@ def test_inactive_current_placeholder_is_preserved_and_never_used_as_saved_tuple
         ("date-shifted", "expected", "acknowledged", "mismatch"),
         ("", "expected", "acknowledged", "mismatch"),
         ("expected", "different", "acknowledged", "mismatch"),
+        ("expected", "other-xml", "acknowledged", "mismatch"),
         ("expected", OSError(), "acknowledged", "unavailable"),
         (OSError(), "expected", "unknown", "unavailable"),
         ("expected", "expected", "acknowledged", "verified"),
@@ -443,7 +448,8 @@ async def test_actual_stamp_journal_separates_acknowledgment_and_marker(
     e = fixture_entry()
     expected = f"[hmcpctl owner:test created:{arm.date.today().isoformat()}] [caller {p['caller_token']}]"
     response = copy.deepcopy(e["resource"])
-    response["Description"] = expected if readback == "expected" else readback
+    intended = readback in ("expected", "other-xml")
+    response["Description"] = expected if intended else readback
     import xml.etree.ElementTree as ET
 
     from hmcpctl.documents.partition_profile import _records
@@ -451,6 +457,9 @@ async def test_actual_stamp_journal_separates_acknowledgment_and_marker(
     e["semantic"] = _records(
         physical_world.element("VirtualIOServer", e["resource"]), False
     )
+    if readback == "other-xml":
+        next(iter(e["semantic"].values()))["tail"] = "text only the XML shows"
+    h.system_uuid = SYSTEM
     h.documents["/rest/api/uom/VirtualIOServer/" + TARGET] = ET.tostring(
         physical_world.element("VirtualIOServer", response), encoding="unicode"
     )
@@ -488,6 +497,7 @@ async def test_actual_stamp_journal_separates_acknowledgment_and_marker(
             with pytest.raises((ValueError, OSError)):
                 await arm.stamp_fixture(h, p, j, path, e)
         stored = arm.files.read(path)["vios_stamp"]
+        assert stored["identity"]["system_uuid"] == SYSTEM
         assert stored["execution"] == execution
         assert stored["verification"] == verification
         assert stored["returned_description"] == (
@@ -544,6 +554,8 @@ def physical_world(monkeypatch, tmp_path):
         extra_profiles={},
         etag="fixed",
         stamped=False,
+        asked=str,  # spelling of the UUIDs in the packet
+        replies=str,  # spelling of the UUIDs in each HMC reply
     )
     system = parse_feed(
         f'<feed xmlns="{ATOM}">{captured_system_entry(SYSTEM, "system")}</feed>'
@@ -589,7 +601,11 @@ def physical_world(monkeypatch, tmp_path):
             "{" + ATOM + "}link",
             {"rel": "SELF", "href": "https://hmc.test:443" + path},
         )
-        root.extend(entry(kind, uid, r) for uid, r in items)
+        for uid, r in items:
+            member = entry(kind, uid, r)
+            href = f"https://hmc.test:443{path}/{uid}"
+            ET.SubElement(member, "{" + ATOM + "}link", {"rel": "SELF", "href": href})
+            root.append(member)
         return ET.tostring(root, encoding="unicode")
 
     def add(uid=TARGET, kind="VirtualIOServer", name=None):
@@ -598,6 +614,7 @@ def physical_world(monkeypatch, tmp_path):
         r.update(
             PartitionName=name or p["name"],
             PartitionID="2" if uid == TARGET else "1",
+            PartitionUUID=uid,
             PartitionType="Virtual IO Server"
             if kind == "VirtualIOServer"
             else p["partition_type"],
@@ -609,7 +626,7 @@ def physical_world(monkeypatch, tmp_path):
         )
         r["BootListInformation"]["PendingBootString"] = w.pending
         profile = e["profiles"]["profile"]["resource"]
-        pid = str(arm.uuid.uuid5(arm.uuid.UUID(uid), "default-profile"))
+        pid = str(uuid.uuid5(uuid.UUID(uid), "default-profile"))
         profile.update(
             ProfileName="default_profile",
             SettingID="1",
@@ -650,10 +667,11 @@ def physical_world(monkeypatch, tmp_path):
                 "sms": "System_Management_Services",
             }[opts.boot_mode]
         if p["controllers"]:
+            scope = f"ManagedSystem/{SYSTEM}/" if kind == "VirtualIOServer" else ""
             links = {
                 "link": [
                     {
-                        "href": f"https://hmc.test:443/rest/api/uom/{t['kind']}/{t['uuid']}"
+                        "href": f"https://hmc.test:443/rest/api/uom/{scope}{t['kind']}/{t['uuid'].lower()}"
                     }
                     for t in p["controllers"]
                 ]
@@ -676,6 +694,7 @@ def physical_world(monkeypatch, tmp_path):
     def handle(request):
         path = request.url.path
         w.requests.append((request.method, path))
+        path = UUID_TEXT.sub(lambda m: m[0].lower(), path)
         headers = {
             "ETag": w.etag,
             "Content-Type": "application/vnd.ibm.powervm.uom+xml",
@@ -840,14 +859,30 @@ def physical_world(monkeypatch, tmp_path):
             return stream.getvalue()
         raise AssertionError(words)
 
-    w.handle = handle
-    monkeypatch.setattr(arm, "run_hmc_command", ssh)
+    def respell(text):
+        return UUID_TEXT.sub(lambda m: w.replies(m[0]), text)
+
+    def spelled(request):
+        response = handle(request)
+        headers = {k: v for k, v in response.headers.items() if k != "content-length"}
+        return httpx.Response(
+            response.status_code,
+            text=respell(response.text),
+            headers=headers,
+            request=request,
+        )
+
+    async def spelled_ssh(*args, **kwargs):
+        return respell(await ssh(*args, **kwargs))
+
+    w.handle = spelled
+    monkeypatch.setattr(arm, "run_hmc_command", spelled_ssh)
 
     async def client(mode):
         h = arm.CountedHMC(arm.bounded_config(w.config), arm.Budget(mode, p))
         await h._http.aclose()
         h._http = httpx.AsyncClient(
-            base_url="https://hmc.test:443", transport=httpx.MockTransport(handle)
+            base_url="https://hmc.test:443", transport=httpx.MockTransport(w.handle)
         )
         return h
 
@@ -866,11 +901,11 @@ async def test_real_creation_owner_full_physical_route_and_independent_recovery(
     p["partition_type"] = environment
     p["case"] = case
     if case.startswith("create-power-"):
-        peer = "55555555-5555-4555-8555-555555555555"
+        peer = PEER
         p["controllers"] = [
             {
                 "kind": "LogicalPartition",
-                "uuid": peer,
+                "uuid": w.asked(peer),
                 "name": "peer",
                 "partition_id": 1,
             }
@@ -952,7 +987,8 @@ async def test_real_creation_owner_full_physical_route_and_independent_recovery(
     recovery = await w.client("recover")
     with recovery.transports():
         async with recovery:
-            assert await arm.recover(recovery, p, result) == baseline
+            current = await arm.recover(recovery, p, result)
+            assert arm._folded(current) == arm._folded(baseline)
     assert recovery.closed
     print(
         "ST68_OFFLINE_CASE",
@@ -1030,7 +1066,7 @@ async def test_real_boot_owner_exact_restore_full_baseline_and_read_only_recover
     r["Description"] = "[hmcpctl owner:test created:2026-10-28] [caller original]"
     p["boot_target"] = {
         "kind": kind,
-        "uuid": TARGET,
+        "uuid": w.asked(TARGET),
         "name": p["name"],
         "partition_id": 2,
         "description": r["Description"],
@@ -1526,7 +1562,7 @@ async def test_two_controller_case_refuses_entire_unfittable_route_before_create
     p["controllers"] = [
         {
             "kind": "LogicalPartition",
-            "uuid": str(arm.uuid.uuid5(arm.uuid.UUID(SYSTEM), str(i))),
+            "uuid": str(uuid.uuid5(uuid.UUID(SYSTEM), str(i))),
             "name": "peer-" + str(i),
             "partition_id": i,
         }
@@ -1573,12 +1609,12 @@ async def test_maximum_original_inventory_has_finite_physical_snapshot_and_zero_
     w = physical_world
     p = w.packet
     for i in range(4):
-        uid = str(arm.uuid.uuid5(arm.uuid.UUID(SYSTEM), "foreign-" + str(i)))
+        uid = str(uuid.uuid5(uuid.UUID(SYSTEM), "foreign-" + str(i)))
         kind = "LogicalPartition" if i < 2 else "VirtualIOServer"
         r = w.add(uid, kind, "ordinary-" + str(i))
         r["PartitionID"] = str(10 + i)
         extra = copy.deepcopy(w.profiles[uid][1])
-        pid = str(arm.uuid.uuid5(arm.uuid.UUID(uid), "second-profile"))
+        pid = str(uuid.uuid5(uuid.UUID(uid), "second-profile"))
         extra.update(
             ProfileName="spare",
             Metadata={"Atom": {"AtomID": pid, "AtomCreated": "before"}},
@@ -1784,3 +1820,467 @@ def test_recovery_original_overflow_refuses_before_json_credentials_or_hmc(
         arm, "CountedHMC", lambda *_: pytest.fail("overflow reached HMC")
     )
     assert arm.main(["recover", "--results", str(path)]) == 2
+
+
+def identity_at(field, value, *, name="peer", partition_id=1):
+    """A packet that carries *value* as one of its three kinds of UUID."""
+    p = packet()
+    identity = {
+        "kind": "LogicalPartition",
+        "uuid": value,
+        "name": name,
+        "partition_id": partition_id,
+    }
+    if field == "system_uuid":
+        p[field] = value
+    elif field == "controllers":
+        p.update(case="create-power-ids", controllers=[identity])
+    else:
+        p.update(case="boot-raw", boot_target=identity | {"description": "owned"})
+    return p
+
+
+UUID_FIELDS = ("system_uuid", "controllers", "boot_target")
+
+
+@pytest.mark.parametrize("field", UUID_FIELDS)
+@pytest.mark.parametrize("value", [MIXED, MIXED.lower(), MIXED.upper()])
+def test_packet_accepts_each_uuid_in_any_letter_case(field, value):
+    p = identity_at(field, value)
+    original = copy.deepcopy(p)
+    arm.validate_packet(p)
+    assert p == original
+
+
+@pytest.mark.parametrize("field", UUID_FIELDS)
+@pytest.mark.parametrize("value", [*INVALID_UUIDS, *NON_STRING_UUIDS], ids=repr)
+def test_packet_refuses_malformed_uuid(field, value):
+    with pytest.raises((TypeError, ValueError)):
+        arm.validate_packet(identity_at(field, value))
+
+
+def test_packet_refuses_controllers_that_differ_only_in_letter_case():
+    p = identity_at("controllers", MIXED.lower())
+    other = {"uuid": MIXED.upper(), "name": "other", "partition_id": 3}
+    p["controllers"].append(p["controllers"][0] | other)
+    with pytest.raises(ValueError, match="duplicate controller"):
+        arm.validate_packet(p)
+
+
+def wrote(w):
+    """How many resource writes reached the HMC."""
+    return sum(c[0] in ("mksyscfg", "chsyscfg") for c in w.ssh) + sum(
+        method != "GET" and not path.endswith("/Logon") for method, path in w.requests
+    )
+
+
+@pytest.fixture(params=[(str.lower, str.upper), (str.upper, str.lower)])
+def respelled_world(request, physical_world, monkeypatch):
+    """An uppercase packet; replies change letter case at each session and write."""
+    w = physical_world
+    w.asked = str.upper
+    w.packet["system_uuid"] = SYSTEM.upper()
+
+    def spelling():
+        sessions = w.requests.count(("PUT", "/rest/api/web/Logon"))
+        return request.param[(sessions + wrote(w)) % 2]
+
+    w.replies = lambda text: spelling()(text)
+    w.systems = []
+
+    def record(module, name, system):
+        original = getattr(module, name)
+
+        async def call(*args, **kwargs):
+            w.systems.append((system(args, kwargs), spelling()(SYSTEM)))
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, call)
+
+    record(arm.core, "create_and_stamp_lpar", lambda args, _: args[1])
+    record(arm.vios_core, "create_vios", lambda args, _: args[1])
+    for owner, name in (
+        (arm.boot_order, "set_lpar_boot_order"),
+        (arm.vios_boot, "set_vios_boot_order"),
+    ):
+        record(owner, name, lambda _, kwargs: kwargs["system_name_or_uuid"])
+    return w
+
+
+def assert_writes_use_the_reply_spelling(w, count):
+    assert len(w.systems) == count
+    assert all(sent == replied for sent, replied in w.systems)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["AIX/Linux", "Virtual IO Server"])
+async def test_creation_completes_when_letter_case_changes_between_replies(
+    respelled_world, environment
+):
+    w = respelled_world
+    w.add(PEER, "LogicalPartition", "peer")
+    await test_real_creation_owner_full_physical_route_and_independent_recovery(
+        w, environment, "create-auto-0"
+    )
+    kind = "LogicalPartition" if environment == "AIX/Linux" else "VirtualIOServer"
+    assert ("DELETE", f"/rest/api/uom/{kind}/{TARGET}") in w.requests
+    assert_writes_use_the_reply_spelling(w, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["AIX/Linux", "Virtual IO Server"])
+@pytest.mark.parametrize("case", ["create-power-ids", "create-power-names"])
+@pytest.mark.parametrize("replies", [str.lower, str.upper])
+async def test_power_controllers_match_in_any_letter_case(
+    physical_world, environment, case, replies
+):
+    w = physical_world
+    w.asked, w.replies = str.upper, replies
+    w.packet["system_uuid"] = SYSTEM.upper()
+    await test_real_creation_owner_full_physical_route_and_independent_recovery(
+        w, environment, case
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
+@pytest.mark.parametrize("case", ["boot-raw", "boot-devices"])
+async def test_boot_restores_when_letter_case_changes_between_replies(
+    respelled_world, kind, case
+):
+    w = respelled_world
+    await test_real_boot_owner_exact_restore_full_baseline_and_read_only_recovery(
+        w, kind, case
+    )
+    posts = [path for method, path in w.requests if method == "POST"]
+    expected = f"/rest/api/uom/LogicalPartition/{TARGET}"
+    assert posts == ([expected] * 2 if kind == "LogicalPartition" else [])
+    assert_writes_use_the_reply_spelling(w, 2)
+
+
+def boot_packet(w):
+    w.packet.update(case="boot-raw")
+    description = "[hmcpctl owner:test created:2026-10-28]"
+    w.add(kind="LogicalPartition")["Description"] = description
+    w.packet["boot_target"] = {
+        "kind": "LogicalPartition",
+        "uuid": TARGET.upper(),
+        "name": w.packet["name"],
+        "partition_id": 2,
+        "description": description,
+    }
+    return w.packet
+
+
+def mangled(original, replacement):
+    return lambda text: replacement if text.lower() == original else text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("original", [SYSTEM, TARGET])
+@pytest.mark.parametrize(
+    "replacement", ["", MIXED, "{" + MIXED + "}"], ids=["missing", "stale", "malformed"]
+)
+async def test_unusable_system_or_target_identity_refuses_before_any_write(
+    physical_world, original, replacement
+):
+    w = physical_world
+    p = boot_packet(w)
+    if (original, replacement) == (TARGET, MIXED):
+        p["boot_target"]["uuid"] = MIXED
+    else:
+        w.replies = mangled(original, replacement)
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            with pytest.raises((TypeError, ValueError, arm.boot_order.HMCError)):
+                arm.admit(p, await arm.snapshot(h, p), h)
+    assert not wrote(w)
+
+
+@pytest.mark.asyncio
+async def test_power_controller_missing_from_the_inventory_is_refused(physical_world):
+    w = physical_world
+    w.add(PEER, "LogicalPartition", "peer")
+    w.packet.update(identity_at("controllers", MIXED))
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            baseline = await arm.snapshot(h, w.packet)
+            with pytest.raises(ValueError, match="controller identity differs"):
+                arm.admit(w.packet, baseline, h)
+            w.packet["controllers"][0]["uuid"] = PEER.upper()
+            baseline["partitions"][PEER]["resource"]["Description"] = (
+                "[hmcpctl owner:test created:2026-10-28]"
+            )
+            arm.admit(w.packet, baseline, h)
+    assert not wrote(w)
+
+
+@pytest.mark.asyncio
+async def test_inventory_reads_use_the_system_spelling_in_the_reply(physical_world):
+    w = physical_world
+    w.packet["system_uuid"] = SYSTEM.upper()
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            await arm.snapshot(h, w.packet)
+    inventory = [path for _, path in w.requests if path.endswith(("tion", "Server"))]
+    assert inventory == [
+        f"/rest/api/uom/ManagedSystem/{SYSTEM}/{kind}"
+        for kind in ("LogicalPartition", "VirtualIOServer")
+    ]
+
+
+async def admitted_run(w):
+    """A preflight and a client ready to run the packet in *w*."""
+    p = w.packet
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            baseline = await arm.snapshot(h, p)
+            arm.admit(p, baseline, h)
+    preflight = {
+        "local_binding": arm.local_binding(p, h.config),
+        "complete": True,
+        "session": {"closed": True, "local_closed": True},
+        "packet_sha256": "digest",
+        "candidate": p["candidate"],
+        "response_cap": h.config.max_response_bytes,
+        "captured_utc": datetime.now(UTC).isoformat(),
+        "baseline": baseline,
+    }
+    h = await w.client("run")
+
+    async def run():
+        window = arm.Window(p, "digest", "digest", True)
+        with h.transports():
+            async with h:
+                await arm.execute(
+                    h, p, "digest", preflight, w.path, window, Path("packet")
+                )
+
+    return h, run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "moment,message,sent",
+    [
+        ("before the run", "preflight baseline drift", set()),
+        ("create", "foreign baseline differs", {"create", "stamp"}),
+        ("test", "protected baseline differs", {"test"}),
+        ("restore", "full original baseline not restored", {"test", "restore"}),
+    ],
+)
+async def test_a_changed_neighbour_stops_every_later_write(
+    physical_world, monkeypatch, moment, message, sent
+):
+    w = physical_world
+    if moment != "create":
+        boot_packet(w)
+    neighbour = w.add(PEER, "LogicalPartition", "peer")
+    neighbour["PartitionID"] = "9"
+    h, run = await admitted_run(w)
+    # A boot case with a neighbour does not fit the real limits.
+    h.budget.maximum = (128, 16, 16 * 1024**2)
+
+    def change():
+        neighbour["PartitionIOConfiguration"]["UnknownFutureIO"] = "changed"
+
+    def change_after(module, name):
+        original = getattr(module, name)
+
+        async def call(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            if moment in h.sent:
+                change()
+            return result
+
+        monkeypatch.setattr(module, name, call)
+
+    if moment == "before the run":
+        change()
+    change_after(arm.core, "create_and_stamp_lpar")
+    change_after(arm.boot_order, "set_lpar_boot_order")
+    with pytest.raises(ValueError, match=message):
+        await run()
+    assert h.sent == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,value", [("name", "other"), ("partition_id", 7)])
+@pytest.mark.parametrize("selected", ["controllers", "boot_target"])
+async def test_right_uuid_with_another_name_or_id_is_refused(
+    physical_world, selected, field, value
+):
+    w = physical_world
+    p = boot_packet(w)
+    chosen = p["boot_target"]
+    if selected == "controllers":
+        chosen = {k: v for k, v in chosen.items() if k != "description"}
+        p.update(case="create-power-ids", controllers=[chosen], boot_target=None)
+    chosen[field] = value
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            baseline = await arm.snapshot(h, p)
+            with pytest.raises(ValueError, match="identity differs|target differs"):
+                arm.admit(p, baseline, h)
+
+
+@pytest.mark.asyncio
+async def test_two_partitions_that_differ_only_in_letter_case_are_refused(
+    physical_world,
+):
+    w = physical_world
+    p = boot_packet(w)
+    w.add(PEER, "VirtualIOServer", "other")["PartitionID"] = "9"
+    w.replies = mangled(PEER, TARGET.upper())
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            with pytest.raises(ValueError, match="inventory collision"):
+                await arm.snapshot(h, p)
+    assert not wrote(w)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["duplicate", "malformed"])
+async def test_ambiguous_profile_identity_refuses_before_any_write(
+    physical_world, fault
+):
+    w = physical_world
+    p = boot_packet(w)
+    pid, profile = w.profiles[TARGET]
+    if fault == "duplicate":
+        spare = str(uuid.uuid5(uuid.UUID(pid), "spare"))
+        w.extra_profiles[TARGET] = [(spare, profile | {"ProfileName": "spare"})]
+        w.replies = mangled(spare, pid.upper())
+        message = "profile identity ambiguous"
+    else:
+        listed = AsyncMock(return_value=[{"UUID": "{" + pid + "}"}])
+        message = "Expected an HMC resource UUID"
+    h = await w.client("preflight")
+    if fault == "malformed":
+        original = h.list_child
+        h.list_child = lambda kind, uid, child: (
+            listed() if child.endswith("Profile") else original(kind, uid, child)
+        )
+    with h.transports():
+        async with h:
+            with pytest.raises(ValueError, match=message):
+                await arm.snapshot(h, p)
+    assert not wrote(w)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "effect,method,path",
+    [
+        ("create", "PUT", f"ManagedSystem/{SYSTEM.upper()}/LogicalPartition"),
+        ("delete", "DELETE", f"LogicalPartition/{TARGET.upper()}"),
+        ("test", "POST", f"LogicalPartition/{TARGET.upper()}?group=Advanced"),
+    ],
+)
+async def test_write_route_admits_the_one_target_in_any_letter_case(
+    physical_world, effect, method, path
+):
+    w = physical_world
+    boot_packet(w)["system_uuid"] = SYSTEM.upper()
+    h = await w.client("run")
+    h.window = arm.Window(w.packet, "digest", "digest", True)
+    h.effect = effect
+    h.target = {"kind": "LogicalPartition", "uuid": TARGET, "partition_id": 2}
+    try:
+        wrong = path.replace("A", "B").replace("a", "b")
+        for refused in ("/rest/api/uom/" + wrong, "/" + path.rpartition("/")[2]):
+            with pytest.raises(PermissionError, match="outside exact target"):
+                await h._request(method, refused)
+        assert not h.sent
+        body = (
+            "<x><PendingBootString xmlns='http://www.ibm.com/xmlns/systems/power/"
+            "firmware/uom/mc/2012_10/'>text</PendingBootString></x>"
+        )
+        await h._request(method, "/rest/api/uom/" + path, content=body)
+        assert h.sent == {effect}
+    finally:
+        await h._http.aclose()
+
+
+async def finished_creation(w):
+    """The results of one finished lowercase run, as earlier versions wrote them."""
+    h = await w.client("preflight")
+    with h.transports():
+        async with h:
+            baseline = await arm.snapshot(h, w.packet)
+    identity = {
+        "kind": "LogicalPartition",
+        "uuid": TARGET,
+        "name": w.packet["name"],
+        "partition_id": 2,
+    }
+    login = {"kind": "REST", "label": "PUT /rest/api/web/Logon"}
+    logoff = {"kind": "REST", "label": "DELETE /rest/api/web/Logon"}
+    return {
+        "group": arm.GROUP,
+        "subtask": arm.SUBTASK,
+        "candidate": w.packet["candidate"],
+        "local_binding": arm.local_binding(w.packet, h.config),
+        "complete": True,
+        "response_cap": h.config.max_response_bytes,
+        "create": {"execution": "acknowledged"},
+        "delete": {"execution": "acknowledged"},
+        "session": {"closed": True, "local_closed": True},
+        "transport": {"counts": [2, 0, 0], "calls": [login, logoff]},
+        "created_identity": identity,
+        "baseline": baseline,
+    }
+
+
+async def recovered(w, document):
+    h = await w.client("recover")
+    with h.transports():
+        async with h:
+            return await arm.recover(h, w.packet, document)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", [str.lower, str.upper])
+async def test_recovery_reads_an_earlier_file_in_either_letter_case(
+    physical_world, spelling
+):
+    w = physical_world
+    w.add(PEER, "LogicalPartition", "peer")
+    document = await finished_creation(w)
+    document["created_identity"]["uuid"] = spelling(TARGET)
+    w.replies = spelling
+    current = await recovered(w, document)
+    assert list(current["partitions"]) == [PEER]
+    assert not wrote(w)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value", [PEER, PEER.upper(), *INVALID_UUIDS, *NON_STRING_UUIDS], ids=repr
+)
+async def test_recovery_refuses_a_prior_or_malformed_created_identity(
+    physical_world, value
+):
+    w = physical_world
+    w.add(PEER, "LogicalPartition", "peer")
+    document = await finished_creation(w)
+    document["created_identity"]["uuid"] = value
+    with pytest.raises(ValueError, match="identity"):
+        await recovered(w, document)
+    assert not wrote(w)
+
+
+@pytest.mark.asyncio
+async def test_recovery_still_refuses_other_baseline_changes(physical_world):
+    w = physical_world
+    r = w.add(PEER, "LogicalPartition", MIXED.lower())
+    document = await finished_creation(w)
+    r["PartitionName"] = MIXED.upper()  # A name is exact even when it looks like one.
+    with pytest.raises(ValueError, match="original baseline differs"):
+        await recovered(w, document)

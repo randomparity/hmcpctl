@@ -5,6 +5,9 @@ only when the VIOS has none. ST18 uploads the configured ISO when it exists, and
 ST19 round-trips a blank medium through create, mount, unmount and delete. Every
 observation of a media or mapping operation is recorded through `record_verified`.
 
+ST16 confirms the one intended VIOS and the test partition on the configured system
+before anything is written (#2525).
+
 The arm removes only media this run created: each name carries a per-run tag and
 is stored in the run's artifacts before the call that creates it. It never
 removes an adapter: any adapter or mapping a round trip leaves different from its
@@ -16,7 +19,7 @@ from __future__ import annotations
 import re
 import secrets
 import shlex
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
@@ -25,12 +28,14 @@ from urllib.parse import urlparse
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.client.client_storage import storage_mapping_id
 from hmcpctl.documents.boot import join_boot_device_paths
 from hmcpctl.xmlutil import leaf_text
 
+from ..inventory import core_partition_uuid
 from ..observation import Assertion, CallFailure, ExpectedOutcome
-from ..results import entries
+from ..results import entries, field, same_resource
 from ..results import resource as get_resource
 from . import storage
 from .storage import configured_vg_uuid, resolve_configured_volume_group
@@ -73,9 +78,16 @@ _REPOSITORY_EXISTS = (
 )
 _NO_REPOSITORY = "no media repository resolved in ST16"
 _EARLIER_MEDIUM = (
-    "a medium from an earlier invocation is still recorded; run subtask 22 and the "
-    "recovery check first"
+    "a medium from an earlier invocation is still recorded; run the recovery check on "
+    "that run's results file, keep a copy as the run's record, then run subtask 22 on "
+    "the file (live_test_runner.py 22 --results-file <file>) and the recovery check again"
 )
+_UNCONFIRMED = "ST16 did not confirm the VIOS, the test partition and the repository"
+_TARGET_ROW = "vmedia targets"
+
+
+class _Refused(Exception):
+    """A target could not be confirmed, so nothing may be written to it."""
 
 
 def _owns_repository(state: RunState) -> bool:
@@ -203,50 +215,156 @@ def _mapping_identity(mapping: object) -> tuple[str, str] | None:
     return lpar, media_name
 
 
-async def _discover_vmedia_prerequisites(client: Client, state: RunState) -> bool:
-    """Resolve the VIOS and test-partition identities required by ST16."""
-    config = state.config
-    artifacts = state.artifacts
-    if not artifacts.vios_uuid:
-        st, data = await state.call(
-            client, "hmc_list_vios", system_name_or_uuid=config.system_name
-        )
-        state.record(16, "hmc_list_vios", st, data)
-        if st == "PASS":
-            for e in entries(data):
-                resource = get_resource(e)
-                uuid = e.get("UUID") or e.get("uuid")
-                pid = resource.get("PartitionID") or resource.get("partition_id")
-                if uuid:
-                    artifacts.vios_uuid = cast(str, uuid)
-                    artifacts.vios_partition_id = (
-                        int(cast(str | int, pid)) if pid is not None else None
-                    )
-                    break
-    else:
-        print(f"  ℹ  vios_uuid already set: {artifacts.vios_uuid}")
+async def _vios_listing(
+    client: Client, state: RunState, subtask: int
+) -> list[Mapping[str, object]]:
+    """The configured system's VIOS entries; raises when the listing is not whole."""
+    st, data = await state.call(
+        client, "hmc_list_vios", system_name_or_uuid=state.config.system_name
+    )
+    state.record(subtask, "hmc_list_vios", st, data)
+    raw = field(data, "entries") if isinstance(data, Mapping) else data
+    listed = entries(data)
+    if (
+        st != "PASS"
+        or not isinstance(raw, list)
+        or len(listed) != len(raw)
+        or field(data, "unreadable_systems")
+    ):
+        raise _Refused("the system's VIOS listing could not be read")
+    return listed
 
-    # lp3 UUID (needed by ST20 boot-order tools which require UUID not name)
-    if not artifacts.lp3_uuid:
-        st, data = await state.call(
-            client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
-        )
-        state.record(16, "hmc_get_lpar (lp3 uuid)", st, data)
-        if st == "PASS" and isinstance(data, dict):
-            artifacts.lp3_uuid = data.get("uuid") or data.get("UUID")
-    else:
-        print(f"  ℹ  lp3_uuid already set: {artifacts.lp3_uuid}")
 
-    if not artifacts.vios_uuid:
-        for name in [
+def _entry_uuid(entry: Mapping[str, object]) -> str | None:
+    uuid = entry.get("UUID") or entry.get("uuid")
+    return uuid if isinstance(uuid, str) and is_uuid(uuid) else None
+
+
+async def _intended_vios(
+    client: Client, state: RunState, subtask: int
+) -> tuple[str, int]:
+    """The one VIOS to use: the only one listed, or the only one with the group."""
+    system, group = state.config.system_name, state.config.vdisk_volume_group_name
+    listed: list[tuple[str, int]] = []
+    for entry in await _vios_listing(client, state, subtask):
+        uuid = _entry_uuid(entry)
+        number = str(get_resource(entry).get("PartitionID"))
+        if uuid is None or not re.fullmatch("[1-9][0-9]*", number):
+            raise _Refused("a listed VIOS has no usable UUID or partition ID")
+        listed.append((uuid, int(number)))
+    if not listed:
+        raise _Refused("the system lists no VIOS")
+    if len(listed) == 1:
+        return listed[0]
+    holders = []
+    for uuid, number in listed:
+        st, data = await state.call(
+            client,
             "hmc_list_volume_groups",
-            "hmc_create_media_repository",
-            "hmc_get_media_repository",
-        ]:
-            state.skip(16, name, "no VIOS UUID resolved")
-        return False
+            vios_name_or_uuid=uuid,
+            system_name_or_uuid=system,
+        )
+        state.record(subtask, f"hmc_list_volume_groups (VIOS {number})", st, data)
+        names = [
+            entry.get("name") or get_resource(entry).get("GroupName")
+            for entry in entries(data)
+        ]
+        if (
+            st != "PASS"
+            or not isinstance(data, list)
+            or len(names) != len(data)
+            or not all(isinstance(name, str) for name in names)
+        ):
+            raise _Refused(f"the volume groups of VIOS {number} could not be read")
+        if group in names:
+            holders.append((uuid, number))
+    if len(holders) != 1:
+        raise _Refused(
+            f"{len(holders)} of the system's {len(listed)} VIOSs list volume group "
+            f"{group!r}, and exactly one must. Set LIVE_TEST_VDISK_VOLUME_GROUP_NAME to "
+            "a group that only the intended VIOS has"
+        )
+    return holders[0]
 
-    return True
+
+def _require_recorded(
+    state: RunState, recorded: str | None, found: str, what: str
+) -> None:
+    """Refuse a *what* other than the one an earlier step or a saved file recorded.
+
+    A record that names media or a boot order but not where they are is refused too.
+    """
+    media = sorted(run_media_names(state))
+    left = media or state.artifacts.vmedia_orig_boot_order
+    if not (recorded or left) or same_resource(recorded, found):
+        return
+    advice = "When it is clean,"
+    if not state.artifacts.vios_uuid:
+        advice = (
+            f"Without a recorded VIOS it always exits 2, so look for {', '.join(media) or 'media of the run'} on "
+            "every VIOS by hand. When nothing is left,"
+        )
+    raise _Refused(
+        f"this run or the saved results it restored recorded {what} "
+        f"{recorded or '(missing)'}, but the configured one is {found}. Run "
+        "scripts/live_test_recovery.py on the earlier run's file or its copy. "
+        f"{advice} move aside this run's results file, test-results-vmedia.json and "
+        "test-results-round2.json, then rerun"
+    )
+
+
+async def _confirm_partition(client: Client, state: RunState, subtask: int) -> None:
+    """Read the test partition on the configured system and record its UUID."""
+    config = state.config
+    st, data = await state.call(
+        client,
+        "hmc_get_lpar",
+        lpar_name_or_uuid=config.lp3_name,
+        system_name_or_uuid=config.system_name,
+    )
+    state.record(subtask, "hmc_get_lpar (lp3 uuid)", st, data)
+    found = core_partition_uuid(data, config.lp3_name) if st == "PASS" else None
+    if found is None:
+        raise _Refused(
+            f"the test partition {config.lp3_name!r} could not be read on the system"
+        )
+    _require_recorded(state, state.artifacts.lp3_uuid, found, "test partition")
+    state.artifacts.lp3_uuid = found
+
+
+async def _confirm_targets(client: Client, state: RunState, subtask: int) -> None:
+    """Confirm the VIOS and the test partition, whatever a saved file recorded."""
+    vios, number = await _intended_vios(client, state, subtask)
+    _require_recorded(state, state.artifacts.vios_uuid, vios, "VIOS")
+    await _confirm_partition(client, state, subtask)
+    state.artifacts.vios_uuid, state.artifacts.vios_partition_id = vios, number
+
+
+async def _not_ready(client: Client, state: RunState, subtask: int) -> str | None:
+    """Why *subtask* may not write, or None once its targets are confirmed."""
+    artifacts = state.artifacts
+    if state.vmedia_targets_confirmed is False:
+        return _UNCONFIRMED
+    if not artifacts.vios_uuid or not artifacts.vmedia_vg_uuid:
+        return _NO_REPOSITORY
+    if state.vmedia_targets_confirmed:
+        return None
+    # ST16 did not run in this process, so these came from a saved file.
+    try:
+        await _confirm_targets(client, state, subtask)
+    except _Refused as refusal:
+        return str(refusal)
+    st, data = await state.call(
+        client,
+        "hmc_get_media_repository",
+        vios_name_or_uuid=artifacts.vios_uuid,
+        vg_uuid=artifacts.vmedia_vg_uuid,
+        system_name_or_uuid=state.config.system_name,
+    )
+    if st != "PASS" or not data:
+        return "the recorded media repository could not be read"
+    state.vmedia_targets_confirmed = True
+    return None
 
 
 async def _repository_holders(
@@ -362,25 +480,49 @@ async def _create_vmedia_repository(
 
 async def vmedia_bootstrap_and_create_repo(client: Client, state: RunState) -> None:
     print("\n=== ST16: Media Repository Discovery (create only when absent) ===")
-    if not await _discover_vmedia_prerequisites(client, state):
+    artifacts = state.artifacts
+    state.vmedia_targets_confirmed = False
+    try:
+        await _confirm_targets(client, state, 16)
+    except _Refused as refusal:
+        state.record(16, _TARGET_ROW, "FAIL", None, f"{refusal}. ST16 wrote nothing")
+        for name in (
+            "hmc_list_volume_groups",
+            "hmc_create_media_repository",
+            "hmc_get_media_repository",
+        ):
+            state.skip(16, name, "the media targets are not confirmed")
         return
     # Re-derived every run: a restored document's group may no longer hold it.
-    state.artifacts.vmedia_vg_uuid = None
+    recorded, artifacts.vmedia_vg_uuid = artifacts.vmedia_vg_uuid, None
+    await _find_or_create_repository(client, state)
+    state.vmedia_targets_confirmed = artifacts.vmedia_vg_uuid is not None
+    if not state.vmedia_targets_confirmed and run_media_names(state):
+        # Only ST22 and recovery use it, to reach the media still recorded.
+        artifacts.vmedia_vg_uuid = recorded
+
+
+async def _find_or_create_repository(client: Client, state: RunState) -> None:
     st, data = await state.call(
         client, "hmc_list_volume_groups", vios_name_or_uuid=state.artifacts.vios_uuid
     )
     state.record(16, "hmc_list_volume_groups", st, data)
-    if st != "PASS":
+    groups = entries(data)
+    if (
+        st != "PASS"
+        or not isinstance(data, list)
+        or len(groups) != len(data)
+        or not all(group.get("uuid") for group in groups)
+    ):
         for name in ("hmc_create_media_repository", "hmc_get_media_repository"):
-            state.skip(16, name, "volume group listing failed")
+            state.skip(16, name, "volume group listing failed or is incomplete")
         return
-    holders = await _repository_holders(client, state, entries(data))
+    holders = await _repository_holders(client, state, groups)
     if holders:
         # A repository found before this invocation's own create is never the run's,
         # whatever a restored document recorded.
         _drop_restored_ownership(state, holders)
     if holders is None:
-        state.artifacts.vmedia_repo_created = False
         state.skip(16, "hmc_create_media_repository", "a repository read failed")
     elif len(holders) > 1:
         for name in ("hmc_create_media_repository", "hmc_get_media_repository"):
@@ -406,7 +548,10 @@ async def vmedia_short_repo_lifecycle(client: Client, state: RunState) -> None:
     artifacts = state.artifacts
     print("\n=== ST17: Short Repository Lifecycle (no ISO) ===")
 
-    if not _owns_repository(state):
+    reason = (
+        await _not_ready(client, state, 17) if _owns_repository(state) else _NOT_OWNED
+    )
+    if reason:
         for name in [
             "hmc_delete_media_repository (main)",
             "hmc_create_media_repository (small)",
@@ -416,7 +561,7 @@ async def vmedia_short_repo_lifecycle(client: Client, state: RunState) -> None:
             "hmc_get_media_repository (confirm gone)",
             "hmc_create_media_repository (restore main)",
         ]:
-            state.skip(17, name, _NOT_OWNED)
+            state.skip(17, name, reason)
         return
 
     vios = artifacts.vios_uuid
@@ -545,6 +690,9 @@ async def _upload_iso(
         iso_source=state.config.iso_url,
     )
     state.record(subtask, f"hmc_upload_iso ({label})", st, data)
+    if _name_taken(st, data, name):
+        # Another writer made this medium after the listing; it is not the run's.
+        _forget_run_media(state, name)
     return st, data
 
 
@@ -583,7 +731,16 @@ async def _check_iso_collision(client: Client, state: RunState, name: str) -> bo
             18, tool, "FAIL", data, "Upload accepted a name already in the repository"
         )
         return False
-    refused = (
+    refused = _name_taken(status, data, name)
+    after = await _list_media(client, state, 18, "after the collision")
+    held = refused and after is not None and name in after
+    state.record(18, tool, "PASS" if held else "FAIL", data)
+    return held
+
+
+def _name_taken(status: str, data: object, name: str) -> bool:
+    """Whether the product itself refused an upload because *name* exists."""
+    return (
         status == "FAIL"
         and isinstance(data, CallFailure)
         and data.exception_type == "ToolError"
@@ -596,24 +753,21 @@ async def _check_iso_collision(client: Client, state: RunState, name: str) -> bo
             "Use a different name or delete the existing media first."
         )
     )
-    after = await _list_media(client, state, 18, "after the collision")
-    held = refused and after is not None and name in after
-    state.record(18, tool, "PASS" if held else "FAIL", data)
-    return held
 
 
 async def vmedia_upload_iso(client: Client, state: RunState) -> None:
     print("\n=== ST18: ISO Upload via HTTP ===")
     config = state.config
     label = "hmc_upload_iso (round trip)"
-    if not state.artifacts.vios_uuid or not state.artifacts.vmedia_vg_uuid:
-        state.skip(18, label, _NO_REPOSITORY)
-        return
     if not Path(config.iso_path).is_file():
         state.skip(18, label, _no_iso_reason(config))
         return
     if state.artifacts.vmedia_iso_name in run_media_names(state):
         state.skip(18, label, _EARLIER_MEDIUM)
+        return
+    reason = await _not_ready(client, state, 18)
+    if reason:
+        state.skip(18, label, reason)
         return
     before = await _list_media(client, state, 18, "pre-upload")
     if before is None:
@@ -637,6 +791,9 @@ async def vmedia_upload_iso(client: Client, state: RunState) -> None:
         return
 
     uploaded, _ = await _upload_iso(client, state, 18, "http", name)
+    if state.artifacts.vmedia_iso_name != name:
+        state.skip(18, label, f"{name} appeared during the upload; never touched")
+        return
     after = await _list_media(client, state, 18, "post-upload")
     listed = after is not None and name in after
     state.record_verified(
@@ -653,6 +810,11 @@ async def vmedia_upload_iso(client: Client, state: RunState) -> None:
     removed = await _delete_run_media(client, state, 18, name) if listed else True
     if not listed and after is not None:
         _forget_run_media(state, name)
+        if uploaded != "PASS":
+            # It may still appear. ST22 and recovery read this list, and unlike
+            # `vmedia_iso_name` it leaves ST20 free to upload its own medium.
+            state.artifacts.vmedia_change_names.append(name)
+            removed = False
     if after is None or not removed:
         removed = False
         state.record(
@@ -716,6 +878,13 @@ def _mount_assertions(accepted: bool, listed: bool, kept: bool) -> list[Assertio
     ]
 
 
+def _inspect_command(state: RunState, vios: str) -> str:
+    return (
+        f"hmcpctl storage list-mappings {shlex.quote(vios)} --system "
+        f"{shlex.quote(state.config.system_name)}"
+    )
+
+
 class _RoundTrip:
     """ST19's blank-medium round trip against the VIOS's one repository."""
 
@@ -752,6 +921,10 @@ class _RoundTrip:
             # A SKIP, not a raise: the reads and teardown after ST19 still run.
             self.skip(_protected_reason(config))
             return False
+        reason = await _not_ready(self.client, self.state, 19)
+        if reason:
+            self.skip(reason)
+            return False
         if type(self.artifacts.vios_partition_id) is not int:
             self.skip("no VIOS partition id resolved in ST16")
             return False
@@ -762,7 +935,7 @@ class _RoundTrip:
                 self.client,
                 "hmc_get_lpar_state",
                 system_name_or_uuid=config.system_name,
-                lpar_name_or_uuid=config.lp3_name,
+                lpar_name_or_uuid=self.artifacts.lp3_uuid,
             ),
         )
         if st != "PASS" or not isinstance(lpar_state, str):
@@ -951,7 +1124,6 @@ class _RoundTrip:
         return href is not None
 
     async def mapped(self, *, after_mount: bool = False) -> bool | None:
-        config = self.config
         st, data = self.note(
             "hmc_list_optical_mappings",
             "test partition",
@@ -959,7 +1131,7 @@ class _RoundTrip:
                 self.client,
                 "hmc_list_optical_mappings",
                 vios_name_or_uuid=self.vios,
-                lpar_name_or_uuid=config.lp3_name,
+                lpar_name_or_uuid=self.artifacts.lp3_uuid,
             ),
         )
         mapped = self._check_mapping(data) if st == "PASS" else None
@@ -981,15 +1153,34 @@ class _RoundTrip:
         baseline = await self.baseline()
         if baseline is None or not self.has_room(baseline):
             return
+        if self.name in baseline.media:
+            self.skip(f"{self.name} is already in the repository; never touched")
+            return
         created = await self.create(baseline)
         if created is None:
             return
         try:
             mounted, refused = await self.mount_and_unmount(baseline)
+            await self.require_unmapped()
         except _Stop:
             self.record_create(created, restored=False)
             raise
         await self.delete(baseline, created, mounted, refused)
+
+    async def require_unmapped(self) -> None:
+        """Stop before the delete unless no partition maps the medium."""
+        rows = await self.mappings("before the delete")
+        if rows is not None and all(
+            name and name != self.name
+            for _, _, kind, name in rows
+            if kind == "VirtualOpticalMedia"
+        ):
+            return
+        self.manual(
+            f"{self.name} was not deleted: a mapping may still name it",
+            _inspect_command(self.state, self.vios),
+        )
+        raise _Stop("the medium may be mapped")
 
     def record_create(self, created: tuple[bool, ...], *, restored: bool) -> None:
         self.state.record_verified(
@@ -1027,9 +1218,10 @@ class _RoundTrip:
             and all(after.get(n) == s for n, s in baseline.media.items()),
         )
         if not listed:
-            # Nothing listed to remove: restored exactly when the listing is readable.
-            self.record_create(created, restored=after is not None)
-            if after is None:
+            # Nothing to remove, unless a failed create may still make it appear.
+            absent = st_c == "PASS" and after is not None
+            self.record_create(created, restored=absent)
+            if not absent:
                 self.manual(
                     f"cannot confirm whether {self.name} was created",
                     f"hmcpctl storage list-optical-media {shlex.quote(self.vios)} "
@@ -1055,7 +1247,7 @@ class _RoundTrip:
                 "hmc_mount_optical_media",
                 vios_name_or_uuid=self.vios,
                 media_name=self.name,
-                lpar_name_or_uuid=config.lp3_name,
+                lpar_name_or_uuid=self.artifacts.lp3_uuid,
                 system_name_or_uuid=config.system_name,
             ),
         )
@@ -1125,7 +1317,7 @@ class _RoundTrip:
                 self.client,
                 "hmc_unmount_optical_media",
                 vios_name_or_uuid=self.vios,
-                lpar_name_or_uuid=config.lp3_name,
+                lpar_name_or_uuid=self.artifacts.lp3_uuid,
                 media_name=self.name,
                 system_name_or_uuid=config.system_name,
             ),
@@ -1248,9 +1440,6 @@ class _RoundTrip:
 
 async def vmedia_mount_unmount(client: Client, state: RunState) -> None:
     print("\n=== ST19: Blank Medium — Create, Mount, Unmount, Delete ===")
-    if not state.artifacts.vios_uuid or not state.artifacts.vmedia_vg_uuid:
-        state.skip(19, "vmedia round trip", _NO_REPOSITORY)
-        return
     if state.artifacts.vmedia_blank_name in run_media_names(state):
         state.skip(19, "vmedia round trip", _EARLIER_MEDIUM)
         return
@@ -1288,6 +1477,15 @@ async def _prepare_boot_media(
 
     status, _ = await _upload_iso(client, state, 20, "re-upload for boot test", name)
     if status != "PASS":
+        if artifacts.vmedia_iso_name == name:
+            state.record(
+                20,
+                "hmc_upload_iso (boot test)",
+                "FAIL",
+                None,
+                f"MANUAL RECOVERY REQUIRED: {name} may still appear in the repository of "
+                f"VIOS {vios_uuid}; delete it there if ST22 did not",
+            )
         for step in remaining_steps[1:]:
             state.skip(20, step, "ISO re-upload failed")
         return False
@@ -1310,6 +1508,7 @@ async def _prepare_boot_media(
             client,
             "hmc_power_off_lpar",
             lpar_name_or_uuid=config.lp3_name,
+            system_name_or_uuid=config.system_name,
             immediate=True,
             wait=True,
             expected=[_ALREADY_POWERED_OFF],
@@ -1420,13 +1619,17 @@ async def _run_boot_probe(client: Client, state: RunState) -> None:
         client,
         "hmc_power_on_lpar",
         lpar_name_or_uuid=config.lp3_name,
+        system_name_or_uuid=config.system_name,
         wait=True,
         timeout_seconds=120,
     )
     state.record(20, "hmc_power_on_lpar", status, data)
 
     status, data = await state.call(
-        client, "hmc_lpar_summary", lpar_name_or_uuid=config.lp3_name
+        client,
+        "hmc_lpar_summary",
+        lpar_name_or_uuid=config.lp3_name,
+        system_name_or_uuid=config.system_name,
     )
     state.record(20, "hmc_lpar_summary (verify running)", status, data)
     if status == "PASS" and isinstance(data, dict):
@@ -1438,6 +1641,7 @@ async def _run_boot_probe(client: Client, state: RunState) -> None:
         client,
         "hmc_power_off_lpar",
         lpar_name_or_uuid=config.lp3_name,
+        system_name_or_uuid=config.system_name,
         immediate=True,
         wait=True,
     )
@@ -1526,6 +1730,8 @@ async def vmedia_boot_verification(client: Client, state: RunState) -> None:
         reason = _EARLIER_MEDIUM
     elif config.lp3_name in config.protected_lpar_names:
         reason = _protected_reason(config)
+    else:
+        reason = await _not_ready(client, state, 20)
     if reason:
         for name in _skip_names:
             state.skip(20, name, reason)
@@ -1708,11 +1914,13 @@ def _verify_optical_mappings(
 # ---------------------------------------------------------------------------
 
 
-async def _restore_teardown_boot_order(client: Client, state: RunState) -> None:
+async def _restore_teardown_boot_order(
+    client: Client, state: RunState, partition_confirmed: bool
+) -> None:
     """Restore a saved boot order when ST20 did not finish its own cleanup."""
     config = state.config
     artifacts = state.artifacts
-    if artifacts.vmedia_orig_boot_order and artifacts.lp3_uuid:
+    if artifacts.vmedia_orig_boot_order and partition_confirmed:
         st, data = await state.call(
             client,
             "hmc_set_lpar_boot_order",
@@ -1729,34 +1937,80 @@ async def _restore_teardown_boot_order(client: Client, state: RunState) -> None:
         state.skip(
             22,
             "hmc_set_lpar_boot_order (boot order restore guard)",
-            "lp3_uuid not available",
+            "the test partition is not confirmed; the saved boot order is kept",
         )
 
 
-async def _remove_run_mappings(
-    client: Client, state: RunState, vios: str, owned: set[str]
-) -> None:
-    """Unmount every optical mapping whose medium this run created; nothing else."""
+def _medium_name(mapping: object) -> str | None:
+    """The medium one optical mapping names, whether or not it names a partition."""
+    storage_link = field(mapping, "Storage")
+    optical = field(storage_link, "VirtualOpticalMedia")
+    name = leaf_text(field(optical, "MediaName"))
+    return name if isinstance(name, str) and name else None
+
+
+async def _optical_mappings(
+    client: Client, state: RunState, vios: str, label: str
+) -> list[Any] | None:
+    """Every optical mapping on the VIOS; None when unreadable or one names no medium."""
     st, data = await state.call(
         client,
         "hmc_list_optical_mappings",
         vios_name_or_uuid=vios,
+        system_name_or_uuid=state.config.system_name,
     )
-    state.record(22, "hmc_list_optical_mappings (run media cleanup)", st, data)
-    if st != "PASS":
-        return
-    identities = [
-        _mapping_identity(m) for m in (data if isinstance(data, list) else [])
-    ]
-    targets = [i for i in identities if i is not None and i[1] in owned]
+    state.record(22, f"hmc_list_optical_mappings ({label})", st, data)
+    if st == "PASS" and isinstance(data, list) and all(map(_medium_name, data)):
+        return data
+    _refuse_cleanup(
+        state, vios, "the optical mappings could not be read, or one names no medium"
+    )
+    return None
+
+
+def _refuse_cleanup(state: RunState, vios: str, reason: str) -> None:
+    state.record(
+        22,
+        _TARGET_ROW,
+        "FAIL",
+        None,
+        f"MANUAL RECOVERY REQUIRED on VIOS {vios}: {reason}. Nothing it concerns was "
+        "deleted. Find out who made the mapping before you use storage "
+        "unmount-optical-media and storage delete-media "
+        f"({_inspect_command(state, vios)})",
+    )
+
+
+async def _remove_run_mappings(
+    client: Client, state: RunState, vios: str, owned: set[str], lpar_uuid: str | None
+) -> set[str]:
+    """Unmount the run's media from the test partition alone.
+
+    Returns the media that no mapping names afterwards: only those may be deleted.
+    """
+    rows = await _optical_mappings(client, state, vios, "run media cleanup")
+    if rows is None:
+        return set()
+    targets = [row for row in rows if _medium_name(row) in owned]
     if not targets:
         print("ST22 no run media mounted")
-    for lpar, media_name in targets:
+        return set(owned)
+    for row in targets:
+        identity, media_name = _mapping_identity(row), str(_medium_name(row))
+        holder = identity[0] if identity else None
+        if not same_resource(holder, lpar_uuid):
+            _refuse_cleanup(
+                state,
+                vios,
+                f"{media_name} is mapped to partition {holder or '(not named)'}, not to "
+                "the confirmed test partition",
+            )
+            continue
         st_u, data_u = await state.call(
             client,
             "hmc_unmount_optical_media",
             vios_name_or_uuid=vios,
-            lpar_name_or_uuid=lpar,
+            lpar_name_or_uuid=holder,
             media_name=media_name,
             system_name_or_uuid=state.config.system_name,
         )
@@ -1765,18 +2019,42 @@ async def _remove_run_mappings(
         )
         if st_u == "PASS" and media_name == state.artifacts.vmedia_iso_name:
             state.artifacts.vmedia_mapping_uuid = None
+    left = await _optical_mappings(client, state, vios, "after the unmounts")
+    return owned - set(map(_medium_name, left)) if left is not None else set()
 
 
-async def _remove_run_media(client: Client, state: RunState, owned: set[str]) -> None:
-    """Delete every medium this run created that the repository still lists."""
+async def _remove_run_media(client: Client, state: RunState, free: set[str]) -> None:
+    """Delete every unmapped medium of this run that the repository still lists."""
     listed = await _list_media(client, state, 22, "run media cleanup")
     if listed is None:
         return
-    for name in sorted(owned):
+    for name in sorted(free):
         if name in listed:
             await _delete_run_media(client, state, 22, name)
         else:
             _forget_run_media(state, name)
+
+
+async def _recorded_vios_listed(client: Client, state: RunState) -> None:
+    """Raise unless the recorded VIOS is on the system now.
+
+    The rules that choose a VIOS, and the rows of other VIOSs, must not keep the run
+    from removing what it left.
+    """
+    recorded = state.artifacts.vios_uuid
+    rows = await _vios_listing(client, state, 22)
+    if not any(same_resource(_entry_uuid(row), recorded) for row in rows):
+        raise _Refused(f"the recorded VIOS {recorded} is not on the system")
+
+
+async def _confirmed(state: RunState, check: Awaitable[None]) -> bool:
+    """Whether *check* passed, after a FAIL row when it did not."""
+    try:
+        await check
+    except _Refused as refusal:
+        state.record(22, _TARGET_ROW, "FAIL", None, str(refusal))
+        return False
+    return True
 
 
 def _forget_run_media(state: RunState, name: str) -> None:
@@ -1823,8 +2101,21 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
     artifacts = state.artifacts
     print("\n=== ST22: Teardown: Unmount Run Media → Delete Run Media → Repository ===")
 
-    await _restore_teardown_boot_order(client, state)
+    owned = run_media_names(state)
+    partition = bool(owned or artifacts.vmedia_orig_boot_order) and await _confirmed(
+        state, _confirm_partition(client, state, 22)
+    )
+    await _restore_teardown_boot_order(client, state, partition)
     if not artifacts.vios_uuid:
+        if owned or artifacts.vmedia_repo_created:
+            state.record(
+                22,
+                _TARGET_ROW,
+                "FAIL",
+                None,
+                "MANUAL RECOVERY REQUIRED: the record names no VIOS, so nothing was removed. "
+                f"Look on every VIOS for {', '.join(sorted(owned)) or 'its repository'}",
+            )
         for name in [
             "hmc_list_optical_mappings (run media cleanup)",
             "hmc_list_optical_media (run media cleanup)",
@@ -1834,7 +2125,6 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
             state.skip(22, name, "no VIOS UUID in context")
         return
 
-    owned = run_media_names(state)
     for name in (
         artifacts.vmedia_blank_name,
         artifacts.vmedia_iso_name,
@@ -1843,18 +2133,28 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
         if name and name not in owned:
             # Not a name this arm generates (an older arm recorded it): never removed.
             _forget_run_media(state, name)
+    # A repository claim that ST16 could not check again is left for recovery.
+    vg = configured_vg_uuid(state)
+    claimed = _owns_repository(state) and state.vmedia_targets_confirmed is not False
+    vios = bool(owned or claimed) and await _confirmed(
+        state, _recorded_vios_listed(client, state)
+    )
     if not owned:
         print("ST22 no run media to remove")
-    else:
+    elif vios:
         # An unmount needs no volume group, so it runs even when ST16 found none.
-        await _remove_run_mappings(client, state, artifacts.vios_uuid, owned)
+        free = await _remove_run_mappings(
+            client,
+            state,
+            artifacts.vios_uuid,
+            owned,
+            artifacts.lp3_uuid if partition else None,
+        )
         if artifacts.vmedia_vg_uuid:
-            await _remove_run_media(client, state, owned)
+            await _remove_run_media(client, state, free)
         else:
             state.skip(22, "hmc_list_optical_media (run media cleanup)", _NO_REPOSITORY)
-
-    vg = configured_vg_uuid(state)
-    if _owns_repository(state) and vg is not None:
+    if claimed and vios and vg is not None:
         await _remove_repository(client, state, artifacts.vios_uuid, vg)
     else:
         state.skip(22, "hmc_delete_media_repository", _NOT_OWNED)

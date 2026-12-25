@@ -24,6 +24,7 @@ from test_live_vmedia_arm import (
     LPAR,
     LPAR_UUID,
     SYSTEM,
+    VIOS,
     FakeHMC,
     _failure,
     _run,
@@ -273,6 +274,20 @@ def _mutated(hmc) -> bool:
 
 
 @pytest.mark.asyncio
+async def test_st71_does_not_start_after_st16_refused(arm):
+    state, hmc, _ = arm
+    hmc.replies["hmc_list_vios"] = ("PASS", [])
+    # A saved file can still name every target.
+    state.artifacts.vios_uuid, state.artifacts.vios_partition_id = VIOS, 1
+    state.artifacts.lp3_uuid = LPAR_UUID
+    state.artifacts.vmedia_vg_uuid = "vg-root-uuid"
+
+    await _run(state, 16, vmedia_media_change.SUBTASK)
+
+    assert not _mutated(hmc)
+
+
+@pytest.mark.asyncio
 async def test_the_capture_runs_q1_to_q4_and_leaves_the_vios_as_found(arm):
     state, hmc, captured = arm
     before = hmc.snapshot()
@@ -344,12 +359,16 @@ async def test_the_capture_runs_q1_to_q4_and_leaves_the_vios_as_found(arm):
         lambda state, hmc: state.artifacts.vmedia_change_names.append(
             "hmcpctl_live_0a1b2c3d"
         ),
+        lambda state, hmc: state.artifacts.vmedia_change_names.append(
+            "install_0a1b2c3d.iso"
+        ),
     ],
-    ids=["wrong-group", "protected", "running", "no-room", "earlier-capture"],
+    ids=["wrong-group", "protected", "running", "no-room", "earlier-capture", "iso"],
 )
 @pytest.mark.asyncio
 async def test_a_refusal_makes_no_mutation(arm, setup):
     state, hmc, _ = arm
+    state.artifacts.vios_uuid, state.artifacts.lp3_uuid = VIOS, LPAR_UUID
     setup(state, hmc)
 
     await _run(state, 16, 71)
@@ -530,6 +549,7 @@ async def test_st22_removes_media_a_stopped_capture_left(arm):
     leftover = "hmcpctl_live_0a1b2c3d"
     hmc.media[leftover] = 1024
     state.artifacts.vmedia_change_names.append(leftover)
+    state.artifacts.vios_uuid, state.artifacts.lp3_uuid = VIOS, LPAR_UUID
 
     await _run(state, 16, 22)
 

@@ -963,6 +963,16 @@ The vmedia arm verifies the media-repository, optical-media and mapping
 operations (#1347). A VIOS holds one media repository, and the arm works in it
 whoever created it, removing only what this run created:
 
+- **Targets.** Subtask 16 confirms the VIOS and the test partition on the configured
+  system before any write (#2525). With more than one VIOS, the volume group named by
+  `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` chooses the VIOS: exactly one may list it, and every
+  VIOS's groups must be readable. This holds even when the media repository is in another
+  group of that VIOS. If a target is missing, unreadable, ambiguous or not the one a saved
+  file recorded, a `vmedia targets` FAIL row says why and subtasks 17–20 write nothing. For
+  a different recorded target, run recovery on the earlier run's file, or its copy if a
+  rerun replaced it; when it is clean, move aside the files the row names. Recovery always
+  exits 2 for a file that names no VIOS. If that file names media, look for them on every
+  VIOS by hand; if a first run was refused, nothing was written.
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
   subtasks 17 and 22 delete it again. This arm never resizes or deletes an existing
@@ -990,8 +1000,22 @@ whoever created it, removing only what this run created:
 An adapter or mapping that differs from its baseline after the mount or the
 unmount, or an unmount the arm cannot confirm, is a FAIL row marked
 `MANUAL RECOVERY REQUIRED` with the command that clears it. The arm never
-removes an adapter. Subtask 22 unmounts and deletes any medium of this run's
-that is left, and nothing else.
+removes an adapter. Subtask 22 unmounts any medium of this run's that is left from the
+test partition, deletes it once no mapping names it, and removes nothing else. A medium
+mapped to another partition stays, with a FAIL row.
+
+After an interrupted run, work in this order, with recovery's findings acted on each time:
+
+```bash
+uv run --no-sync python scripts/live_test_recovery.py --results <file>
+cp <file> <copy outside the checkout>
+uv run --no-sync python scripts/live_test_runner.py 22 --results-file <file>
+uv run --no-sync python scripts/live_test_recovery.py --results <file>
+```
+
+Keep the copy as the run's record. Subtask 22 rewrites `<file>` without the earlier rows, such
+as a power-on, so `<file>` then records only the cleanup, and a CLEAN result for it does not
+replace the first result.
 
 ### The vmedia-media-change arm
 
@@ -3727,7 +3751,7 @@ durable intent and stop without dropping data or claiming success. Exact packet 
 | --- | --- |
 | candidate | Exact commit/tree (40 lowercase hex each) and hmc_identity with only host, port, user, verify_ssl, agent_id; no credential values |
 | expires_utc | Aware UTC expiry, at most1200s ahead; never reset it between phases |
-| system_uuid | Canonical selected-system UUID |
+| system_uuid | Selected-system UUID, in any letter case as for every UUID in this packet |
 | partition_type | AIX/Linux, OS400 or Virtual IO Server; source restrictions apply |
 | name | Fresh absent hmcpctl-live-boot- followed by8 lowercase hex |
 | caller_token | q1770- followed by8 lowercase hex, bound to this invocation |

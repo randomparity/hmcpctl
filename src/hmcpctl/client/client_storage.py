@@ -94,10 +94,10 @@ def _vios_entry_key(
     request = str(response.request.url)
     path = _path(response.request.url.path)
     if root is not entry:
-        _check_links(root, {path}, request)
+        _check_links(root, {path}, request, plain=True)
     # VIOS entries can repeat the UUID in the last segment of their SELF link.
     identity = path.rsplit("/", 1)[-1]
-    _check_links(entry, {path, f"{path}/{identity}"}, request)
+    _check_links(entry, {path, f"{path}/{identity}"}, request, plain=True)
     ids = _children_named(entry, "id")
     if len(ids) > 1:
         raise ValueError("ambiguous VirtualIOServer entry identity")

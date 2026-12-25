@@ -888,6 +888,34 @@ def test_a_duplicate_create_that_succeeds_fails_its_assertion(schemas):
     assert "duplicate-name-refused" not in _held(state, "lpar.create")
 
 
+@pytest.mark.parametrize(
+    "respell,held",
+    [
+        (str.swapcase, True),
+        (lambda uuid: OTHER_UUID, False),
+        (lambda uuid: "{" + uuid + "}", False),
+        (lambda uuid: None, False),
+    ],
+    ids=["letter-case", "other", "malformed", "missing"],
+)
+def test_the_name_must_still_belong_to_partition_a(schemas, respell, held):
+    world = World()
+    real = world._hmc_get_lpar
+
+    def read(kwargs):
+        found = real(kwargs)
+        refused = len(world.calls_to("hmc_create_lpar")) > 3
+        by_name = kwargs["lpar_name_or_uuid"] in world.partitions
+        if refused and by_name and isinstance(found, dict):
+            found = found | {"UUID": respell(found["UUID"])}
+        return found
+
+    world.overrides["hmc_get_lpar"] = read
+    state = _run(schemas, world, group=CORE)
+
+    assert ("duplicate-name-refused" in _held(state, "lpar.create")) is held
+
+
 def test_a_power_on_of_a_running_partition_that_submits_fails(schemas):
     world = World()
     real = world._hmc_power_on_lpar

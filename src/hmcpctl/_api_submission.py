@@ -35,7 +35,8 @@ def checked_job_href(hmc: HMCClient, href: str) -> str:
 
 def job_id_at(origin: str, href: str) -> str:
     """Resolve a job link against its recorded origin, including before logon."""
-    _reference(href, origin, "")
+    # Refusing a damaged link here would lose the ID of a started job.
+    _reference(href, origin, "", plain=False)
     return _requested_job_key(href).rsplit(b"/", 1)[-1].decode("utf-8")
 
 

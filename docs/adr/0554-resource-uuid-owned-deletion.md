@@ -86,4 +86,5 @@ call returns normally when it finds nothing to remove.
   links they use, but skip an entry link that names another group or system, so a
   contradicting reply would pass.
 - Fix the link parsing in the client readers. judgment: it is the root cause, but those
-  readers serve every storage command and are outside this change. Reported as follow-up.
+  readers serve every storage command and are outside this change. #2511 did it later
+  ([design](../workflow/specs/2026-12-25-plain-group-links-design.md)).
