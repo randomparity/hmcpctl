@@ -13,13 +13,19 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hmcpctl._resource_uuid import ResourceUUID, resource_uuid_key
 from live_test import network_rest
-from live_test.network_rest import SYSTEM, _mapping, _number, _path, _related, _text
+from live_test.network_rest import (
+    NETWORK,
+    SWITCH,
+    SYSTEM,
+    _mapping,
+    _number,
+    _path,
+    _text,
+)
 
 from .results import entries, resource
 
 SETTING = "LIVE_TEST_NETWORK_TARGET_JSON"
-_SWITCH = "VirtualSwitch"
-_NETWORK = "VirtualNetwork"
 
 
 class Refused(ValueError):
@@ -121,7 +127,7 @@ def _switches(data: object, target: Target) -> dict[int, str]:
     """Switch ID -> UUID, once the approved ID is known to exist once."""
     switches: dict[int, str] = {}
     for identity, number in _listed(
-        data, _SWITCH, target.system_uuid, "SwitchID"
+        data, SWITCH, target.system_uuid, "SwitchID"
     ).items():
         if number in switches:
             raise ValueError(f"switch {number} is listed twice")
@@ -151,16 +157,25 @@ def _trunked(
             raise ValueError(f"slot {slot} is listed twice")
         slots.add(slot)
         _expect(f"slot {slot} owner", _number(trunk.get("LocalPartitionID")), owner)
-        switch = _number(trunk.get("VirtualSwitchID"), slot=True)
-        link = _mapping(trunk.get("AssociatedVirtualSwitch")).get("link")
-        if switches.get(switch) != _related(link, _SWITCH, ((SYSTEM, system),)):
+        switch, linked = network_rest.switch_of(trunk, "TrunkAdapter", system)
+        if switches.get(switch) != linked:
             raise ValueError(f"slot {slot} names switch {switch} but links another")
         found.add(switch)
     return found
 
 
-def check(target: Target, seen: Readings) -> None:
-    """Raise Refused at the first reading that does not show the approved target."""
+def check_switch(target: Target, listing: object, verified: str) -> None:
+    """Raise Refused unless the approved switch ID still names the verified switch."""
+    with _reading("switch listing"):
+        found = _switches(listing, target)[target.switch_id]
+        _expect(f"switch {target.switch_id} UUID", found, verified)
+
+
+def check(target: Target, seen: Readings) -> str:
+    """Raise Refused at the first reading that does not show the approved target.
+
+    Returns the UUID of the approved switch, for `check_switch`.
+    """
     name, system = target.system_name, target.system_uuid
     with _reading("HMC console"):
         _expect_uuid(_mapping(seen.console).get("UUID"), target.hmc_uuid)
@@ -193,7 +208,8 @@ def check(target: Target, seen: Readings) -> None:
         if target.switch_id not in trunked:
             raise ValueError(f"none is on approved switch {target.switch_id}")
     with _reading("network listing"):
-        networks = _listed(seen.networks, _NETWORK, system, "NetworkVLANID")
+        networks = _listed(seen.networks, NETWORK, system, "NetworkVLANID")
         for identity, vlan in networks.items():
             if vlan == target.vlan_id:
                 raise ValueError(f"network {identity} uses approved VLAN {vlan}")
+    return switches[target.switch_id]

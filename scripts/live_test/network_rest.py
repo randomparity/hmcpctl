@@ -1,4 +1,4 @@
-"""Single-observation REST ownership checks for ST9 paired storage clients."""
+"""Single-observation REST ownership checks for ST9's adapters and networks."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ REMOTE_FIELDS = {
 SYSTEM = "ManagedSystem"
 CLIENT = "LogicalPartition"
 VIOS = "VirtualIOServer"
+SWITCH = "VirtualSwitch"
+NETWORK = "VirtualNetwork"
 _COMMON = {
     "UUID",
     "uuid",
@@ -137,6 +139,16 @@ def _related(value: object, kind: str, parents: tuple[tuple[str, str], ...]) -> 
     ):
         raise ValueError("Ambiguous REST ownership link")
     return _path(link.get("href"), kind, parents)
+
+
+def switch_of(fields: Mapping, kind: str, system: str) -> tuple[int, str]:
+    """The ID and UUID of the switch that one network or Ethernet adapter names."""
+    if kind == NETWORK:
+        number, link = fields.get("VswitchID"), fields.get("AssociatedSwitch")
+    else:
+        number = fields.get("VirtualSwitchID")
+        link = _mapping(fields.get("AssociatedVirtualSwitch")).get("link")
+    return _number(number, slot=True), _related(link, SWITCH, ((SYSTEM, system),))
 
 
 def _at_position(value: object, allowed: set[str]) -> Mapping[str, Any]:
