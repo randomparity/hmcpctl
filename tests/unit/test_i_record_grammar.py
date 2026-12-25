@@ -980,7 +980,7 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "get_lpar_default_profile",
         "get_lpar_proc_compat",
         "query_minimum_affinity_policy",
-        "find_boundary",
+        "partition_listing",
         "list_vios_backups",
         "preconditions",
         "require_applied",

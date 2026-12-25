@@ -192,6 +192,16 @@ For round2 it also prints a `provision VLAN:` line. `no virtual network on VLAN
 VLAN that has one before running. This line does not change the exit status
 either.
 
+With `LIVE_TEST_NETWORK_TARGET_JSON` set (see [the network arm](#the-network-arm)),
+preflight also checks that target for each selection that runs subtask 2: `network`,
+`round2`, `all` and the default of every arm. It reads the HMC, system, partition, switches,
+trunk adapters and networks, changes nothing, and applies the check subtask 9 uses. Unlike the
+two reports above, this one blocks. If the readings differ from the target, or one cannot be
+read, it prints `preflight refused: not the approved network target:` with the reading and the
+difference, or the tool that failed, and exits 2. It stops at the first failed read. Correct
+the setting or the system and run preflight again. `--skip-hardware` cannot check the target:
+it says `network target NOT checked`, and its exit code says nothing about the target.
+
 Preflight predicts. Only the run decides — an arm can SKIP where preflight said
 RUNNABLE, because it checks preconditions against hardware at dispatch.
 
@@ -770,7 +780,10 @@ delete the line.
 ### The network arm
 
 The network arm verifies the virtual-network, client-adapter and VIOS-label
-operations (#629). Subtask 2 only reads. Subtask 9 runs only in this arm; round2
+operations (#629). Subtask 2 only reads. With the optional approved target set, it
+ends with that target's reads and one `network target` row, PASS or FAIL with the
+difference. A FAIL there does not stop the run: subtask 9 makes the same check on
+its own reads before it writes. Subtask 9 runs only in this arm; round2
 and `all` skip it. Each round trip reads its own baseline first, re-reads after
 every change whatever the call returned, and verifies restoration:
 
