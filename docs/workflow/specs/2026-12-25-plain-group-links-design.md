@@ -36,9 +36,9 @@ an expected path still fails on it. `check_links` still checks the decoded path.
   group a reply belongs to. Valid links stay accepted. Messages do not quote the link.
 - Accepted: a storage command stops on a damaged link that it used to accept. After a write, the
   reader's existing error says to reconcile. No such link has been seen from an HMC.
-- Accepted: opted-out callers still accept a damaged link. So do VIOS readers with own parsing, as
-  `_system_uuid_from_vios` (mapping writes), `_vios_native_identity`, `_backing_target`. No owner.
-- Covered elsewhere: UUID migration (#2382, #2383), hardware runs (#2279).
+- Accepted: opted-out callers still accept a damaged link.
+- Covered elsewhere: VIOS readers with own parsing (#2531), UUID migration (#2382, #2383),
+  hardware runs (#2279).
 
 ## Success
 
