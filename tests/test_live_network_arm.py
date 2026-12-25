@@ -4102,15 +4102,14 @@ def test_label_port_own_group_after_failed_cleanup(label_run, monkeypatch, suffi
     assert "port label rows" in out
 
 
-def test_label_port_nested_warning_keeps_the_findings(label_run):
-    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
-    _port_label_fault(hmc, 3, "refused")
-    _, saved, recover = label_run(hmc)
+def test_label_port_nested_warning_is_not_searched():
+    """A repr of deep nesting raises, which would lose the recovery report."""
+    from live_test.recovery import network_labels as recovery_labels
+
     data = []
-    for _ in range(950):
+    for _ in range(100_000):
         data = [data]
-    saved["network round trip"]["data"] = data
-    recover(2, "STRANDED", "fcs0")
+    assert recovery_labels._warned_name({"data": data}) is None
 
 
 @pytest.mark.parametrize(
