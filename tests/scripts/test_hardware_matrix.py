@@ -1805,6 +1805,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     sha = git(root, "rev-parse", "HEAD")
     from test_live_lpar_config_arm import DedicatedHMC, _run_dedicated
     from test_live_round2_recovery import Round2Core, core_run
+    from test_pcie import collect_core_inventory
 
     sites = matrix.registry.discover_observation_sites()
     states = {"round2": await core_run(monkeypatch, Round2Core())}
@@ -1817,9 +1818,13 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         requirements.append(
             {"operation": operation, "scenario": scenario, "assertions": [assertion]}
         )
-        if group in {"round2", "vmedia", "storage", "partition-profiles"} or int(
-            subtask
-        ) in {
+        if group in {
+            "round2",
+            "dedicated",
+            "vmedia",
+            "storage",
+            "partition-profiles",
+        } or int(subtask) in {
             10,
             12,
             39,
@@ -1839,6 +1844,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             cleanup="passed",
             data={"private": "unfiltered"},
         )
+    states["dedicated"], _ = await collect_core_inventory()
     states["vmedia"] = await _record_release_media(monkeypatch, root.parent)
     states["lpar-config"] = await _run_dedicated(
         monkeypatch, DedicatedHMC(activated_dlpar_refused=False), drc=""
@@ -1872,9 +1878,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         else matrix.generate_matrix(
             guest.results
             if group == "lpar-config"
-            else _write_recorded_state(
-                root, sha, state, "round2-core" if group == "round2" else group
-            ),
+            else _write_recorded_state(root, sha, state, state.group),
             root,
         )
         for group, state in states.items()
@@ -1894,6 +1898,11 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             matrix.qualify(selected, invalid, root)
     assert "unfiltered" not in json.dumps(coverage)
 
+    index = list(states).index("dedicated")
+    full = copy.deepcopy(matrices)
+    full[index]["group"] = "dedicated"
+    with pytest.raises(matrix.MatrixError, match="full dedicated"):
+        matrix.qualify(selected, full, root)
     for field, value in (
         ("group", "partition-profiles"),
         ("outcomes", profile["outcomes"][:-1]),
@@ -2011,6 +2020,88 @@ def _check_profile_and_netboot_requirements(matrix, root, selected, matrices):
     )
     with pytest.raises(matrix.MatrixError):
         matrix.qualify(selected, matrices, root)
+
+
+def _empty(_arguments, _index):
+    return {"capability": "available", "items": []}
+
+
+def _dedicated_mode_only(_arguments, _index):
+    return {
+        "capability": "available",
+        "items": [{"adapter_id": None, "mode": "dedicated"}],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"hmc_list_sriov_adapters": _empty},
+        {"hmc_list_sriov_adapters": _dedicated_mode_only},
+        {"hmc_list_sriov_physical_ports": _empty},
+        {"hmc_list_sriov_logical_ports": _empty},
+        {
+            "hmc_list_sriov_logical_ports": lambda _k, _n: {
+                "capability": "available",
+                "items": [
+                    {
+                        "adapter_id": "1",
+                        "physical_port_id": "7",
+                        "capacity_percent": "2.0",
+                        "maximum_capacity_percent": "100.0",
+                    }
+                ],
+            }
+        },
+        {"hmc_list_io_slots": _empty},
+        {"hmc_run_command": _empty},
+        {"hmc_list_vnics": _empty},
+    ],
+)
+async def test_core_inventory_matrix_refuses_a_skipped_or_failed_read(
+    monkeypatch, candidate, fault
+):
+    from test_pcie import collect_core_inventory
+
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    state, _ = await collect_core_inventory(fault)
+    path = _write_recorded_state(root, sha, state, state.group)
+    with pytest.raises(matrix.MatrixError, match="dedicated-core"):
+        matrix.generate_matrix(path, root)
+
+
+@pytest.mark.asyncio
+async def test_core_inventory_matrix_is_exact_and_allows_only_an_absent_vnic(
+    monkeypatch, candidate
+):
+    from test_pcie import collect_core_inventory
+
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    state, _ = await collect_core_inventory()
+    value = matrix.generate_matrix(
+        _write_recorded_state(root, sha, state, state.group), root
+    )
+    assert len(value["observations"]) == len(value["outcomes"]) == 6
+    for row in value["observations"]:
+        for assertion in row["assertions"]:
+            altered = copy.deepcopy(value)
+            altered["observations"][value["observations"].index(row)][
+                "assertions"
+            ].remove(assertion)
+            with pytest.raises(matrix.MatrixError):
+                matrix.validate_matrix(altered)
+
+    state, _ = await collect_core_inventory({"hmc_run_command": lambda _k, _n: ""})
+    path = _write_recorded_state(root, sha, state, state.group)
+    assert len(matrix.generate_matrix(path, root)["observations"]) == 5
+    document = json.loads(path.read_text())
+    document["results"][-1]["tool"] = "hmc_list_vnics"
+    path.write_text(json.dumps(document))
+    with pytest.raises(matrix.MatrixError, match="vNIC"):
+        matrix.generate_matrix(path, root)
 
 
 async def _release_storage_matrix(monkeypatch, matrix, root):
@@ -2516,17 +2607,19 @@ def release_plan(monkeypatch, candidate):
 
 
 def _group_report(root, selected, failures=0, group="network"):
+    import asyncio
     from dataclasses import asdict
 
     from live_test import runner
     from live_test.observation import Assertion
+    from test_pcie import collect_core_inventory
 
     state = runner.RunState(group=group)
     for line, item in zip(
         _RELEASE_ROUTE.splitlines(), selected["requirements"], strict=True
     ):
         arm, task, *_ = line.split()
-        if arm != group:
+        if arm != group or group == "dedicated":
             continue
         tool = next(
             name
@@ -2542,6 +2635,9 @@ def _group_report(root, selected, failures=0, group="network"):
             cleanup="passed",
             data={},
         )
+    if group == "dedicated":
+        state, _ = asyncio.run(collect_core_inventory())
+        group = state.group
     for i in range(failures):
         state.record(
             9,
