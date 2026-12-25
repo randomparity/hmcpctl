@@ -760,9 +760,12 @@ async def test_only_vios_rows_refuse_a_damaged_link(mock_hmc, kind, damaged):
             assert observed.uuid == LPAR and observed.system_uuid == SYSTEM
 
 
-async def test_job_link_can_hold_a_space():
-    href = "https://hmc.test/rest/api/uom/jobs/job 1"
-    assert job_id_at("https://hmc.test:443", href) == "job 1"
+@pytest.mark.parametrize(
+    ("link", "job_id"), [("jobs/\t1", "1"), ("\njobs/1", "1"), ("jobs/job 1", "job 1")]
+)
+async def test_job_link_is_not_held_to_the_volume_group_rule(link, job_id):
+    href = f"https://hmc.test/rest/api/uom/{link}"
+    assert job_id_at("https://hmc.test:443", href) == job_id
 
 
 @pytest.mark.parametrize(
