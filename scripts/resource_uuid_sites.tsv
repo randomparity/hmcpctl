@@ -1,9 +1,3 @@
-#2366	src/hmcpctl/operations/lpar/decommission/operation.py	owned_vios	key	1	frozenset(item.vios_uuid for item in items)
-#2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	compare	1	i.vios_uuid not in details
-#2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	fold	1	partition_uuid.lower()
-#2366	src/hmcpctl/operations/lpar/decommission/storage.py	assess	key	1	references.get((item.vios_uuid, item.kind, item.name), [])
-#2366	src/hmcpctl/operations/lpar/decommission/storage.py	clean_storage	compare	1	i.vios_uuid in authorized_vios
-#2366	src/hmcpctl/operations/lpar/decommission/storage.py	owned_items	fold	1	partition_uuid.lower()
 #2376	scripts/live_capture_sweep.py	resolve_system	compare	1	system.lower() == uuid
 #2376	scripts/live_capture_sweep.py	resolve_system	fold	1	system.lower()
 #2376	scripts/live_test/arms/bare_cec.py	<module>	pattern	1	r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\\Z"
