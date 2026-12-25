@@ -376,10 +376,18 @@ def _network_witnesses(inputs):
         for row in inputs.history
         if isinstance(row, dict) and row.get("tool") in titles + deletion
     ]
-    evidence, cleanup = reads[: len(titles)], reads[len(titles) :]
-    if [r["tool"] for r in evidence] != titles:
-        raise ValueError("Ambiguous ST9 network observation order")
-    before, action, created, probe, duplicate, deleting = evidence
+    round_trip = [*titles[:3], titles[-1], *deletion]
+    leading = [r["tool"] for r in reads[: len(round_trip) + 1]]
+    if leading in (round_trip, [*round_trip, titles[0]]):
+        # Since #2506 the round trip sends no duplicate and proves the name by itself.
+        # Only the duplicate test, which starts with its own baseline, may follow it.
+        before, action, created, deleting, *cleanup = reads[: len(round_trip)]
+        probe, duplicate = None, created
+    else:
+        evidence, cleanup = reads[: len(titles)], reads[len(titles) :]
+        if [r["tool"] for r in evidence] != titles:
+            raise ValueError("Ambiguous ST9 network observation order")
+        before, action, created, probe, duplicate, deleting = evidence
     snapshots = [_networks(row) for row in (before, created, duplicate, deleting)]
     count = len(snapshots[-1]) - len(snapshots[0])
     if count not in (1, 2) or [r["tool"] for r in cleanup] != deletion * count:
@@ -390,7 +398,7 @@ def _network_witnesses(inputs):
         raise ValueError("Late ST9 network evidence")
     if not all(_network_action(row) for row in [action, *cleanup[::2]]):
         raise ValueError("Invalid ST9 network action record")
-    if not (
+    if probe is not None and not (
         _network_action(probe)
         or _record(probe, "PASS", "observed", "device refused probe")
     ):
