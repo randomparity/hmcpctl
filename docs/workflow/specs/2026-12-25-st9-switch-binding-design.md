@@ -23,7 +23,8 @@ the same addresses.
 scope. So ST9 lists the switches again right before each write that sends the ID: the create, the
 duplicate probe and the adapter add. The approved ID must still have the verified UUID. If not,
 or if the listing cannot be read, ST9 records a `network target` failure row, does not send that
-write, removes the network it already proved is its own, and stops.
+write and stops. It first removes the network it already proved is its own, under the removal rule
+below: if that network now reports another switch ID, it stays with a manual-recovery row.
 
 **Readings.** Each network row keeps its VLAN, name and switch, and each client adapter its
 placement and switch. The switch is the pair of the row's switch ID and the UUID in its switch

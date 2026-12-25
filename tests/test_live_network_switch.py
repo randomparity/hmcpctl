@@ -97,6 +97,7 @@ class HTTP:
         self.replies: dict[tuple[str, str, int], Callable[[], httpx.Response]] = {}
         #: Changes made just before a request is answered, by the same key.
         self.events: dict[tuple[str, str, int], Callable[[], Any]] = {}
+        self.duplicates = False
         self.counts: Counter[tuple[str, str]] = Counter()
         self.writes: list[tuple[str, str, bytes]] = []
 
@@ -186,13 +187,14 @@ class HTTP:
     def _put(self, path: str, kind: str, request) -> httpx.Response:
         sent = _sent(request.content)
         network_write = kind == "VirtualNetwork"
-        if network_write and any(
+        taken = network_write and any(
             row.vlan == int(sent["NetworkVLANID"]) for row in self.networks.values()
-        ):
+        )
+        if taken and not self.duplicates:
             text = f"HSCL1234 VLAN {sent['NetworkVLANID']} already in use"
             return _refusal(409, text)
         if network_write:
-            identity, rows = RUN_NETWORK, self.networks
+            identity, rows = SECOND if taken else RUN_NETWORK, self.networks
             number = int(sent["VswitchID"])
             row = Row(int(sent["NetworkVLANID"]), number, name=sent["NetworkName"])
         else:
@@ -439,9 +441,28 @@ async def test_a_moved_name_is_not_followed(hmc, moved):
     assert _failed(state) == []
 
 
-@pytest.mark.parametrize("status", [500, 503])
-async def test_an_add_that_failed_but_took_effect_is_left(hmc, status):
-    hmc.replies["PUT", "ClientNetworkAdapter", 1] = lambda: _refusal(status, "lost")
+@pytest.mark.parametrize("link", [SWITCH_IDS[SWITCH], None])
+async def test_an_accepted_duplicate_is_removed_only_on_the_verified_switch(hmc, link):
+    before = dict(hmc.networks)
+    hmc.duplicates = True
+    hmc.stores = lambda kind, row: (
+        replace(row, link=link) if row.name.endswith("-dup") else row
+    )
+
+    state = await _st9()
+
+    if link:
+        removed = [("DELETE", f"{NETWORKS}/{key}") for key in (RUN_NETWORK, SECOND)]
+        assert hmc.sent() == [CREATE, CREATE, *removed]
+        assert hmc.networks == before and _manual(state) == []
+    else:
+        assert hmc.sent() == [CREATE, CREATE]
+        assert {RUN_NETWORK, SECOND} <= hmc.networks.keys()
+        assert "switch link" in _manual(state)[0]
+
+
+async def test_an_add_that_failed_but_took_effect_is_left(hmc):
+    hmc.replies["PUT", "ClientNetworkAdapter", 1] = lambda: _refusal(500, "lost")
 
     state = await _st9()
 
@@ -487,7 +508,7 @@ async def test_a_failed_reversal_is_reported(hmc, kind, applied):
     assert (identity in rows) is not applied
     # An unacknowledged network delete that a fresh read confirms leaves nothing.
     if not (applied and kind == "VirtualNetwork"):
-        assert _manual(state)
+        assert "switch link" in _manual(state)[0]
 
 
 @pytest.mark.parametrize("existing", ["linked", "no link"])

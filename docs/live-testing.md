@@ -867,9 +867,10 @@ every change whatever the call returned, and verifies restoration:
   confirmed, the Ethernet calls name the system and partition by the confirmed UUIDs, and
   the switches are listed again before each network or adapter create. If the approved ID
   no longer has the confirmed switch, a `network target` FAIL row says so, that create is
-  not sent and the run removes the network it added. A new network or adapter counts as the
-  run's only if its switch ID and switch link are the confirmed ones. Anything else is left
-  for you to inspect. A release window that
+  not sent and the run removes the network it added if a fresh read still shows it
+  unchanged. A new network or adapter counts as the run's only if its switch ID and switch
+  link are the confirmed ones. Anything else is left with a manual-recovery row. A release
+  window that
   runs this arm refuses to start while the setting is present. The arm tries a second
   network on the same VLAN (expected refused; deleted if not), adds a client network
   adapter on that VLAN to the test partition, deletes an unknown adapter UUID

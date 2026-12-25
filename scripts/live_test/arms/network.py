@@ -1868,7 +1868,7 @@ class _Arm:
         if not accepted or not restored:
             self.manual(
                 "fixture deletion or restoration is unconfirmed",
-                "inspect residue; no retry or later mutation",
+                f"inspect residue; no retry or later mutation{self.hint(fixture)}",
             )
         return accepted, restored
 
