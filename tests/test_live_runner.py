@@ -7142,8 +7142,8 @@ async def test_discover_vios_refuses_a_partition_id_neither_str_nor_int(monkeypa
 
 _ST1_SYSTEM = "example-lt-609-system"
 _ST1_LPAR = "example-lt-609-lpar"
-_ST1_SYSTEM_UUID = "11111111-2222-3333-4444-555555555555"
-_ST1_LPAR_UUID = "66666666-7777-8888-9999-000000000000"
+_ST1_SYSTEM_UUID = "11111111-2222-3333-4444-55555555abcd"
+_ST1_LPAR_UUID = "66666666-7777-8888-9999-00000000abcd"
 _ST1_PROFILE = "default_profile"
 _ST1_NULL_PROPERTY_500 = (
     "HMCError: Managed-system inventory is unavailable (HTTP 500): Nested path "
@@ -7219,9 +7219,9 @@ def _st1_plan(candidate_uuid: str) -> Any:
 def _st1_snapshot(**overrides: object) -> dict[str, object]:
     """A captured snapshot, reduced to the fields ST1 asserts on."""
     parts: dict[str, object] = {
-        "lpar_uuid": _ST1_LPAR_UUID,
+        "lpar_uuid": _ST1_LPAR_UUID.upper(),
         "lpar_name": _ST1_LPAR,
-        "system_uuid": _ST1_SYSTEM_UUID,
+        "system_uuid": _ST1_SYSTEM_UUID.upper(),
         "profile_name": _ST1_PROFILE,
         "native": {"name": _ST1_PROFILE, "lpar_name": _ST1_LPAR},
         "score_lpar": _ST1_LPAR,
@@ -7250,7 +7250,7 @@ def _st1_responses() -> dict[str, object]:
     system = {"UUID": _ST1_SYSTEM_UUID, "Resource": {"SystemName": _ST1_SYSTEM}}
     return {
         "hmc_get_console_info": {"UUID": "console-uuid"},
-        "hmc_list_resources": [system],
+        "hmc_list_resources": [system | {"UUID": _ST1_SYSTEM_UUID.upper()}],
         "hmc_list_systems": [system],
         "hmc_get_system": {
             "UUID": _ST1_SYSTEM_UUID,
@@ -7280,9 +7280,9 @@ def _st1_responses() -> dict[str, object]:
             ],
             unreadable_systems=[],
         ),
-        "hmc_read_lpar_boot_order": {"lpar_uuid": _ST1_LPAR_UUID},
+        "hmc_read_lpar_boot_order": {"lpar_uuid": _ST1_LPAR_UUID.upper()},
         "hmc_inspect_lpar": _served_model(
-            uuid=_ST1_LPAR_UUID,
+            uuid=_ST1_LPAR_UUID.upper(),
             resources=_served_model(storage_source=_served_model(status="ok")),
             rmc=_served_model(source=_served_model(status="ok")),
             refcodes=_served_model(source=_served_model(status="ok")),
@@ -7444,6 +7444,36 @@ async def test_st1_records_each_scoped_read_as_a_passed_observation(monkeypatch)
             [{"Resource": {"SystemName": _ST1_SYSTEM}}],
             "system.list",
             {"entries-carry-uuid", "feed-served-directly"},
+        ),
+        (
+            "hmc_list_systems",
+            [
+                {
+                    "UUID": _ST1_SYSTEM_UUID,
+                    "Resource": {"SystemName": _ST1_SYSTEM},
+                },
+                {"UUID": f"urn:uuid:{_ST1_SYSTEM_UUID}", "Resource": {}},
+            ],
+            "system.list",
+            {"entries-carry-uuid", "feed-served-directly"},
+        ),
+        (
+            "hmc_list_resources",
+            [{"UUID": _ST1_SYSTEM_UUID}, {"UUID": f"urn:uuid:{_ST1_SYSTEM_UUID}"}],
+            "system.list",
+            {"feed-served-directly"},
+        ),
+        (
+            "hmc_list_lpar_ownership",
+            _st1_ownership(lpar_name=_ST1_LPAR.upper()),
+            "lpar.list_ownership",
+            {"test-partition-listed"},
+        ),
+        (
+            "hmc_snapshot_capture",
+            _st1_snapshot(lpar_name=_ST1_LPAR.upper()),
+            "snapshot.capture",
+            {"snapshot-names-partition"},
         ),
         (
             "hmc_find_placement",

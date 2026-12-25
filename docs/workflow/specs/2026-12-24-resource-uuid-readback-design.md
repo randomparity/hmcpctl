@@ -21,13 +21,13 @@ only the missing-value policy and leave UUID syntax to `hmcpctl._resource_uuid`.
   one key. Anything else, including two missing values, is no match. It is a
   deliberate exception to "no local wrapper": it adds no UUID rule, only the one
   answer these sites share for unreadable evidence. The guard does not report it.
-- `profile_link_uuid(link)` returns the UUID, as spelled, that ends a
-  `.../LogicalPartitionProfile/<uuid>` href with at most one trailing slash. It
-  reads `@attrs` when the link has it. Any other link returns `None`.
+- `profile_link_uuid(link)` returns the UUID, as spelled, in the last segment of
+  the link's href, allowing one trailing slash. It reads `@attrs` when the link
+  has it. Any other link returns `None`. It accepts the hrefs accepted today.
 
 | Site | Behavior |
 |---|---|
-| `live_capture_sweep.resolve_system` | A UUID selector matches by key only, any other selector by exact name only. |
+| `live_capture_sweep.resolve_system` | A UUID selector matches by key only, any other selector by exact name only. It still returns the lowercase UUID that the client's system map holds. |
 | `bare_cec`, `lpar_config` profile links | Both use `profile_link_uuid`. A refused link still fails the activation row or skips the activated case. |
 | `bare_cec._identity_matches` | The caller token stays exact. The UUID uses `same_resource`, so a missing UUID never confirms identity. |
 | `lpar_config._rename_case` | `same_resource`. Two unread UUIDs no longer pass. |

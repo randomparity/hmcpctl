@@ -20,6 +20,7 @@ import asyncssh
 import httpx
 import pytest
 from conftest import captured_lpar_entry, live_response, make_config
+from resource_uuid_cases import MIXED, NIL
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 import live_capture_sweep as sweep
@@ -554,6 +555,40 @@ def test_a_timed_out_system_read_is_recorded_and_the_raw_phase_runs(
         log.close()
     assert "lshmc -V" in sent
     assert ("lssyscfg -r sys -m sys-R8" in sent) is (names.system_name is not None)
+
+
+def test_a_system_uuid_matches_in_any_case(mock_hmc: Any, tmp_path: Path) -> None:
+    path, response = live_response(QUICK_ALL)
+    mock_hmc.get(path).mock(return_value=response)
+
+    names, _ = _resolve(tmp_path, DISCONNECTED_UUID.upper())
+
+    assert (names.sys_uuid, names.system_name) == (DISCONNECTED_UUID, DISCONNECTED_NAME)
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        MIXED,
+        DISCONNECTED_NAME.upper(),
+        f" {DISCONNECTED_UUID}",
+        f"urn:uuid:{DISCONNECTED_UUID}",
+    ],
+)
+def test_a_system_selector_is_a_uuid_or_an_exact_name(
+    tmp_path: Path, selector: str
+) -> None:
+    async def names() -> dict[str, str]:
+        # A system whose name is the UUID-shaped selector must not be selected by it.
+        return {DISCONNECTED_UUID: DISCONNECTED_NAME, NIL: MIXED}
+
+    hmc: Any = SimpleNamespace(_quick_all_system_names=names)
+    log = sweep.ToolLog(tmp_path / "tools.capture.jsonl")
+    try:
+        with pytest.raises(ValueError, match="no managed system"):
+            asyncio.run(sweep.resolve_system(hmc, selector, log))
+    finally:
+        log.close()
 
 
 def test_a_system_quick_all_does_not_list_is_refused(

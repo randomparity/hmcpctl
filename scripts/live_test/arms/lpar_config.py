@@ -45,7 +45,7 @@ from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure, judge_create_result
 from ..results import field as result_field
-from ..results import resource
+from ..results import profile_link_uuid, resource, same_resource
 from . import dedicated_pcie, running_guest
 from .dedicated_pcie import _ABSENCE_REREAD_DELAY_S, partition_not_found
 
@@ -112,9 +112,6 @@ _STATE_POLL_DELAY_S = 10.0
 _COMPARE_REREAD_DELAY_S = 30.0
 _NOT_ACTIVATED = "not activated"
 _FIRMWARE_STATES = frozenset({"open firmware", "running"})
-_UUID_AT_END = re.compile(
-    r"/([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})/?\Z"
-)
 
 
 @dataclass(frozen=True)
@@ -972,7 +969,7 @@ async def _rename_case(client: Client, state: RunState, run: _Run) -> None:
     run.hold(
         "lpar.rename",
         "renamed-same-uuid",
-        st == "PASS" and (_uuid_of(data) or "").lower() == (run.uuid or "").lower(),
+        st == "PASS" and same_resource(_uuid_of(data), run.uuid),
     )
     run.hold(
         "lpar.rename", "old-name-absent", await _absent(client, state, run, original)
@@ -1055,16 +1052,9 @@ async def _boot_cases(client: Client, state: RunState, run: _Run) -> None:
 
 
 def _profile_uuid(data: object) -> str | None:
-    link = (
-        resource(data).get("AssociatedPartitionProfile")
-        if isinstance(data, Mapping)
-        else None
-    )
-    if isinstance(link, Mapping) and isinstance(link.get("@attrs"), Mapping):
-        link = link["@attrs"]
-    href = link.get("href") if isinstance(link, Mapping) else None
-    match = _UUID_AT_END.search(href) if isinstance(href, str) else None
-    return match.group(1) if match else None
+    if not isinstance(data, Mapping):
+        return None
+    return profile_link_uuid(resource(data).get("AssociatedPartitionProfile"))
 
 
 async def _configuration(client: Client, state: RunState, run: _Run) -> dict[str, Any]:

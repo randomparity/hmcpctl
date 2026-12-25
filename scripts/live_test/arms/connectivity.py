@@ -7,11 +7,12 @@ from typing import TYPE_CHECKING
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.xmlutil import console_version
 
 from ..inventory import ROUND2_CORE, core_partition_uuid
 from ..observation import Assertion
-from ..results import entries, field
+from ..results import entries, field, same_resource
 from ..results import resource as get_resource
 
 if TYPE_CHECKING:
@@ -41,18 +42,13 @@ def _items(value: object) -> list[object]:
     return value if isinstance(value, list) else []
 
 
-def _same(value: object, expected: object) -> bool:
-    return (
-        isinstance(value, str)
-        and isinstance(expected, str)
-        and value.lower() == expected.lower()
-    )
-
-
 def _uuids(items: Sequence[object]) -> set[str]:
-    return {
-        uuid.lower() for item in items if isinstance(uuid := field(item, "UUID"), str)
-    }
+    """The keys of the UUIDs that *items* carry, or none when one is malformed."""
+    carried = [uuid for item in items if (uuid := field(item, "UUID")) is not None]
+    try:
+        return set(map(resource_uuid_key, carried))
+    except ValueError:
+        return set()
 
 
 def _number(value: object) -> float | None:
@@ -147,11 +143,11 @@ async def _discover_system(
         (
             e.get("UUID")
             for e in listed
-            if _same(get_resource(e).get("SystemName"), config.system_name)
+            if get_resource(e).get("SystemName") == config.system_name
         ),
         None,
     )
-    listed_uuids = _uuids(listed)
+    listed_keys = _uuids(listed)
     state.record_verified(
         1,
         "hmc_list_systems",
@@ -162,11 +158,15 @@ async def _discover_system(
             Assertion("boundary-system-listed", matched_uuid is not None),
             Assertion(
                 "entries-carry-uuid",
-                bool(listed) and all(isinstance(e.get("UUID"), str) for e in listed),
+                bool(listed)
+                and all(
+                    isinstance(uuid := e.get("UUID"), str) and is_uuid(uuid)
+                    for e in listed
+                ),
             ),
             Assertion(
                 "feed-served-directly",
-                feed is not None and bool(listed_uuids) and listed_uuids == feed,
+                feed is not None and bool(listed_keys) and listed_keys == feed,
             ),
         ],
         cleanup="not-required",
@@ -225,7 +225,7 @@ async def _discover_partitions(client: Client, state: RunState) -> None:
             system_name_or_uuid=config.system_name,
         )
         lpar_uuid = core_partition_uuid(data, config.lp3_name) if st == "PASS" else None
-        if lpar_uuid != artifacts.lp3_uuid:
+        if not same_resource(lpar_uuid, artifacts.lp3_uuid):
             lpar_uuid = None
     else:
         st, data = await state.call(
@@ -300,7 +300,7 @@ async def _probe_capacity_and_resources(
     st, data = await state.call(client, "hmc_capacity_report")
     rows = _items(data) if st == "PASS" else []
     boundary = next(
-        (row for row in rows if _same(field(row, "system_name"), config.system_name)),
+        (row for row in rows if field(row, "system_name") == config.system_name),
         None,
     )
     state.record_verified(
@@ -358,7 +358,7 @@ async def _find_placement(
     candidates = _items(data) if answered else []
     free = [_number(field(c, "free_memory_mib")) for c in candidates]
     boundary_is_candidate = any(
-        _same(field(c, "system_name"), config.system_name) for c in candidates
+        field(c, "system_name") == config.system_name for c in candidates
     )
     state.record_verified(
         1,
@@ -453,7 +453,7 @@ async def _read_partition_views(client: Client, state: RunState) -> None:
             Assertion("ownership-entries-non-empty", bool(rows)),
             Assertion(
                 "test-partition-listed",
-                any(_same(field(r, "lpar_name"), config.lp3_name) for r in rows),
+                any(field(r, "lpar_name") == config.lp3_name for r in rows),
             ),
             Assertion(
                 "ownership-facts-consistent",
@@ -478,7 +478,7 @@ async def _read_partition_views(client: Client, state: RunState) -> None:
         assertions=[
             Assertion(
                 "boot-order-names-partition",
-                st == "PASS" and _same(field(data, "lpar_uuid"), lp3_uuid),
+                st == "PASS" and same_resource(field(data, "lpar_uuid"), lp3_uuid),
             ),
         ],
         cleanup="not-required",
@@ -503,7 +503,7 @@ async def _read_partition_views(client: Client, state: RunState) -> None:
         assertions=[
             Assertion(
                 "inspection-names-partition",
-                answered and _same(field(data, "uuid"), lp3_uuid),
+                answered and same_resource(field(data, "uuid"), lp3_uuid),
             ),
             Assertion(
                 "resources-read",
@@ -560,13 +560,13 @@ async def _capture_snapshot(client: Client, state: RunState) -> None:
             Assertion(
                 "snapshot-names-partition",
                 answered
-                and _same(field(lpar, "uuid"), state.artifacts.lp3_uuid)
-                and _same(field(lpar, "name"), config.lp3_name),
+                and same_resource(field(lpar, "uuid"), state.artifacts.lp3_uuid)
+                and field(lpar, "name") == config.lp3_name,
             ),
             Assertion(
                 "snapshot-names-system",
                 answered
-                and _same(
+                and same_resource(
                     field(field(field(data, "source"), "system"), "uuid"),
                     state.artifacts.system_uuid,
                 ),
@@ -580,10 +580,8 @@ async def _capture_snapshot(client: Client, state: RunState) -> None:
             Assertion(
                 "scores-name-partition",
                 answered
-                and _same(
-                    field(field(field(scores, "current"), "lpar"), "lpar_name"),
-                    config.lp3_name,
-                ),
+                and field(field(field(scores, "current"), "lpar"), "lpar_name")
+                == config.lp3_name,
             ),
         ],
         cleanup="not-required",
@@ -599,7 +597,7 @@ async def _read_logical_inventory(client: Client, state: RunState) -> None:
     systems = _items(field(data, "systems")) if answered else []
     partitions = _items(field(data, "partitions")) if answered else []
     boundary = next(
-        (s for s in systems if _same(field(s, "name"), config.system_name)), None
+        (s for s in systems if field(s, "name") == config.system_name), None
     )
     system_id = field(boundary, "id")
     sources = field(boundary, "sources")
@@ -612,7 +610,7 @@ async def _read_logical_inventory(client: Client, state: RunState) -> None:
             Assertion("boundary-system-listed", isinstance(system_id, str)),
             Assertion(
                 "test-partition-listed",
-                any(_same(field(p, "name"), config.lp3_name) for p in partitions),
+                any(field(p, "name") == config.lp3_name for p in partitions),
             ),
             Assertion(
                 "partitions-belong-to-system",
@@ -643,7 +641,7 @@ async def _read_fleet_health(
     st, data = await state.call(client, "hmc_fleet_health")
     answered = st == "PASS"
     flagged = any(
-        _same(field(issue, "uuid"), system_uuid)
+        same_resource(field(issue, "uuid"), system_uuid)
         for issue in _items(field(data, "systems"))
     )
     state.record_verified(
@@ -664,7 +662,7 @@ async def _read_fleet_health(
                 "boundary-system-flag-matches-state",
                 answered
                 and isinstance(system_state, str)
-                and flagged != _same(system_state, "operating"),
+                and flagged != (system_state.lower() == "operating"),
             ),
             Assertion("feed-served-directly", feed is not None),
         ],
@@ -700,7 +698,7 @@ async def _plan_lpar(client: Client, state: RunState) -> None:
                 "plan-targets-boundary-system",
                 answered
                 and any(
-                    _same(
+                    same_resource(
                         field(field(field(c, "targets"), "system"), "uuid"), system_uuid
                     )
                     for c in _items(field(data, "candidates"))
