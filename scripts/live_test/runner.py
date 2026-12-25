@@ -511,6 +511,9 @@ class RunState:
     st42_output_owner: str | None = None
     creation_memory_invocation: str | None = None
     creation_memory_layout_invocation: str | None = None
+    # Whether ST16 confirmed the VIOS, the partition and the repository in this process;
+    # None when it did not run.
+    vmedia_targets_confirmed: bool | None = None
 
     async def call(
         self,
