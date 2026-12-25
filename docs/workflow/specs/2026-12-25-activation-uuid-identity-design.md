@@ -9,8 +9,7 @@ another resource. The arms then stop before cleanup and leave partitions behind.
 UUID rules, so this work needs no new decision record.
 
 The operator split #2380 into four pull requests, in this order. This design
-covers all four. The sections for #2518, #2519 and #2520 are complete. #2521
-confirms its own sites against the rules here.
+covers all four.
 
 | Issue | Files under `scripts/live_test/arms/` | Rows |
 |---|---|---|
@@ -213,10 +212,72 @@ may now differ in letter case. Another profile, a missing link or a link that en
 differently, for example with a slash, is still refused. `profile_link_uuid` accepts a
 final slash, so this check does not use it.
 
-## Later piece
+## #2521: system profiles and network boot
 
-- **#2521.** Recovery in `system_profile_source.py`, `system_profiles.py` and
-  `product_netboot.py` must also accept files from earlier runs.
+`system_profile_source.py` creates one scratch system profile from two member
+partitions, reads it and deletes it. `system_profiles.py` (subtask 44) does more of
+this through the product's tools and can activate its profile. `product_netboot.py`
+and `netboot_jobs.py` (subtask 77) start one prepared partition from the network and
+leave it running. Each has a recovery that writes nothing to the HMC.
+
+**What each request names.**
+
+| Request | How it names the target |
+|---|---|
+| Source: create, read and delete jobs | The packet's system UUID in the path; the scratch name, and the members' partition and profile names, in the body |
+| 44: create, update | The system UUID from the first snapshot, the scratch name, and the member selectors as configured |
+| 44: validate, activate, delete | The same system UUID and the scratch name |
+| 77: discovery job, boot job | The fixture's partition UUID in the path, and the selected profile's UUID in the body, as the product reads it from the HMC just before |
+
+Two of these are exceptions to rule 2. The source packet's system UUID and the
+fixture's partition UUID are sent as the operator wrote them. Each run first reads the
+resource by that same spelling. If the HMC does not accept it, the read fails before
+the first job.
+
+**Source arm.** The packet and the HMC's lists were already compared without case. Two
+members whose partition UUIDs differ only in case are still refused, as are two
+partitions or two profiles in a list that share a key. The arm now also requires the
+system in the reply to have the packet's UUID. Until now it checked only the name.
+
+The arm compares its whole baseline before the create, before the delete, after it and
+in recovery. These comparisons were text, so a change of case after the create left the
+scratch system profile behind. They now ignore case in the `UUID`, `PartitionUUID`,
+`AtomID` and `href` values. The saved baseline keeps its format. It lists profiles in
+the order of the spelled UUIDs, so the comparison sorts them again.
+
+**Subtask 44.** The product already gives the member records keys, so `snapshot` and
+`activation_baseline` must look them up by key. With an uppercase reply they raised
+`KeyError`. Comparisons of whole snapshots and of the profile list ignore case in the
+same fields and in the system, partition and profile UUIDs of the records. The two
+checks of the system UUID in tool results use `same_resource`.
+
+Results files from before 2026-12-22 hold the member records under the spelled UUIDs.
+The comparison therefore also ignores case in the keys of these records and in the
+profile UUIDs that start their entries. It compares them as sorted lists. Two saved
+records that share a key stay two and are refused.
+
+**Subtask 77.** `Fixture` had its own UUID pattern. For text it accepts exactly what
+`ResourceUUID` accepts. It also accepted `bytes`, which JSON cannot hold, and
+`ResourceUUID` does not. Nothing that `ResourceUUID` accepts was refused. A bad value in
+a fixture or saved file is still a `ValueError` that hides the value.
+
+- `_baseline`, `_inventory` and `_check_profile` compare the system, partition, VIOS and
+  profile with `same_resource`. Two profiles that share a key are refused.
+- The adapter UUIDs in the saved inventory are compared as keys in `_after_discovery`,
+  in the later baseline checks and in `recover`.
+- The digest that binds the stages still covers the saved baseline as text. The arm
+  computes it once per run, and recovery computes it from the same saved text.
+- `ObservedClient` lets only the two expected jobs through. The product sends the
+  profile UUID as the HMC spells it. The client now accepts that spelling of the
+  fixture's profile for the discovery job, and requires the same one in the boot job.
+- The checks of the partition and profile that the HMC echoes for a job use
+  `same_resource`. An echo that names another resource still stops the run. For the
+  discovery job the product checks this too, before the boot job is sent.
+
+**Helper.** The source arm and subtasks 44 and 77 compare parsed records with different
+field names, so `scripts/live_test/results.py` gets `comparable_record`, which takes the
+names. The earlier arms keep their private copies, because changing reviewed arms is not
+part of this piece.
 
 ## Success of #2518
 
@@ -270,6 +331,23 @@ final slash, so this check does not use it.
    profile and a malformed link.
 6. Exactly 20 rows leave `scripts/resource_uuid_sites.tsv`, and `just static` passes.
 
+## Success of #2521
+
+1. The source arm and subtask 44 complete and recover when the case of UUIDs and links
+   changes from one snapshot to the next, and the replies within one snapshot or one
+   product tool call share a spelling. For the source arm this includes a packet whose
+   UUIDs are uppercase.
+2. Subtask 77 completes and recovers with a fixture whose UUIDs differ in case from the
+   HMC's, and when the case of the adapter UUIDs changes between inventories.
+3. Before its first job, each arm refuses a system, partition or profile that is missing,
+   malformed, duplicated or different. After it, the source arm and subtask 44 make no
+   later write if a snapshot shows this. Subtask 77 sends no boot job if the baseline it
+   reads after discovery shows this, or if the job names another partition or profile.
+4. Recovery accepts the contents of a file from an earlier run. It refuses one in which a
+   saved partition or profile UUID is malformed, names another resource or shares a key
+   with another, with the same exception type as before.
+5. Exactly 17 rows leave `scripts/resource_uuid_sites.tsv`, and `just static` passes.
+
 ## Global constraints
 
 Python >=3.11, existing dependencies, offline tests only. Reuse
@@ -285,11 +363,15 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     and deletes only profiles whose name and UUID its run saved, in an exclusive writer
     window, and restores the default profile name. A run that stops early leaves them
     for the operator.
+  - The source arm and subtask 44 change and delete only system profiles with the names
+    their run chose, after checking that no such name exists. Subtask 44 activates only
+    its own profile, and only if the operator configured an activation. Subtask 77 starts
+    only the partition its fixture names, at most once.
   - The boot case writes only to the target its packet names. It does not restore the
     target if the state after the test write is unknown or has changed, if the time,
     request limits or approval no longer allow it, or if the restore itself fails.
     The results file keeps the original boot order.
-  - A case difference alone does not strand those partitions or profiles, except in
+  - A case difference alone does not strand those partitions, profiles or system profiles, except in
     the product's checks named below.
 - Accepted failure classes
   - A case change between preparing the baseline digest and the first write
@@ -299,7 +381,8 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     changes between those reads, the call fails or reports a difference. Subtask 46 then
     stops and can keep its scratch or recovery profile, as today. No issue owns this.
   - `lpar_boot_start.py` reads the system and the boot target by the packet's
-    spelling, and subtask 45 reads the system by it. Whether an HMC accepts another case in a path is not tested here. If it
+    spelling, and subtask 45 reads the system by it. The source arm uses its packet's
+    system and partition UUIDs, and subtask 77 its fixture's. Whether an HMC accepts another case in a path is not tested here. If it
     does not, a read fails before any write.
   - When a create case sets a start option, the product checks the result in
     `src/hmcpctl/operations/lpar/creation/start.py` and compares UUIDs as text: the
@@ -312,6 +395,11 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     stops if that reply and the links spell the system differently. In the offline
     routes, whose controllers each have a saved profile, the request limits refuse
     every case with power controllers before the create.
+  - The system profile tools in `src/hmcpctl/operations/systems/profiles.py` read the
+    inventory twice in one call. They ignore case in the links to a partition, profile or
+    system that they know, but compare any other link in a profile as text. If its case
+    changes between those reads, the call fails, and subtask 44 can keep its scratch
+    system profiles.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere
@@ -330,5 +418,8 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
   delete, and the packet's approval is checked again before each write. In
   `partition_profiles.py`, `_baseline` runs before and after each write. In
   `profile_contract_run.py`, an inventory check runs before each write, and the
-  ownership stamp is checked before each write after the stamp itself.
+  ownership stamp is checked before each write after the stamp itself. In
+  `system_profile_source.py` and `system_profiles.py`, a whole snapshot is compared
+  before each create, update, activation and delete. In subtask 77, `ObservedClient`
+  checks each job before it is sent.
 - Out of scope: a forged results file, which the operator owns.
