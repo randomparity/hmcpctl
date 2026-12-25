@@ -32,7 +32,7 @@ from test_live_network_arm import (
 # isort: split
 import live_test_preflight as preflight
 from live_test import config as live_config
-from live_test import network_target, runner
+from live_test import network_rest, network_target, runner
 from live_test.inventory import ReadOnlyClient
 from live_test.recovery import network as recovery
 from live_test.recovery.common import StateUnreadable
@@ -129,9 +129,9 @@ def _valid() -> dict[str, Any]:
     }
 
 
-def _check(seen: dict[str, Any], **approved: Any) -> None:
+def _check(seen: dict[str, Any], **approved: Any) -> str:
     target = network_target.Target(**{**APPROVED, **approved})
-    network_target.check(target, network_target.Readings(**seen))
+    return network_target.check(target, network_target.Readings(**seen))
 
 
 def _reversed(value: Any) -> Any:
@@ -286,6 +286,61 @@ def test_check_reads_captured_trunk_adapters():
     switches = {0: "0000000a-abcd-4ef0-8abc-00000000000a"}
     assert network_target._trunked(captured["Resource"], switches, system) == {0}
     assert network_target._trunked(created["Resource"], switches, system) == set()
+
+
+def test_switch_of_reads_captured_networks():
+    from hmcpctl.xmlutil import parse_complete_feed
+
+    body = live_fixture("rest-virtual-network-feed")["body"]
+    system = "00000003-abcd-4ef0-8abc-000000000003"
+    assert [
+        network_rest.switch_of(row["Resource"], network_rest.NETWORK, system)
+        for row in parse_complete_feed(body, network_rest.NETWORK)
+    ] == [(0, "0000000a-abcd-4ef0-8abc-00000000000a")] * 2
+
+
+@pytest.mark.parametrize("kind", [network_rest.NETWORK, "ClientNetworkAdapter"])
+def test_switch_of_refuses_incomplete_evidence(kind):
+    link = {"href": f"{FRAME}/VirtualSwitch/{SWITCH_IDS[1].upper()}", "rel": "related"}
+    number, field, wrap = (
+        ("VswitchID", "AssociatedSwitch", lambda value: value)
+        if kind == network_rest.NETWORK
+        else ("VirtualSwitchID", "AssociatedVirtualSwitch", lambda v: {"link": v})
+    )
+    fields = {number: "1", field: wrap(link)}
+    assert network_rest.switch_of(fields, kind, SYSTEM_ID) == (1, SWITCH_IDS[1])
+    elsewhere = link["href"].replace(SYSTEM_ID, FOREIGN)
+    network_path = link["href"].replace("VirtualSwitch", "VirtualNetwork")
+    for fault in (
+        {number: None},
+        {number: "x"},
+        {number: "-1"},
+        {field: None},
+        {field: ""},
+        {field: wrap(None)},
+        {field: wrap({"rel": "related"})},
+        {field: wrap({"href": elsewhere})},
+        {field: wrap({"href": network_path})},
+    ):
+        with pytest.raises(ValueError, match="REST|exact"):
+            network_rest.switch_of({**fields, **fault}, kind, SYSTEM_ID)
+
+
+def test_check_switch_requires_the_verified_switch():
+    target = network_target.Target(**APPROVED)
+    verified = _check(_valid())
+    assert verified == SWITCH_IDS[1]
+    listing = _valid()["switches"]
+    network_target.check_switch(target, _reversed(listing), verified)
+    moved = [_switch(0), {**_switch(2), "Resource": {"SwitchID": "1"}}]
+    for seen, words in (
+        (None, "not a complete listing"),
+        ([_switch(0)], "approved switch 1 is not listed"),
+        (moved, f"switch 1 UUID is '{SWITCH_IDS[2]}', approved '{SWITCH_IDS[1]}'"),
+    ):
+        with pytest.raises(network_target.Refused) as refusal:
+            network_target.check_switch(target, seen, verified)
+        assert str(refusal.value) == f"switch listing: {words}"
 
 
 def _load(tmp_path: Path, text: str) -> live_config.LiveTestConfig:
