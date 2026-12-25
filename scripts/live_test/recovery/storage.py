@@ -290,6 +290,10 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
         problem = f"it has no readable {' or '.join(missing)}"
     elif not all(is_run_media_name(name, cast(str, iso)) for name in recorded):
         problem = "its record of the run's media is missing or unreadable"
+    elif record.get("vmedia_repo_created") or record.get("vmedia_orig_boot_order"):
+        problem = (
+            "it claims a repository or a boot order, which this route never writes"
+        )
     elif not recorded and any(
         "cleanup failed" in note and not is_run_media_name(name, cast(str, iso))
         for name, note in _made_media(rows)
@@ -331,9 +335,12 @@ def lpar_inputs_from_document(
             "artifacts.vmedia_change_names is not a list; look for run media by hand"
         )
         changes = []
-    made = (
-        _made_media(_media_rows(document)) if _is_core_media(document, subtasks) else []
-    )
+    made = []
+    if _is_core_media(document, subtasks):
+        made = _made_media(_media_rows(document))
+        # A release run owns neither, so a file that claims one must not prompt its removal.
+        unowned = {"vmedia_repo_created": False, "vmedia_orig_boot_order": []}
+        artifacts = artifacts | unowned
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     saved_boot = saved_boot if isinstance(saved_boot, list) else []
     inputs = LparResidueInputs(

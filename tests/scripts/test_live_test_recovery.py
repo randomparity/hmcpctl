@@ -2265,6 +2265,8 @@ _FAILED_UPLOAD = _row(18, "hmc_upload_iso (round trip)", "FAIL") | {
         {"artifacts": []},
         {"artifacts": {"vios_uuid": _VIOS, "vios_partition_id": _VIOS_ID}},
         {"artifacts": _media_artifacts() | {"vmedia_blank_name": "blank"}},
+        {"artifacts": _media_artifacts() | {"vmedia_repo_created": True}},
+        {"artifacts": _media_artifacts() | {"vmedia_orig_boot_order": ["/a"]}},
         *(
             {"artifacts": _media_artifacts() | {"vmedia_change_names": value}}
             for value in (5, True, {"a": 1}, [7])
@@ -2280,6 +2282,7 @@ def test_a_damaged_release_media_file_is_never_clean(
     # Whatever still names the medium and where it is, is still read.
     if set(sections) == {"artifacts"} and "vg_uuid" in sections["artifacts"]:
         assert "run media left" in out
+    assert "delete-media-repo" not in out and "boot-order" not in out
 
 
 def test_a_media_record_that_is_not_a_list_does_not_stop_the_other_checks(

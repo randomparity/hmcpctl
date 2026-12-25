@@ -66,6 +66,8 @@ claims the route, by group or by subtasks, when:
 - the group and the subtasks do not agree, or the completion marker is not true or false;
 - the system name, partition name or ISO media name is missing, blank or not text;
 - the record of the run's media is missing, or holds a name that this arm does not generate;
+- the file claims a repository or a saved boot order, which this route never writes, and recovery
+  prints no command for either;
 - no medium is recorded, and an upload or create row reports a failed cleanup without a
   readable name. The runner's redaction can hide an ISO name in a FAIL row;
 - the run finished, and subtask 16, 18 or 19 has no row.
