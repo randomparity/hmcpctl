@@ -19,8 +19,8 @@ covers all four.
 | #2521 | `system_profile_source.py`, `system_profiles.py`, `product_netboot.py`, `netboot_jobs.py` | 17 |
 
 Other owners: storage mapping #2382, compute fixtures #2381, other writes #2383,
-hardware runs #2279, and the product's check after a create with start options
-#2533.
+hardware runs #2279. #2533 has since fixed the product's check after a create with
+start options.
 
 ## Rules for every piece
 
@@ -397,17 +397,6 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     spelling, and subtask 45 reads the system by it. The source arm uses its packet's
     system and partition UUIDs, and subtask 77 its fixture's. Whether an HMC accepts another case in a path is not tested here. If it
     does not, a read fails before any write.
-  - When a create case sets a start option, the product checks the result in
-    `src/hmcpctl/operations/lpar/creation/start.py` and compares UUIDs as text: the
-    new partition in the list and detail replies, each power controller before and
-    after the create, and the links to power controllers with the system and
-    controller UUIDs. If their case differs, the run can stop and keep the partition.
-    That file is outside this work. #2533 owns the check.
-  - One such case is new. The link check used the packet's lowercase system UUID and
-    now uses the spelling in the system reply. A VIOS case with power controllers
-    stops if that reply and the links spell the system differently. In the offline
-    routes, whose controllers each have a saved profile, the request limits refuse
-    every case with power controllers before the create.
   - The system profile tools in `src/hmcpctl/operations/systems/profiles.py` read the
     inventory twice in one call. They ignore case in the links to a partition, profile or
     system that they know, but compare any other link or UUID inside a profile as
