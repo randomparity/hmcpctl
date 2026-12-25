@@ -237,8 +237,12 @@ The window runs only the selected arms.
 before mutation.
 Check every arm's runbook and mutation list before authorizing the window. Require
 nonempty reference codes on the inventory target, a supported disposable ISO and
-restorable boot order, scratch capacity, a system for the [adapter inventory](#the-inventory-reads), and
+restorable boot order, scratch capacity, a system for the [adapter inventory](#the-inventory-reads),
+the `lpar-power` slot described next, and
 a separate [running guest for ST39](#running-guest-release-verification).
+`lpar-power` still needs one unowned dedicated slot that no profile lists, on the run's own
+system, with `LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME` and `LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX`
+set. Without it that arm records a SKIP, which holds qualification.
 Use `st39-lpar-config` on `boot_order.set` with `pending-boot-string-read-back`.
 Require that same scenario on **both** `lpar.dlpar_mem` and `lpar.dlpar_proc`
 with all seven assertions on each operation.
