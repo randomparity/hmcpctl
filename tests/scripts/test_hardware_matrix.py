@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import importlib
 import json
 import os
@@ -1719,23 +1720,24 @@ lpar-netboot 77 lpar.power_on network-boot-started
 """
 
 
-async def _record_release_media(monkeypatch, tmp_path):
+async def _record_release_media(monkeypatch, tmp_path, *, media=True, vioses=1):
     from dataclasses import replace
 
     from live_test import runner
-    from test_live_vmedia_arm import DISK_MAPPING, _make_arm, _run
+    from test_live_vmedia_arm import TWO_VIOS, _make_arm, _run
 
     with monkeypatch.context() as patch:
         state, hmc = _make_arm(patch, tmp_path)
         iso = tmp_path / "install.iso"
         iso.write_bytes(b"iso")
         state.config = replace(state.config, iso_path=str(iso))
-        state.group = "vmedia"
-        hmc.mappings = {DISK_MAPPING}
-        hmc.repository_vg = None
-        hmc.media.clear()
+        state.group = "vmedia-core"
+        if not media:
+            hmc.media.clear()
+        if vioses == 2:
+            hmc.replies["hmc_list_vios"] = ("PASS", TWO_VIOS)
         before = hmc.snapshot()
-        await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
+        await _run(state, *runner.SUBTASK_GROUPS["vmedia-core"])
         assert hmc.snapshot() == before
         assert not [row["tool"] for row in state.results if row["status"] != "PASS"]
         return state
@@ -1901,7 +1903,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             matrix.qualify(selected, invalid, root)
     assert "unfiltered" not in json.dumps(coverage)
 
-    for arm in ("dedicated", "lpar-power"):
+    for arm in ("dedicated", "lpar-power", "vmedia"):
         full = copy.deepcopy(matrices)
         full[list(states).index(arm)]["group"] = arm
         with pytest.raises(matrix.MatrixError, match=f"full {arm}"):
@@ -2118,9 +2120,57 @@ async def test_core_power_matrix_is_exact(monkeypatch, candidate):
         _write_recorded_state(root, sha, state, state.group), root
     )
     assert (len(value["outcomes"]), len(value["observations"])) == (30, 6)
+    _refuse_every_change(matrix, value)
+
+
+@pytest.mark.asyncio
+async def test_core_media_matrix_is_exact(monkeypatch, candidate):
+    from test_live_vmedia_arm import _make_arm, _run
+
+    matrix = _matrix(monkeypatch)
+    root, sha = candidate
+    record = functools.partial(_record_release_media, monkeypatch, root.parent)
+
+    def write(state):
+        return _write_recorded_state(root, sha, state, "vmedia-core")
+
+    assert matrix.generate_matrix(write(await record(vioses=2)), root)
+    state = await record()
+    value = matrix.generate_matrix(write(state), root)
+    assert (len(value["outcomes"]), len(value["observations"])) == (42, 9)
+    # ST16 reads each volume group, so one more or one fewer of those is the system's shape.
+    reads = [
+        index
+        for index, row in enumerate(value["outcomes"])
+        if (row["subtask"], row["operation"]) == (16, "media.get_repository")
+    ]
+    _refuse_every_change(matrix, value, variable=reads)
+
+    # An empty repository leaves no entry to observe, and a row that says so.
+    path = write(await record(media=False))
+    assert len(matrix.generate_matrix(path, root)["observations"]) == 8
+    document = json.loads(path.read_text())
+    (empty,) = [r for r in document["results"] if r["tool"].endswith("(empty)")]
+    empty["tool"] = "hmc_list_optical_media"
+    path.write_text(json.dumps(document))
+    with pytest.raises(matrix.MatrixError, match="media listing"):
+        matrix.generate_matrix(path, root)
+
+    # A full run under the release label, with its extra subtask 16 row.
+    config = state.config
+    state, _ = _make_arm(monkeypatch, root.parent)
+    state.config = config
+    await _run(state, 16, 18, 19)
+    with pytest.raises(matrix.MatrixError, match="vmedia-core"):
+        matrix.generate_matrix(write(state), root)
+
+
+def _refuse_every_change(matrix, value, variable=()):
     altered = []
     for index, row in enumerate(value["outcomes"]):
         for change in ("SKIP", "FAIL", "missing", "repeated"):
+            if index in variable and change in ("missing", "repeated"):
+                continue
             other = copy.deepcopy(value)
             if change == "missing":
                 del other["outcomes"][index]
@@ -2134,10 +2184,13 @@ async def test_core_power_matrix_is_exact(monkeypatch, candidate):
             other = copy.deepcopy(value)
             other["observations"][index]["assertions"].remove(assertion)
             altered.append(other)
-        for field, change in (("cleanup", "not-required"), ("scenario", "st41-other")):
+        cleanup = {"passed": "not-required", "not-required": "passed"}[row["cleanup"]]
+        for field, change in (("cleanup", cleanup), ("scenario", "st41-other")):
             other = copy.deepcopy(value)
             other["observations"][index][field] = change
             altered.append(other)
+        if row["id"] == "st19-hmc-list-optical-media":
+            continue  # Only the row labels tell whether it may be absent.
         other = copy.deepcopy(value)
         del other["observations"][index]
         altered.append(other)

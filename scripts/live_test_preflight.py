@@ -504,6 +504,13 @@ def _lpar_power_verdict(group: str, config: live_config.LiveTestConfig) -> ArmVe
     return _static_verdict(group, config)
 
 
+def _release_media_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+    """Predict the release media route by the check its first subtask makes."""
+    if refusal := vmedia.core_refusal(config):
+        return ArmVerdict(vmedia.CORE_GROUP, False, refusal)
+    return _static_verdict(vmedia.CORE_GROUP, config)
+
+
 def _logical_workflow_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     """Name the partition and volume the logical-workflow arm (#1854) creates."""
     if refusals := _power_refusals(config):
@@ -1240,6 +1247,25 @@ _STATIC_VERDICTS = {
         ),
         "{config.system_name}",
     ),
+    vmedia.CORE_GROUP: ArmVerdict(
+        vmedia.CORE_GROUP,
+        True,
+        "configuration validated",
+        (
+            "managed system {config.system_name}",
+            (
+                "in the VIOS's existing media repository, which is never created, resized or "
+                "deleted: the ISO at {config.iso_path}, uploaded under a per-run name and deleted"
+            ),
+            (
+                "one blank 1 GiB medium {vmedia.BLANK_PREFIX}<8 hex>: created, mounted to "
+                "{config.lp3_name} only while Not Activated (the HMC adds a vSCSI adapter "
+                "pair), a delete while mounted expected refused, unmounted, deleted"
+            ),
+            "no power or boot-order change; no other medium or mapping is unmounted or deleted",
+        ),
+        "{config.system_name}",
+    ),
     "vmedia-media-change": ArmVerdict(
         "vmedia-media-change",
         True,
@@ -1339,6 +1365,7 @@ _ARM_VERDICTS = {
         group: functools.partial(_lpar_power_verdict, group)
         for group in (lpar_power.GROUP, lpar_power.CORE_GROUP)
     },
+    vmedia.CORE_GROUP: _release_media_verdict,
     "profile-artifacts": _profile_artifacts_verdict,
     "system-profiles": _system_profiles_verdict,
     "partition-profiles": _partition_profiles_verdict,
@@ -1420,7 +1447,10 @@ _ARM_TEMPLATE_FIELDS = {
     "sriov": ("lp3_name", "sriov_profile_name"),
     "storage": _STORAGE_FIELDS,
     storage_lifecycle.CORE_GROUP: _STORAGE_FIELDS,
-    "vmedia": (*_STORAGE_FIELDS, "iso_path", "iso_media_name", "iso_advertised_host"),
+    **dict.fromkeys(
+        (vmedia.GROUP, vmedia.CORE_GROUP),
+        (*_STORAGE_FIELDS, "iso_path", "iso_media_name", "iso_advertised_host"),
+    ),
     "vmedia-media-change": (*_STORAGE_FIELDS, "iso_media_name"),
     "vg-lifecycle": ("lp3_name",),
     "vg-if-match": ("lp3_name",),  # ST0 captures this partition's baseline.

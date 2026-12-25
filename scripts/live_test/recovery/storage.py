@@ -20,12 +20,16 @@ from live_test.arms import (
 from live_test.arms.storage import scsi_adapter_listing
 from live_test.arms.vmedia import (
     _BOOT_BASELINE_STEP,
+    BLANK_PREFIX,
+    CORE_GROUP,
+    CORE_TASKS,
     _mapping_identity,
     is_run_media_name,
 )
 from live_test.recovery.common import Finding, StateUnreadable
 
 from .common import NOT_ACTIVATED, damaged_rows, is_damaged, recorded_calls
+from .pcie import without_damaged_rows
 
 #: The vMedia arm (`SUBTASK_GROUPS["vmedia"]`) and its media-change capture (#1284),
 #: whose residue is the same test-partition classes. Any other dispatched subtask is
@@ -215,6 +219,108 @@ def _media_change_vtds(document: dict[str, Any]) -> frozenset[str]:
     )
 
 
+#: The two rows that name the medium a run uploaded or created, whatever became of it.
+_MEDIA_PROOF_ROWS = frozenset(
+    {(18, "hmc_upload_iso (round trip)"), (19, "hmc_create_optical_media")}
+)
+
+
+def _is_core_media(document: dict[str, Any], subtasks: list[int]) -> bool:
+    run = document.get("run")
+    group = run.get("group") if isinstance(run, dict) else None
+    return group == CORE_GROUP or tuple(subtasks) == CORE_TASKS
+
+
+def _media_rows(document: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = without_damaged_rows(document).get("results")
+    return [
+        row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)
+    ]
+
+
+def _made_media(rows: list[dict[str, Any]]) -> list[tuple[int, Any, str]]:
+    """The subtask, medium (None when unreadable) and note of each upload or create row."""
+    return [
+        (
+            row["subtask"],
+            data.get("media_name")
+            if isinstance(data := row.get("data"), dict)
+            else None,
+            str(row.get("note")),
+        )
+        for row in rows
+        if (row.get("subtask"), row.get("tool")) in _MEDIA_PROOF_ROWS
+    ]
+
+
+def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None:
+    """Why this file cannot show what its release media run left; None for other files."""
+    run, artifacts = document.get("run"), document.get("artifacts")
+    group = run.get("group") if isinstance(run, dict) else None
+    unlabeled = isinstance(group, (list, dict))
+    if not _is_core_media(document, subtasks) and not (
+        unlabeled and MEDIA_SUBTASKS & set(subtasks)
+    ):
+        return None
+    config = document.get("config")
+    settings = config if isinstance(config, dict) else {}
+    record = artifacts if isinstance(artifacts, dict) else {}
+    iso = settings.get("iso_media_name")
+    missing = [
+        key
+        for key in ("system_name", "lp3_name", "iso_media_name")
+        if not isinstance(value := settings.get(key), str) or not value.strip()
+    ]
+    rows = _media_rows(document)
+    ran = {row.get("subtask") for row in rows}
+    names = record.get("vmedia_change_names")
+    # 0 stands for an entry that is absent, which no run leaves; None is a cleared name.
+    single = [record.get(key, 0) for key in ("vmedia_iso_name", "vmedia_blank_name")]
+    recorded = [name for name in single if name is not None]
+    recorded += names if isinstance(names, list) else [0]
+    if (
+        unlabeled
+        or not isinstance(document.get("results"), list)
+        or without_damaged_rows(document) != document
+    ):
+        problem = "its group or a row label is a list or an object, or it has no rows"
+    elif group != CORE_GROUP or tuple(subtasks) != CORE_TASKS:
+        problem = f"only group {CORE_GROUP} runs subtasks {CORE_TASKS}, and only those"
+    elif type(cast(dict, run).get("partial")) is not bool:
+        problem = "it does not say whether the run completed"
+    elif missing:
+        problem = f"it has no readable {' or '.join(missing)}"
+    elif not all(is_run_media_name(name, cast(str, iso)) for name in recorded):
+        problem = "its record of the run's media is missing or unreadable"
+    elif (
+        record.get("vmedia_repo_created")
+        or record.get("vmedia_orig_boot_order")
+        or not ran <= set(CORE_TASKS)
+        or recorded_calls(document, set(CORE_TASKS), _REPOSITORY_TOOLS)
+    ):
+        problem = (
+            "it holds a repository, a boot order or a step that is not this route's"
+        )
+    elif any(
+        "cleanup failed" in note
+        and not is_run_media_name(name, cast(str, iso))
+        # Subtask 18 makes the ISO and 19 the blank medium; only its own kind stands in.
+        and not any(n.startswith(BLANK_PREFIX) == (task == 19) for n in recorded)
+        for task, name, note in _made_media(rows)
+    ):
+        problem = "a step that failed to clean up does not name its medium"
+    elif cast(dict, run)["partial"] is False and not {16, 18, 19} <= ran:
+        problem = (
+            "a finished run has rows of subtasks 16, 18 and 19, and one is missing"
+        )
+    else:
+        return None
+    return (
+        f"the media file is damaged: {problem}; look in the VIOS's media repository by "
+        f"hand for {BLANK_PREFIX}<8 hex> and <ISO name>_<8 hex> media of this run"
+    )
+
+
 def lpar_inputs_from_document(
     document: Any, subtasks: list[int]
 ) -> LparResidueInputs | None:
@@ -230,6 +336,19 @@ def lpar_inputs_from_document(
     if not isinstance(config, dict) or not isinstance(artifacts, dict):
         # Nothing names a partition to read, but the damage must still be reported.
         return _damage_only(damage) if damage else None
+    changes = artifacts.get("vmedia_change_names")
+    if changes is not None and not isinstance(changes, list):
+        damage = f"{damage}; " if damage else ""
+        damage += (
+            "artifacts.vmedia_change_names is not a list; look for run media by hand"
+        )
+        changes = []
+    made = []
+    if _is_core_media(document, subtasks):
+        made = _made_media(_media_rows(document))
+        # A release run makes nothing else, so no other claim may prompt a removal.
+        unowned = {"vmedia_repo_created": False, "vmedia_orig_boot_order": []}
+        artifacts, document = artifacts | unowned, document | {"results": []}
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     saved_boot = saved_boot if isinstance(saved_boot, list) else []
     inputs = LparResidueInputs(
@@ -246,7 +365,9 @@ def lpar_inputs_from_document(
             for name in (
                 artifacts.get("vmedia_iso_name"),
                 artifacts.get("vmedia_blank_name"),
-                *(artifacts.get("vmedia_change_names") or []),
+                *(changes or []),
+                # A finished release run clears its record, and so does a damaged one.
+                *(name for _, name, _ in made),
             )
             if is_run_media_name(name, str(config.get("iso_media_name") or ""))
         ),

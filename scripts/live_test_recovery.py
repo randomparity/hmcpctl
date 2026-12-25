@@ -143,6 +143,7 @@ from live_test.recovery.storage import (
     check_provision_boot_media,
     check_test_partition,
     lpar_inputs_from_document,
+    media_custody_problem,
     provision_boot_media_inputs_from_document,
 )
 from live_test.recovery.users import USERS_SUBTASK, check_users, users_witnessed
@@ -509,6 +510,9 @@ def _recover_generic_document(
         return 2
     unread: list[str] = [storage_error] if storage_error else []
     if message := lpar_power_custody_problem(document, subtasks):
+        unread.append(message)
+        document = without_damaged_rows(document)
+    if message := media_custody_problem(document, subtasks):
         unread.append(message)
         document = without_damaged_rows(document)
     if message := custody_problem(document, subtasks):
