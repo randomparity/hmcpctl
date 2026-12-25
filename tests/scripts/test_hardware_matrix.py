@@ -2134,6 +2134,10 @@ async def test_core_power_matrix_is_exact(monkeypatch, candidate):
             other = copy.deepcopy(value)
             other["observations"][index]["assertions"].remove(assertion)
             altered.append(other)
+        for field, change in (("cleanup", "not-required"), ("scenario", "st41-other")):
+            other = copy.deepcopy(value)
+            other["observations"][index][field] = change
+            altered.append(other)
         other = copy.deepcopy(value)
         del other["observations"][index]
         altered.append(other)

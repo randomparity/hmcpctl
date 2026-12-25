@@ -326,8 +326,10 @@ Keep `test-results-lpar-power-core.json` and its `-observations.json` file priva
 
 Before the window, check that no `hmcpctl-live-pwr-*` partition or `lppwr*` volume remains
 from an earlier run. Run `scripts/live_test_recovery.py` on the latest saved results file
-of the `lpar-power`, `provision-boot` or `logical-workflow` arm and require exit 0.
-When none of them has run on this system there is nothing to check. The core route stops on a leftover partition,
+of the `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`,
+`native-rocky-boot-started` or `logical-workflow` arm and require exit 0. The file of an
+interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
+line. When none of these arms has run on this system there is nothing to check. The core route stops on a leftover partition,
 but it does not look for a volume, and its recovery would report the old one.
 The [provisioned cycle](#the-lpar-power-arm) is a separate integration test and cannot
 qualify the release.
