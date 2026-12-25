@@ -36,6 +36,7 @@ VIOS_ID = 1
 OTHER_VIOS = "0000AAAA-0000-4000-8000-000000000002"
 OTHER_LPAR = "0000AAAA-0000-4000-8000-000000000004"
 ROOTVG = "vg-root-uuid"
+SYSTEM_SCOPED = {"hmc_list_vios", "hmc_get_lpar", "hmc_lpar_summary"}
 OPERATOR_MEDIA = "operator_install.iso"
 DISK_MAPPING = ("vhost0/vtscsi0", LPAR_UUID, "VirtualDisk", "lp3_disk")
 OPERATOR_MAPPING = ("vhost0/vtopt0", LPAR_UUID, "VirtualOpticalMedia", OPERATOR_MEDIA)
@@ -203,7 +204,7 @@ class FakeHMC:
 
     async def call(self, _client, tool: str, **kwargs: Any) -> tuple[str, Any]:
         self.calls.append((tool, kwargs))
-        if tool in {"hmc_list_vios", "hmc_get_lpar"} or "_power_" in tool:
+        if tool in SYSTEM_SCOPED or "_power_" in tool:
             # Unscoped, another system's partition or VIOS could answer.
             assert kwargs["system_name_or_uuid"] == SYSTEM
         if tool in self.replies:
@@ -1231,6 +1232,8 @@ async def test_the_round_trip_scopes_every_media_call_to_the_system(arm):
     await _run(state, *runner.SUBTASK_GROUPS["vmedia"])
 
     _assert_media_calls_scoped(hmc, *MEDIA_TOOLS)
+    mounts = [k["lpar_name_or_uuid"] for t, k in hmc.calls if "mount_optical" in t]
+    assert set(mounts) == {LPAR_UUID}
 
 
 @pytest.mark.asyncio
@@ -1413,13 +1416,15 @@ async def test_a_stale_restored_identity_stops_every_write(
 
     assert _mutations(hmc) == []
     assert value is None or "test-results-round2.json" in str(state.results)
+    # Recovery can confirm a file without a partition UUID, but not one without a VIOS.
+    assert key == "vios_uuid" or "always exits 2" not in str(state.results)
     # The record stays: recovery needs it to find what the earlier run left.
     assert getattr(state.artifacts, key) == value
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("subtask", [18, 19, 20])
-@pytest.mark.parametrize("repository_reads", [True, False])
+@pytest.mark.parametrize("repository_reads", [True, False, None])
 async def test_a_subtask_alone_confirms_what_it_restored(
     with_iso, subtask, repository_reads
 ):
@@ -1427,11 +1432,13 @@ async def test_a_subtask_alone_confirms_what_it_restored(
     state.artifacts.vios_uuid = VIOS.lower()
     state.artifacts.lp3_uuid = LPAR_UUID.lower()
     state.artifacts.vmedia_vg_uuid = ROOTVG
-    hmc.repository_read_fails = not repository_reads
+    hmc.repository_read_fails = repository_reads is None
+    if repository_reads is False:
+        hmc.repository_vg = None
 
     await _run(state, subtask)
 
-    assert bool(_mutations(hmc)) is repository_reads
+    assert bool(_mutations(hmc)) is bool(repository_reads)
 
 
 @pytest.mark.asyncio
@@ -1655,6 +1662,38 @@ async def test_a_failed_st16_keeps_the_group_of_recorded_media(arm, cause):
 
     assert LEFT not in hmc.media
     assert hmc.repository_vg == hmc.configured_vg
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left", ["medium", "repository"])
+async def test_a_record_without_a_vios_does_not_end_clean(arm, left):
+    state, hmc = arm
+    if left == "medium":
+        _left_behind(state, hmc)
+    state.artifacts.vmedia_repo_created = left == "repository"
+    state.artifacts.vios_uuid = None
+
+    await _run(state, 22)
+
+    assert "names no VIOS" in _refusal(state)  # a FAIL row, so the runner exits 1
+    assert _mutations(hmc) == []
+    if left == "medium":
+        await _run(state, 16)
+        assert f"look for {LEFT} on every VIOS" in _refusal(state)
+        assert state.artifacts.vmedia_blank_name == LEFT
+
+
+@pytest.mark.asyncio
+async def test_st22_keeps_the_repository_when_the_recorded_vios_is_gone(arm):
+    state, hmc = arm
+    hmc.repository_vg = None
+    await _run(state, 16)
+    assert state.artifacts.vmedia_repo_created
+    hmc.replies["hmc_list_vios"] = ("PASS", [_vios_entry(OTHER_VIOS, "2")])
+
+    await _run(state, 22)
+
+    assert "hmc_delete_media_repository" not in {t for t, _ in hmc.calls}
 
 
 def test_every_registered_vmedia_stage_is_covered_here():

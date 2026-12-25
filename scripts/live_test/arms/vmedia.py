@@ -78,9 +78,9 @@ _REPOSITORY_EXISTS = (
 )
 _NO_REPOSITORY = "no media repository resolved in ST16"
 _EARLIER_MEDIUM = (
-    "a medium from an earlier invocation is still recorded; run subtask 22 and the "
-    "recovery check first, both on this run's results file "
-    "(live_test_runner.py 22 --results-file <file>)"
+    "a medium from an earlier invocation is still recorded; run the recovery check on "
+    "that run's results file and copy the file, then run subtask 22 on it "
+    "(live_test_runner.py 22 --results-file <file>) and the recovery check again"
 )
 _UNCONFIRMED = "ST16 did not confirm the VIOS, the test partition and the repository"
 _TARGET_ROW = "vmedia targets"
@@ -294,15 +294,23 @@ def _require_recorded(
 
     A record that names media or a boot order but not where they are is refused too.
     """
-    left = run_media_names(state) or state.artifacts.vmedia_orig_boot_order
-    if (recorded or left) and not same_resource(recorded, found):
-        raise _Refused(
-            f"this run or the saved results it restored recorded {what} "
-            f"{recorded or '(missing)'}, but "
-            f"the configured one is {found}. Run scripts/live_test_recovery.py on that "
-            "file. When it is clean, move aside this run's results file, "
-            "test-results-vmedia.json and test-results-round2.json, then rerun"
+    media = sorted(run_media_names(state))
+    left = media or state.artifacts.vmedia_orig_boot_order
+    if not (recorded or left) or same_resource(recorded, found):
+        return
+    advice = "When it is clean,"
+    if not state.artifacts.vios_uuid:
+        advice = (
+            f"Without a recorded VIOS it always exits 2, so look for {', '.join(media) or 'media of the run'} on "
+            "every VIOS by hand. When nothing is left,"
         )
+    raise _Refused(
+        f"this run or the saved results it restored recorded {what} "
+        f"{recorded or '(missing)'}, but the configured one is {found}. Run "
+        "scripts/live_test_recovery.py on the earlier run's file or its copy. "
+        f"{advice} move aside this run's results file, test-results-vmedia.json and "
+        "test-results-round2.json, then rerun"
+    )
 
 
 async def _confirm_partition(client: Client, state: RunState, subtask: int) -> None:
@@ -2099,6 +2107,15 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
     )
     await _restore_teardown_boot_order(client, state, partition)
     if not artifacts.vios_uuid:
+        if owned or artifacts.vmedia_repo_created:
+            state.record(
+                22,
+                _TARGET_ROW,
+                "FAIL",
+                None,
+                "MANUAL RECOVERY REQUIRED: the record names no VIOS, so nothing was removed. "
+                f"Look on every VIOS for {', '.join(sorted(owned)) or 'its repository'}",
+            )
         for name in [
             "hmc_list_optical_mappings (run media cleanup)",
             "hmc_list_optical_media (run media cleanup)",

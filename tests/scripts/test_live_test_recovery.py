@@ -1023,6 +1023,15 @@ def test_media_calls_do_not_make_the_repository_the_runs():
     assert not _inputs(_lpar_document([18, 19], rows)).repository_owned
 
 
+@pytest.mark.asyncio
+async def test_a_media_record_without_a_vios_is_never_clean():
+    """ST22 alone on such a file cannot make recovery exit 0 (#2525)."""
+    inputs = _inputs(_lpar_document([22], vios_uuid=None, vmedia_blank_name=_BLANK))
+
+    with pytest.raises(storage_recovery.StateUnreadable, match="artifacts.vios_uuid"):
+        await storage_recovery.check_test_partition(_lpar_caller(_LPAR_CLEAN), inputs)
+
+
 def test_the_repository_group_falls_back_for_an_older_document():
     newer = _inputs(_lpar_document([19], vmedia_vg_uuid="vg-uuid-2"))
     older = _inputs(_lpar_document([19]))

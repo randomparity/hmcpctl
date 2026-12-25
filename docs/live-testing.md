@@ -959,11 +959,12 @@ whoever created it, removing only what this run created:
   system before any write (#2525). With more than one VIOS, the volume group named by
   `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` chooses the VIOS: exactly one may list it, and every
   VIOS's groups must be readable. This holds even when the media repository is in another
-  group of that VIOS. If a target is missing, unreadable, ambiguous or not
-  the one a saved file recorded, a `vmedia targets` FAIL row says why and subtasks 17–20
-  write nothing. For a different recorded target, run recovery on the file first; when it is
-  clean, move aside the files the row names. A first run refused this way recorded no VIOS,
-  so recovery exits 2 for it although nothing was written.
+  group of that VIOS. If a target is missing, unreadable, ambiguous or not the one a saved
+  file recorded, a `vmedia targets` FAIL row says why and subtasks 17–20 write nothing. For
+  a different recorded target, run recovery on the earlier run's file, or its copy if a
+  rerun replaced it; when it is clean, move aside the files the row names. Recovery always
+  exits 2 for a file that names no VIOS. If that file names media, look for them on every
+  VIOS by hand; if a first run was refused, nothing was written.
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
   subtasks 17 and 22 delete it again. This arm never resizes or deletes an existing
@@ -993,8 +994,12 @@ unmount, or an unmount the arm cannot confirm, is a FAIL row marked
 `MANUAL RECOVERY REQUIRED` with the command that clears it. The arm never
 removes an adapter. Subtask 22 unmounts any medium of this run's that is left from the
 test partition, deletes it once no mapping names it, and removes nothing else. A medium
-mapped to another partition stays, with a FAIL row. To clean up an interrupted run, use
-`live_test_runner.py 22 --results-file <file>`, then run recovery on the same file.
+mapped to another partition stays, with a FAIL row.
+
+After an interrupted run, run recovery on its results file first, act on what it reports, and
+copy the file. Only then run `live_test_runner.py 22 --results-file <file>` and recovery
+again. Subtask 22 rewrites the file without the earlier rows, such as a power-on, so a CLEAN
+second result does not replace the first.
 
 ### The vmedia-media-change arm
 
