@@ -661,7 +661,9 @@ def require_build_entry(hmc: HMCClient) -> None:
         )
 
 
-async def preflight_install(hmc: HMCClient, request: ProvisionRequest) -> None:
+async def preflight_install(
+    hmc: HMCClient, request: ProvisionRequest, system_uuid: str
+) -> None:
     """Refuse install media the HMC side cannot take: an unlisted URL, an unusable
     build entry, no repository."""
     if request.install is None:
@@ -671,7 +673,7 @@ async def preflight_install(hmc: HMCClient, request: ProvisionRequest) -> None:
         require_build_entry(hmc)
     else:
         require_install_url(hmc, request.install.media.url or "")
-    await repository_group(hmc, request.storage.vios_uuid)
+    await repository_group(hmc, request.storage.vios_uuid, system_uuid)
 
 
 async def _preflight_provision_request(
@@ -734,7 +736,7 @@ async def _preflight_provision_request(
         hmc, system_name_or_uuid, request.assignments
     )
     await _check_dedicated_slots_free(hmc, system_name_or_uuid, request.assignments)
-    await preflight_install(hmc, request)
+    await preflight_install(hmc, request, system_uuid)
 
 
 def _provision_step_names(

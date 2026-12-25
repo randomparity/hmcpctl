@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import sqlite3
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -1825,7 +1826,7 @@ async def _upload_only(hmc, router, install, visible):
             "upload",
             provision.EFFECT_KINDS["upload"],
             "vios:" + VIOS,
-            lambda: run._write_upload(binding, name),
+            lambda: run._write_upload(binding, name, SYSTEM),
         )
         return engine.BodyResult("needs_attention")
 
@@ -2446,9 +2447,23 @@ async def test_invalid_vios_listing(mock_hmc, monkeypatch, inventory):
         assert result.next_action == "operator" and not delete.called
 
 
+def _newline_parent(document):
+    assert f'{FRAME}"' in document
+    return document.replace(f'{FRAME}"', f'{FRAME}&#10;"')
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("valid", [True, False])
-async def test_delete_owned_disk_proof(mock_hmc, valid):
+@pytest.mark.parametrize("media", [False, True])
+@pytest.mark.parametrize(
+    "case", ["gone", "listed", "feed", "no collection", "newline", "system", "key"]
+)
+async def test_delete_owned_proof(mock_hmc, media, case):
+    item = (
+        cleanup.OwnedItem(cleanup.MEDIA_LEDGER, VIOS, "seed.iso")
+        if media
+        else cleanup.OwnedItem(cleanup.DISK_LEDGER, VIOS, "work", GROUP)
+    )
+
     async def lost(ctx):
         ctx.guard(SYSTEM, LPAR)
 
@@ -2456,14 +2471,28 @@ async def test_delete_owned_disk_proof(mock_hmc, valid):
             raise TimeoutError
 
         await ctx.effect(
-            "disk.one",
-            "vios.virtual_disk_delete",
-            f"vios:{VIOS}/vg:{GROUP}/disk:work",
+            "other.key" if case == "key" else cleanup.delete_key(item),
+            cleanup.DELETE_KINDS[item.kind],
+            cleanup._target(item, GROUP),
             submitted,
         )
 
     prior = engine.submit(_REQUEST, lost)
-    mock_hmc.get(VG).respond(200, text=group() if valid else feed(group(), group()))
+    empty = repository() if media else group()
+    listed = repository("seed.iso") if media else group(("work", "disk-one"))
+    body = {
+        "listed": listed,
+        "feed": feed(empty, empty),
+        "no collection": empty.replace("OpticalMedia", "Other").replace(
+            "VirtualDisks", "Other"
+        ),
+        "newline": _newline_parent(empty),
+    }.get(case, empty)
+    mock_hmc.get(VG).respond(200, text=body)
+    parent = vios().replace(SYSTEM, OTHER) if case == "system" else vios()
+    mock_hmc.get(VIOS_PATH + "?group=ViosSCSIMapping,ViosFCMapping").respond(
+        200, text=parent
+    )
     async with client() as hmc:
         checks = teardown.decommission_classifiers(lambda *_: nullcontext(hmc))
         resumed = await workflows._run(
@@ -2473,17 +2502,27 @@ async def test_delete_owned_disk_proof(mock_hmc, valid):
             _done,
             checks,
         )
-        assert (resumed.outcome, resumed.effects[0].status) == (
-            ("completed", "applied") if valid else ("needs_attention", "uncertain")
-        )
+    assert (resumed.outcome, resumed.effects[0].status) == (
+        ("completed", "applied") if case == "gone" else ("needs_attention", "uncertain")
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("media", [False, True])
-@pytest.mark.parametrize("mutation", ["partial", "different", "changed", "success"])
+@pytest.mark.parametrize(
+    ("inline", "mutation"),
+    [
+        *((True, m) for m in ("partial", "different", "changed", "newline", "success")),
+        *((False, m) for m in ("partial", "different", "newline", "success")),
+        *((False, m) for m in ("already gone", "partial without item")),
+        *((False, m) for m in ("no disks", "no volumes", "listed twice")),
+    ],
+)
 async def test_cleanup_checks_actual_group_document(
-    mock_hmc, monkeypatch, media, mutation
+    mock_hmc, monkeypatch, media, inline, mutation
 ):
+    # A worker's image delete writes nothing when a complete reply lacks the image.
+    applied = mutation == "success" or (mutation == "already gone" and media)
     fleet(mock_hmc, monkeypatch)
     mock_hmc.get(FRAME + "/VirtualIOServer").respond(200, text=feed(vios()))
     complete = vios().replace(
@@ -2501,6 +2540,10 @@ async def test_cleanup_checks_actual_group_document(
     keep = ("keep", "disk-two")
     source = repository("seed.iso") if media else group(("work", "disk-one"), keep)
     after = repository() if media else group(keep)
+    source, after = (
+        body.replace("<VirtualDisks>", "<PhysicalVolumes/><VirtualDisks>")
+        for body in (source, after)
+    )
     mock_hmc.get(GROUPS).respond(200, text=feed(source))
     post = mock_hmc.post(VG).respond(200)
     reads = 0
@@ -2512,6 +2555,8 @@ async def test_cleanup_checks_actual_group_document(
         body = source
         if post.called:
             body = after
+        elif mutation == "newline":
+            body = _newline_parent(source)
         elif reads > 1:
             if mutation == "partial":
                 headers["Content-Range"] = "items 0-0/2"
@@ -2519,18 +2564,33 @@ async def test_cleanup_checks_actual_group_document(
                 body = source.replace(GROUP, OTHER)
             elif mutation == "changed":
                 body = source.replace("disk-2" if media else "disk-one", "replacement")
+            elif mutation == "no disks":
+                body = source.replace("VirtualDisks>", "Other>")
+            elif mutation == "no volumes":
+                body = source.replace("<PhysicalVolumes/>", "")
+            elif mutation == "listed twice":
+                tag = "VirtualOpticalMedia" if media else "VirtualDisk"
+                row = re.search(f"<{tag}>.*?</{tag}>", source)
+                assert row
+                body = source.replace(row[0], row[0] * 2)
+            elif mutation in {"already gone", "partial without item"}:
+                body = after
+                if reads == 2 and mutation == "partial without item":
+                    headers["Content-Range"] = "items 0-0/2"
         return httpx.Response(200, text=body, headers=headers)
 
     mock_hmc.get(VG).mock(side_effect=detail)
 
     async def body(ctx):
         ctx.guard(SYSTEM, LPAR)
+        ctx.inline = inline
         ctx.ledger_add("test", target.kind, SYSTEM, LPAR, target.identity())
         retained, _ = await cleanup.clean_storage(
             hmc, ctx, SYSTEM, LPAR, authorized_vios=frozenset({VIOS})
         )
-        assert not retained
-        return engine.BodyResult("completed")
+        reasons = [entry["reason"] for entry in retained]
+        assert reasons == ([cleanup.INCOMPLETE] if mutation == "newline" else [])
+        return engine.BodyResult("needs_attention" if retained else "completed")
 
     async with client() as hmc:
         checks = teardown.decommission_classifiers(lambda *_: nullcontext(hmc))
@@ -2541,14 +2601,14 @@ async def test_cleanup_checks_actual_group_document(
             body,
             checks,
         )
-        assert reads >= 2
+        assert reads >= (1 if mutation == "newline" else 2)
+        assert result.outcome == ("completed" if applied else "needs_attention")
         if mutation == "success":
-            assert result.outcome == "completed"
             assert post.call_count == 1 and b"keep" in post.calls[0].request.content
             assert target.name.encode() not in post.calls[0].request.content
         else:
-            assert not post.called and result.outcome == "needs_attention"
-        assert bool(cleanup.owned_items(SYSTEM, LPAR)[0]) == (mutation != "success")
+            assert not post.called
+        assert bool(cleanup.owned_items(SYSTEM, LPAR)[0]) != applied
 
 
 @pytest.mark.asyncio

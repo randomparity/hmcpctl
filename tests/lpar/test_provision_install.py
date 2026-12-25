@@ -595,6 +595,43 @@ def test_the_upload_classifier_reads_the_repository_by_name():
     assert _classify(hmc, "upload", f"vios:{VIOS}").status == "needs_attention"
 
 
+def _foreign_repository(hmc: FakeHMC) -> None:
+    href = f"/rest/api/uom/ManagedSystem/{LPAR}"
+    hmc.groups[1]["Resource"]["AssociatedManagedSystem"] = {"href": href}
+
+
+def test_a_repository_that_links_to_another_system_is_refused_before_a_write():
+    hmc = FakeHMC()
+    _foreign_repository(hmc)
+    with pytest.raises(HMCError, match="another parent"):
+        asyncio.run(preflight_install(hmc, REQUEST, SYSTEM))  # type: ignore[arg-type]
+    with pytest.raises(HMCError, match="another parent"):
+        _classify(hmc, "upload", f"vios:{VIOS}")
+
+
+@pytest.mark.parametrize("phase", ["upload", "mount"])
+def test_a_repository_that_links_to_another_system_stops_an_install(writes, phase):
+    rid = f"foreign-{next(_IDS)}"
+    if phase == "upload":
+        _foreign_repository(writes.hmc)
+    else:
+        writes.mount_error = HMCError("lost")
+    first = _submit(writes, rid=rid)
+    if phase == "upload":
+        effect = next(e for e in first.effects if e.key == "upload")
+        assert (effect.status, first.outcome) == ("uncertain", "needs_attention")
+        assert "upload" not in writes.calls
+        return
+    writes.mount_error = None
+    writes.calls.clear()
+    _foreign_repository(writes.hmc)
+
+    resumed = _submit(writes, continuation="resume", rid=rid)
+
+    assert resumed.outcome == "needs_attention"
+    assert writes.calls == []
+
+
 def test_the_mount_classifier_reads_the_optical_mapping_listing():
     hmc = FakeHMC()
     assert _classify(hmc, "mount", f"lpar:{LPAR}").status == "not_applied"
@@ -717,14 +754,14 @@ def test_a_result_that_does_not_bind_is_refused_before_recording():
 
 def test_preflight_refuses_an_unlisted_url_and_a_vios_without_one_repository():
     hmc = FakeHMC()
-    asyncio.run(preflight_install(hmc, REQUEST))  # type: ignore[arg-type]
+    asyncio.run(preflight_install(hmc, REQUEST, SYSTEM))  # type: ignore[arg-type]
     hmc.groups = []
     with pytest.raises(ValueError, match="exactly one media repository"):
-        asyncio.run(preflight_install(hmc, REQUEST))  # type: ignore[arg-type]
+        asyncio.run(preflight_install(hmc, REQUEST, SYSTEM))  # type: ignore[arg-type]
     hmc = FakeHMC()
     hmc.config.iso_url_allowlist_entries = parse_iso_url_allowlist("other.example.test")
     with pytest.raises(ValueError, match="HMC_ISO_URL_ALLOWLIST") as caught:
-        asyncio.run(preflight_install(hmc, REQUEST))  # type: ignore[arg-type]
+        asyncio.run(preflight_install(hmc, REQUEST, SYSTEM))  # type: ignore[arg-type]
     assert "media.example.test" not in str(caught.value)
 
 
@@ -973,7 +1010,7 @@ def test_built_install_is_accepted_and_needs_a_usable_entry(tmp_path):
     entry.chmod(0o700)
     hmc = FakeHMC()
     hmc.config.iso_build_command = (str(entry), "{target}")
-    asyncio.run(preflight_install(hmc, BUILT_REQUEST))  # type: ignore[arg-type]
+    asyncio.run(preflight_install(hmc, BUILT_REQUEST, SYSTEM))  # type: ignore[arg-type]
     for command, allowlist, message in [
         (None, "media.example.test", "none is configured"),
         ((str(tmp_path / "absent"), "{target}"), "media.example.test", "executable"),
@@ -982,12 +1019,12 @@ def test_built_install_is_accepted_and_needs_a_usable_entry(tmp_path):
         hmc.config.iso_build_command = command
         hmc.config.iso_url_allowlist_entries = parse_iso_url_allowlist(allowlist)
         with pytest.raises(ValueError, match=message):
-            asyncio.run(preflight_install(hmc, BUILT_REQUEST))  # type: ignore[arg-type]
+            asyncio.run(preflight_install(hmc, BUILT_REQUEST, SYSTEM))  # type: ignore[arg-type]
     entry.chmod(0o600)
     hmc.config.iso_build_command = (str(entry), "{target}")
     hmc.config.iso_url_allowlist_entries = parse_iso_url_allowlist("media.example.test")
     with pytest.raises(ValueError, match="executable"):
-        asyncio.run(preflight_install(hmc, BUILT_REQUEST))  # type: ignore[arg-type]
+        asyncio.run(preflight_install(hmc, BUILT_REQUEST, SYSTEM))  # type: ignore[arg-type]
 
 
 def test_the_built_dry_run_lists_the_build_before_the_binding():

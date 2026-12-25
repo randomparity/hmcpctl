@@ -11,6 +11,7 @@ import pytest
 from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL, NON_STRING_UUIDS
 
 from hmcpctl.config import parse_iso_url_allowlist
+from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.provisioning.media import (
     InstallMedia,
     InstallNetwork,
@@ -162,11 +163,19 @@ def test_device_path_is_none_without_a_slot_and_lun(mapping):
     assert device_path(mapping) is None
 
 
+SYSTEM = "11111111-abcd-4ef0-8abc-111111111111"
+VIOS = "22222222-abcd-4ef0-8abc-222222222222"
+OTHER = "33333333-abcd-4ef0-8abc-333333333333"
+API = "https://hmc.test/rest/api/uom"
+VIOS_LINK = f"{API}/VirtualIOServer/{VIOS}"
+
+
 class _Groups:
     def __init__(self, *repos: bool) -> None:
-        self.groups = [
+        self.groups: list[dict[str, Any]] = [
             {
                 "UUID": MIXED if index else NIL,
+                "link": None,
                 "Resource": (
                     {"MediaRepositories": {"VirtualMediaRepository": {}}}
                     if repo
@@ -176,27 +185,99 @@ class _Groups:
             for index, repo in enumerate(repos)
         ]
 
-    async def list_volume_groups(self, _vios: str) -> list[dict]:
+    async def list_volume_groups(self, vios: str) -> list[dict]:
+        assert vios == VIOS
         return self.groups
 
 
+def _repository(groups: _Groups) -> str:
+    return asyncio.run(repository_group(groups, VIOS, SYSTEM))  # type: ignore[arg-type]
+
+
 def test_repository_group_is_the_one_group_holding_a_repository():
-    group = asyncio.run(repository_group(_Groups(False, True), "vios"))  # type: ignore[arg-type]
-    assert group == MIXED.lower()
+    assert _repository(_Groups(False, True)) == MIXED
 
 
 @pytest.mark.parametrize("invalid", INVALID_UUIDS + NON_STRING_UUIDS)
 def test_repository_group_rejects_malformed_identity(invalid):
     groups = _Groups(True)
     groups.groups[0]["UUID"] = invalid
-    with pytest.raises(ValueError, match="exactly one media repository"):
-        asyncio.run(repository_group(groups, "vios"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="HMC resource UUID"):
+        _repository(groups)
 
 
 @pytest.mark.parametrize("repos", [(), (False,), (True, True)])
 def test_repository_group_refuses_none_or_several(repos):
     with pytest.raises(ValueError, match="exactly one media repository"):
-        asyncio.run(repository_group(_Groups(*repos), "vios"))  # type: ignore[arg-type]
+        _repository(_Groups(*repos))
+
+
+def test_repository_group_counts_every_repository_of_a_group():
+    groups = _Groups(True)
+    repositories = groups.groups[0]["Resource"]["MediaRepositories"]
+    repositories["VirtualMediaRepository"] = [{}, {}]
+    with pytest.raises(ValueError, match="it holds 2"):
+        _repository(groups)
+
+
+@pytest.mark.parametrize("malformed", ["text", {"Unexpected": {}}])
+def test_repository_group_refuses_a_malformed_collection(malformed):
+    groups = _Groups(True, True)
+    groups.groups[0]["Resource"]["MediaRepositories"] = malformed
+    with pytest.raises(HMCError, match="collection"):
+        _repository(groups)
+
+
+@pytest.mark.parametrize("place", ["self", "parent", "disk"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        f"{API}/ManagedSystem/{SYSTEM}\n",
+        f"{API}/ManagedSystem/{SYSTEM}%0A",
+        f"{API}/ManagedSystem/{SYSTEM}\t",
+        f" {API}/ManagedSystem/{SYSTEM}",
+        f"{API}/ManagedSystem/{OTHER}",
+        f"{API}/ManagedSystem/name/VirtualIOServer/{VIOS}",
+        f"{API}/ManagedSystem/{OTHER}/VirtualIOServer/{VIOS}/VolumeGroup/{NIL}",
+        f"{API}/ManagedSystem/{SYSTEM}/VirtualIOServer/{OTHER}/VolumeGroup/{NIL}",
+        f"{API}/VirtualIOServer/{OTHER}/VolumeGroup/{NIL}",
+        f"{VIOS_LINK}/VolumeGroup/{MIXED}",
+        f"{API}/ManagedSystem/{SYSTEM}/{OTHER}",
+        f"{API}/{OTHER}",
+        f"urn:uuid:{OTHER}",
+        f"https://[hmc.test/ManagedSystem/{SYSTEM}",
+    ],
+)
+def test_repository_group_refuses_a_contradicting_link(link, place):
+    groups = _Groups(True)
+    [row] = groups.groups
+    if place == "self":
+        row["link"] = link
+    elif place == "parent":
+        row["Resource"]["AssociatedManagedSystem"] = {"href": link, "rel": "related"}
+    else:
+        disks = [{"DiskName": "a"}, {"DiskName": "b", "VolumeGroup": {"href": link}}]
+        row["Resource"]["VirtualDisks"] = {"VirtualDisk": disks}
+    with pytest.raises(HMCError, match="storage link") as caught:
+        _repository(groups)
+    assert OTHER not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        f"{API}/ManagedSystem/{SYSTEM.upper()}",
+        f"{API}/ManagedSystem/{SYSTEM}/VirtualIOServer/{VIOS}/VolumeGroup/{NIL}",
+        f"{VIOS_LINK.upper().replace('VIRTUALIOSERVER', 'VirtualIOServer')}/VolumeGroup",
+        f"/rest/api/uom/ManagedSystem/{SYSTEM}/{VIOS}",
+        f"/rest/api/uom/ManagementConsole/{OTHER}",
+        f"urn:uuid:{NIL}",
+    ],
+)
+def test_repository_group_accepts_an_agreeing_link(link):
+    groups = _Groups(True)
+    groups.groups[0]["link"] = link
+    assert _repository(groups) == NIL
 
 
 # ── Built media (ADR 0191 D3-D4, ADR 0324) ─────────────────────────────────
