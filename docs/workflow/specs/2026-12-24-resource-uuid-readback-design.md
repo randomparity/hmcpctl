@@ -18,7 +18,9 @@ inventory to #2378.
 only the missing-value policy and leave UUID syntax to `hmcpctl._resource_uuid`.
 
 - `same_resource(found, expected)` is true when both are HMC resource UUIDs with
-  one key. Anything else, including two missing values, is no match.
+  one key. Anything else, including two missing values, is no match. It is a
+  deliberate exception to "no local wrapper": it adds no UUID rule, only the one
+  answer these sites share for unreadable evidence. The guard does not report it.
 - `profile_link_uuid(link)` returns the UUID, as spelled, that ends a
   `.../LogicalPartitionProfile/<uuid>` href with at most one trailing slash. It
   reads `@attrs` when the link has it. Any other link returns `None`.
@@ -29,7 +31,7 @@ only the missing-value policy and leave UUID syntax to `hmcpctl._resource_uuid`.
 | `bare_cec`, `lpar_config` profile links | Both use `profile_link_uuid`. A refused link still fails the activation row or skips the activated case. |
 | `bare_cec._identity_matches` | The caller token stays exact. The UUID uses `same_resource`, so a missing UUID never confirms identity. |
 | `lpar_config._rename_case` | `same_resource`. Two unread UUIDs no longer pass. |
-| `connectivity` | UUID comparisons use `same_resource` and name comparisons use `==`. A malformed UUID in the listing or the raw feed fails `feed-served-directly`, and in the listing also `entries-carry-uuid`. An entry without a UUID is still left out of that comparison. |
+| `connectivity` | UUID comparisons use `same_resource` and name comparisons use `==`. A malformed UUID in the listing or the raw feed fails `feed-served-directly`, and in the listing also `entries-carry-uuid`. An entry with no UUID at all is still left out of that comparison. |
 | `metrics` links | Read the identifier after `/ManagedSystem_` or `/ManagedSystem/` in the link path, then use `same_resource`. Both forms occur in one captured system feed. |
 | `metrics` document and template | `same_resource`. |
 | `baseline` volume groups | Key each group by VIOS ID and UUID key. Refuse a group listed twice in different case, and a malformed UUID. Saved text is unchanged. |
@@ -59,7 +61,8 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     a checkout, and offline CI. The HMC and saved results supply the data.
 - Invariants and assets at stake
   - Bare-CEC teardown acts only on the partition this run created.
-  - Evidence rows never pass on missing or malformed identity.
+  - The comparisons in the design table never pass on missing or malformed
+    identity, except that a raw feed entry with no UUID is ignored as today.
   - Recovery admits baselines that earlier genuine runs wrote.
 - Accepted failure classes
   - Two systems that share one name: the sweep takes the first, as today. It
