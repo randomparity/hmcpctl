@@ -24,6 +24,7 @@ from live_test.arms import dedicated_pcie  # noqa: E402
 from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
 from live_test.observation import CLEANUP, Assertion, CallFailure, plain_data  # noqa: E402
+from live_test.recovery import pcie as pcie_recovery  # noqa: E402
 from live_test.runner import RunState  # noqa: E402
 
 #: The arm's own settings. Everything else on `LiveTestConfig` keeps its
@@ -2984,3 +2985,16 @@ def test_a_slot_run_that_stopped_before_selection_is_still_clean(
     assert (
         _recover(monkeypatch, tmp_path, group=group, subtasks=[subtask], rows=rows) == 0
     )
+
+
+def test_a_file_that_lost_only_its_slot_marker_is_never_clean() -> None:
+    artifacts = {"pcie_run_marker": "x", "pcie_fixture_lpar": "live-x"}
+    document = {
+        "run": {"group": "dedicated", "subtasks": [24]},
+        "config": {"dedicated_pcie_system_name": "sys-one"},
+        "artifacts": artifacts,
+        "results": [_SELECTED],
+    }
+    assert pcie_recovery.custody_problem(document, [24])
+    artifacts["pcie_drc_index"] = _DRC
+    assert pcie_recovery.custody_problem(document, [24]) is None

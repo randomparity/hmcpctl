@@ -64,7 +64,9 @@ fails any of these, recovery exits 2.
 For subtasks 24 and 25, a document without usable markers still means "stopped before
 selection", but only while the rest of the file agrees. Recovery exits 2 and says that the
 markers are missing when any `pcie_*` artifact is set, when the rows are not a list, or
-when a row shows that a slot was selected or a later phase ran (rows 30 to 34 and 36). A document with markers takes the existing checks unchanged.
+when a row shows that a slot was selected or a later phase ran (rows 30 to 34 and 36).
+A document with its run, partition and slot markers takes the existing checks unchanged.
+Without the slot marker those checks still run, but recovery exits 2.
 
 ## Global Constraints
 

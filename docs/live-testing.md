@@ -309,9 +309,10 @@ lifecycle cannot qualify the release.
 Keep `dedicated` in the verification plan. The window preflights
 `--group dedicated-core` and runs `scripts/live_dedicated.py --core`, which only
 reads. It needs `LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME`, and no slot has to be spare.
-That system must list an adapter in SR-IOV mode with at least one logical port. Each
-logical port must name a listed physical port of its adapter as parent. A failed,
-skipped or empty read holds qualification, except that no partition needs a vNIC.
+The route reads the ports of the first adapter that system lists in SR-IOV mode, so
+that adapter must have at least one logical port. Each logical port must name a
+listed physical port of the adapter as parent. A failed, skipped or empty read holds
+qualification, except that no partition needs a vNIC.
 Keep `test-results-dedicated-core.json` and its `-observations.json` file private.
 The full dedicated arm changes slots, stays a separate test and cannot qualify the release.
 
