@@ -438,44 +438,50 @@ async def test_created_identity_ignores_uuid_letter_case(hmc, reply, listed, fre
     hmc.get_uom.assert_awaited_once_with("LogicalPartition", reply, group="Advanced")
 
 
-@pytest.mark.parametrize("subject", ["controller", "created"])
+@pytest.mark.parametrize(
+    "after_create,subject", [(False, PEER), (True, PEER), (True, MIXED)]
+)
 @pytest.mark.parametrize("source", ["inventory", "fresh"])
 @pytest.mark.parametrize(
     "difference",
     [
-        {"uuid": PEER},
+        {"uuid": SYSTEM},
         {"uuid": None},
         {"uuid": "{" + MIXED + "}"},
-        {"name": "New"},
+        {"name": "Peer"},
         {"native_id": "9"},
         {"kind": "VirtualIOServer"},
     ],
     ids=["other", "missing", "malformed", "name", "id", "kind"],
 )
-async def test_other_identity_is_refused_after_create(hmc, subject, source, difference):
-    async def confirm():
-        if subject == "created":
-            admission = StartAdmission(SYSTEM, "system", LparStartSettings(), ())
+async def test_other_identity_is_refused(
+    hmc, after_create, subject, source, difference
+):
+    listed = {PEER: entry(), MIXED: created()}
+    fresh = deepcopy(listed)
+
+    def rows(kind):
+        return [row for row in listed.values() if row["ResourceType"] == kind]
+
+    hmc.list_logical_partitions.side_effect = lambda _: rows("LogicalPartition")
+    hmc.list_vios.side_effect = lambda _: rows("VirtualIOServer")
+    hmc.get_uom.side_effect = lambda kind, uuid, **_: fresh[uuid]
+    admission = await admit_start_creation(
+        hmc, SYSTEM, "system", LparStartSettings(power_ctrl_lpar_ids=(7,))
+    )
+
+    async def check():
+        if after_create:
             await confirm_start_created(hmc, admission, created(), "new", "AIX/Linux")
         else:
-            await recheck_start_controllers(hmc, admitted)
+            await recheck_start_controllers(hmc, admission)
 
-    hmc.list_logical_partitions.return_value = [created()]
-    hmc.get_uom.return_value = created()
-    admitted = await admit_start_creation(
-        hmc, SYSTEM, "system", LparStartSettings(power_ctrl_lpar_ids=(8,))
-    )
-    await confirm()
-    changed = created(**difference)
-    if source == "fresh":
-        hmc.get_uom.return_value = changed
-    elif "kind" in difference:
-        hmc.list_logical_partitions.return_value = []
-        hmc.list_vios.return_value = [changed]
-    else:
-        hmc.list_logical_partitions.return_value = [changed]
+    await check()
+    original = {"name": "peer", "native_id": "7"} if subject == PEER else {}
+    changed = created(**{"uuid": subject} | original | difference)
+    (listed if source == "inventory" else fresh)[subject] = changed
     with pytest.raises(ValueError):
-        await confirm()
+        await check()
 
 
 async def test_rows_that_differ_only_in_letter_case_are_ambiguous(hmc):
