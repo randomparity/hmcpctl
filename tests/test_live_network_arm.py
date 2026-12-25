@@ -4182,6 +4182,30 @@ def test_label_group_type(label_run, monkeypatch, phase):
     recover(1, VIOS, "hmcl-")
 
 
+@pytest.mark.parametrize("fault", ["member", "foreign"])
+def test_label_group_created_wrongly(label_run, monkeypatch, two_vios, fault):
+    """The create took effect, but not as the arm asked, so the arm goes no further."""
+    read = two_vios._hmc_list_vios_vfc_group_labels
+
+    def listed(kwargs):
+        status, rows = read(kwargs)
+        for row in rows:
+            if row["name"].startswith("hmcl-"):
+                row["vios"] += ",vios-B/2"
+        return status, rows
+
+    if fault == "member":
+        two_vios._hmc_list_vios_vfc_group_labels = listed
+    else:
+        _at_label_read(
+            monkeypatch, "after create", lambda: two_vios.groups.add("other")
+        )
+    _, saved, recover = label_run(two_vios)
+    assert f"{_CREATE_GROUP} (create)" in saved
+    assert f"{_CREATE_GROUP} (duplicate)" not in saved
+    recover(1, VIOS, "hmcl-")
+
+
 @pytest.mark.parametrize("fault", ["changed", "failed", "vanished"])
 def test_label_group_stop_before_removal(label_run, monkeypatch, fault):
     """The rename held, but the arm did not try to remove the group."""
