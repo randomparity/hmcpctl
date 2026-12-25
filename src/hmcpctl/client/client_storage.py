@@ -342,9 +342,10 @@ def _single_child(parent: ET.Element, name: str, owner: str) -> ET.Element:
 
 
 def _require_collections(vg_elem: ET.Element) -> None:
-    """Refuse a document that lost a collection: a whole-group write drops what it omits.
+    """Refuse a document without its volume or disk collection.
 
-    A lost ``MediaRepositories`` looks like a group that never had one (#2489).
+    A whole-group write drops what it omits. Other lost contents, such as rows or
+    ``MediaRepositories``, are not detected (#2489).
     """
     for name in ("PhysicalVolumes", "VirtualDisks"):
         _single_child(vg_elem, name, "VolumeGroup")
@@ -1134,7 +1135,8 @@ class StorageMixin:
         VirtualDisk whose DiskName matches, and POST the whole element back with
         If-Match set to the GET's ETag. Refuses, without writing, a GET with no
         ETag and zero or several matching disks. ``require_complete`` also refuses a
-        partial reply, one for another group and one without the volume collection.
+        reply marked partial in its HTTP headers, one for another group and one without
+        the volume collection. Other lost contents are not detected (#2489).
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must

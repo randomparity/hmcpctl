@@ -21,10 +21,10 @@ call returns normally when it finds nothing to remove.
    neither its VIOS nor its system, and hold the item's collection. Anything else is
    unreadable: the item is retained, or the delete stays open. A worker's delete reads the
    group again to edit it and posts the whole document back. It refuses that reply before
-   writing if it is marked partial, is for another group, has no single `PhysicalVolumes`
-   and `VirtualDisks` element, or lists the item twice in the list it edits. This is an
-   option of the two client delete methods, off by default. It is not complete: see
-   Consequences.
+   writing if it is marked partial in its HTTP headers, is for another group, has no single
+   `PhysicalVolumes` and `VirtualDisks` element, or lists the item twice in the list it
+   edits. This is an option of the two client delete methods, off by default. It is not
+   complete: see Consequences.
 2. A worker's delete is verified by its replay check before it settles, as the facade's
    already is. It is applied only if the item is gone; otherwise it settles `uncertain`.
 3. Replay checks that the saved key and target agree before it reads, and verifies the
@@ -43,15 +43,16 @@ call returns normally when it finds nothing to remove.
 - A media delete whose repository has gone or moved stays open, and so does one after
   which the HMC no longer lists the repository's media collection. If that lasts, the
   operator checks the image and abandons the operation.
-- The reply that a worker's delete edits and posts back is checked less than the one it
-  planned from. The write drops what the document omits, so a bad reply can still ask the
-  HMC to drop other contents of the group, and the delete can then settle as applied.
+- Apart from the refusals listed, a worker's delete does not detect that the reply it edits
+  has lost or changed other contents of the group. It can post that reply back and record
+  success. The write drops what the document omits, so the HMC may then drop those contents.
   Accepted here; [#2489](https://github.com/randomparity/hmcpctl/issues/2489) owns the fix,
-  a comparison with the VIOS's group listing. These are not caught:
+  a comparison with the VIOS's group listing. Examples:
   - a disk delete's reply that lost its media repository, which looks like a group that
     never had one;
   - a disk delete's reply whose repository lost its image list (`OpticalMedia`). It is
     posted back and the delete is recorded as done;
+  - a reply whose disk list is shortened, or empty on an image delete;
   - an image listed twice across repeated repositories or image lists;
   - an empty `PhysicalVolumes`;
   - a wrong system link, an unexpected attribute, or a name padded with spaces.

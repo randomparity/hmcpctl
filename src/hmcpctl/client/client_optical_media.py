@@ -291,8 +291,9 @@ class OpticalMediaMixin:
         Uses a read-modify-write pattern: GET the full VolumeGroup XML, remove the
         named VirtualOpticalMedia node from the OpticalMedia container, then POST back
         with If-Match set to the GET's ETag (ADR 0171). ``require_complete`` refuses,
-        without writing, a partial reply, one for another group, one without the
-        volume or disk collection and one that lists the name twice.
+        without writing, a reply marked partial in its HTTP headers, one for another
+        group, one without the volume or disk collection and one that lists the name
+        twice in the edited list. Other lost contents are not detected (#2489).
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
