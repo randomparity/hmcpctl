@@ -68,8 +68,8 @@ leave out.
 - **#2520.** `partition_profiles.py` also compares UUIDs as text in `_baseline`,
   `_check_fresh_save` and `_read_identity`, which the inventory does not list.
   The piece covers them. Recovery must still accept files from earlier runs.
-- **#2521.** Recovery in `system_profile_source.py` and `system_profiles.py` must
-  also accept files from earlier runs.
+- **#2521.** Recovery in `system_profile_source.py`, `system_profiles.py` and
+  `product_netboot.py` must also accept files from earlier runs.
 
 ## Success of #2518
 
