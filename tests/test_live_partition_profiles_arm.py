@@ -898,20 +898,18 @@ async def test_each_later_write_needs_the_profile_the_run_created(monkeypatch, k
     respell(service, state)
     await arm.exercise_partition_profiles(None, state)
     journal = state.artifacts.partition_profile_lifecycle
-    steps, take = journal["steps"], await arm.snapshot(state.hmc_config, state.config)
-    created, copied = steps[0]["outcome"]["profile_uuid"], journal["recovery"]["uuid"]
-    source = next(iter(take["profiles"]))
-    for stage, name, uuid in (
-        *((s, journal["name"], created) for s in arm.STAGES[1:4] + arm.STAGES[5:6]),
-        ("delete-recovery", journal["recovery"]["name"], copied),
-    ):
+    take = await arm.snapshot(state.hmc_config, state.config)
+    uuid = journal["steps"][0]["outcome"]["profile_uuid"]
+    scratch = dict(take["profiles"][0], name=journal["name"], uuid=uuid)
+    copied = dict(scratch, **journal["recovery"])
+    for stage in arm.STAGES[1:]:
+        for row, other in ((scratch, copied), (copied, scratch)):
 
-        def request(row, stage=stage):
-            current = dict(take, profiles=[row])
-            return arm._request(state.config, journal, current, stage)
+            def request(row, stage=stage, other=other):
+                current = dict(take, profiles=[row, other])
+                return arm._request(state.config, journal, current, stage)
 
-        row = dict(source, name=name, uuid=uuid)
-        same_only(request, row, ["uuid"], "not the profile this run created")
+            same_only(request, row, ["uuid"], "not the profile this run created")
 
 
 @pytest.mark.asyncio

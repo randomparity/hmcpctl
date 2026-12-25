@@ -3,7 +3,7 @@
 import copy
 import sys
 from dataclasses import replace
-from itertools import product
+from itertools import count, product
 from pathlib import Path
 
 import pytest
@@ -1303,7 +1303,12 @@ def respelled(tmp_path, monkeypatch, fault=None, mutate=None):
 async def test_run_and_recovery_survive_case_changes_between_replies(
     tmp_path, monkeypatch
 ):
-    config, hmc, world, flow = respelled(tmp_path, monkeypatch)
+    turns = count()
+
+    def reordered(kind, reply):
+        return reply[::-1] if kind != "system" and next(turns) % 2 else reply
+
+    config, hmc, world, flow = respelled(tmp_path, monkeypatch, mutate=reordered)
     await flow.preflight(hmc, config)
     result = await flow.execute(hmc, config)
     assert result["status"] == "CONTRACT_OBSERVED" and result["deleted"]
@@ -1330,6 +1335,7 @@ def _twin(rows, uuid):
     [
         *product(("system", "partitions"), ("missing", "malformed", "other")),
         ("partitions", "absent"),
+        ("partitions", "original absent"),
         ("partitions", "duplicate"),
     ],
 )
@@ -1353,8 +1359,8 @@ async def test_no_write_follows_an_unusable_inventory(
             row["UUID"] = row["UUID"][:-1]
         elif fault == "other":
             row["UUID"] = OTHER
-        elif fault == "absent":
-            reply.pop()
+        elif fault.endswith("absent"):
+            reply.pop(0 if fault.startswith("original") else -1)
         else:
             _twin(reply, reply[0]["UUID"])
         return reply

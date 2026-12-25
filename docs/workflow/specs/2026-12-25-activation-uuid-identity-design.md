@@ -167,9 +167,9 @@ still uses the packet's spelling, and the packet may use any letter case.
 `same_resource` or keys. So do `_baseline`, `_check_fresh_save`, `_read_identity` and
 the check of the delete result in `_check_stage`, which the inventory does not list.
 Before the core delete, the arm still requires the scratch profile to have the saved
-UUID, ETag, setting ID and content. Before every later write to the scratch or recovery
-profile, both groups now also require the profile with that name to have the UUID that
-the save or the overwrite reported. Until now the full group checked only the name.
+UUID, ETag, setting ID and content. Before every write after the save, both groups now
+also require the scratch and recovery profiles to have the UUIDs that the save and the
+overwrite reported. Until now the full group checked only their names.
 
 **Selectors.** `_matches` in subtask 46 compares the configured system and partition
 with the resolved ones. A selector in UUID form is only compared with the UUID, and
@@ -256,14 +256,16 @@ final slash, so this check does not use it.
    includes a packet whose system UUID is uppercase.
 2. If an inventory shows the target partition or an original profile as missing,
    malformed, duplicated or different, the arm makes no later write. The same holds for
-   the fixture and its profile list in subtask 45, and for the scratch and recovery
-   profiles in subtask 46.
+   the scratch and recovery profiles in subtask 46, until the run deletes them, and for
+   the fixture in subtask 45. Subtask 45 checks the names of the fixture's profiles and
+   that their links match the partition's own. Before it patches or copies a profile, it
+   reads that profile again by UUID and requires the same ETag and content.
 3. Subtask 45 sends the partition and system UUIDs as the HMC spelled them.
 4. Recovery accepts the contents of a file from an earlier run. It refuses one in which
    the UUID of an original partition or profile is malformed, names another resource or
    shares a key with another. For an LPAR, subtask 46 also refuses this for the profile
-   it created. The other saved UUIDs are not a reason to refuse: subtask 45 uses the saved
-   fixture UUID only to look for a leftover partition.
+   it created. Subtask 45 uses the saved fixture UUID only to look for a leftover
+   partition, so it does not refuse a file in which that UUID is malformed.
 5. `calibrated` accepts a link that differs only in letter case, and refuses another
    profile and a malformed link.
 6. Exactly 20 rows leave `scripts/resource_uuid_sites.tsv`, and `just static` passes.
