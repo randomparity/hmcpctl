@@ -128,6 +128,7 @@ from live_test.recovery.partition import (
     check_lpar_power,
     check_lpar_reconfigure_storage,
     lpar_config_inputs_from_document,
+    lpar_power_custody_problem,
     lpar_power_inputs_from_document,
     lpar_reconfigure_inputs_from_document,
 )
@@ -507,6 +508,9 @@ def _recover_generic_document(
             return _recover_pending_group(document, storage_error)
         return 2
     unread: list[str] = [storage_error] if storage_error else []
+    if message := lpar_power_custody_problem(document, subtasks):
+        unread.append(message)
+        document = without_damaged_rows(document)
     if message := custody_problem(document, subtasks):
         unread.append(message)
         document = without_damaged_rows(document)

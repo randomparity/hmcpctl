@@ -31,6 +31,7 @@ from live_test.arms.storage import scsi_adapter_listing
 from live_test.recovery.common import NOT_ACTIVATED, Finding, StateUnreadable
 
 from .common import VOLUME_LISTING
+from .pcie import without_damaged_rows
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,40 @@ def lpar_power_inputs_from_document(
         return None
     group = config.get("vdisk_volume_group_name") if isinstance(config, dict) else ""
     return LparPowerInputs(str(system), str(group or ""))
+
+
+def lpar_power_custody_problem(
+    document: dict[str, Any], subtasks: list[int]
+) -> str | None:
+    """Why this file cannot show that its ST41 run left nothing; None for other files.
+
+    Without a system name the ST41 check is not selected at all, and without the volume
+    group it looks for no volume, so such a file must not read as clean.
+    """
+    run, config = document.get("run"), document.get("config")
+    group = run.get("group") if isinstance(run, dict) else None
+    named = group in (lpar_power.GROUP, lpar_power.CORE_GROUP)
+    if not named and lpar_power.SUBTASK not in subtasks:
+        return None
+    settings = config if isinstance(config, dict) else {}
+    if isinstance(group, (list, dict)) or (
+        without_damaged_rows(document).get("results") != document.get("results")
+    ):
+        problem = "its group or a row label is a list or an object"
+    elif named and subtasks != [lpar_power.SUBTASK]:
+        problem = f"group {group} runs only subtask {lpar_power.SUBTASK}"
+    elif missing := [
+        key
+        for key in ("system_name", "vdisk_volume_group_name")
+        if not isinstance(value := settings.get(key), str) or not value.strip()
+    ]:
+        problem = f"it has no readable {' or '.join(missing)}"
+    else:
+        return None
+    return (
+        f"the ST{lpar_power.SUBTASK} file is damaged: {problem}; check the system by hand for "
+        f"{lpar_power.NAME_PREFIX}* partitions and {lpar_power.VOLUME_PREFIX}* volumes"
+    )
 
 
 def lpar_reconfigure_inputs_from_document(
