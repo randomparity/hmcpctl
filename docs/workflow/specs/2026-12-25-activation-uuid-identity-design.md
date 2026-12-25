@@ -45,18 +45,18 @@ writing.
   partitions by `resource_uuid_key`.
 - **Whole records.** `guard`, `_owned` and the other checks that compare
   partition or profile records would still fail on case. A private `_folded`
-  copies a record with the UUIDs in its `UUID` and `href` fields as keys, and
-  leaves all other text alone. Both sides of these comparisons use it. The
-  copies are only compared.
+  copies a record with the UUIDs in its `UUID`, `PartitionUUID` and `href`
+  fields as keys, and leaves all other text alone. Both sides of these
+  comparisons use it. The copies are only compared.
 - **Parent links.** `_profile_parent` compares paths whose UUID segments are keys.
 - **Replay.** `_completed_effects` refuses two saved partitions that share a key
   and a saved partition that was present before the run. Saved effect targets
   still compare as text, because one run writes them all from one saved value.
 
 Two checks stay as text on purpose. `_baseline_digest` hashes the original
-spelling, so prepared packets keep their digest, and a difference there refuses
-the run before its first write. `calibrated` compares the end of a profile link,
-which the approved exclusions leave out.
+spelling, and a difference there refuses the run before its first write.
+`calibrated` compares the end of a profile link, which the approved exclusions
+leave out.
 
 ## Later pieces
 
@@ -73,9 +73,10 @@ which the approved exclusions leave out.
 
 ## Success of #2518
 
-1. A capture and its recovery succeed when the UUIDs in each inventory reply
-   change case from one read to the next. Power-off and deletion use the spelling
-   saved at creation.
+1. A capture and its recovery succeed when UUIDs change case from one inventory
+   to the next, once `capture` has finished its two preflight reads. Within one
+   inventory, links and UUIDs share a spelling. Power-off and deletion use the
+   spelling saved at creation.
 2. After an inventory reply in which a partition's UUID is missing, malformed or
    duplicated, or the partition is absent, the arm makes no further write.
 3. Recovery refuses a saved run with a malformed partition UUID, two saved
@@ -100,9 +101,10 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
 - Accepted failure classes
   - A case change between preparing the baseline digest and the first write
     refuses the run. Nothing exists yet to clean up.
-  - A profile link whose case differs from the profile's UUID in the same reply
-    stops calibration and keeps the partitions, as today.
-  - UUIDs inside other text fields of a record compare as text, as today.
+  - A profile link whose case differs from the UUID in the profile list, which is
+    a separate read, stops calibration and keeps the partitions, as today.
+  - A UUID inside a name or description compares as text, because names and
+    ownership stamps are exact.
 - Covered elsewhere
   - UUID syntax: `hmcpctl._resource_uuid`. Untracked uses:
     `scripts/check_resource_uuid.py`.
