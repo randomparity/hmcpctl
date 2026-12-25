@@ -237,7 +237,7 @@ The window runs only the selected arms.
 before mutation.
 Check every arm's runbook and mutation list before authorizing the window. Require
 nonempty reference codes on the inventory target, a supported disposable ISO and
-restorable boot order, scratch capacity, same-system dedicated configuration with three eligible unpinned slots, and
+restorable boot order, scratch capacity, a system for the [adapter inventory](#the-inventory-reads), and
 a separate [running guest for ST39](#running-guest-release-verification).
 Use `st39-lpar-config` on `boot_order.set` with `pending-boot-string-read-back`.
 Require that same scenario on **both** `lpar.dlpar_mem` and `lpar.dlpar_proc`
@@ -306,7 +306,16 @@ The core matrix must contain list,
 read, fresh save and guarded delete in order. The standalone seven-stage
 lifecycle cannot qualify the release.
 
-Include dedicated SR-IOV inventory and the ST18 post-upload media listing.
+Keep `dedicated` in the verification plan. The window preflights
+`--group dedicated-core` and runs `scripts/live_dedicated.py --core`, which only
+reads. It needs `LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME`, and no slot has to be spare.
+That system must list an adapter in SR-IOV mode with at least one logical port. Each
+logical port must name a listed physical port of its adapter as parent. A failed,
+skipped or empty read holds qualification, except that no partition needs a vNIC.
+Keep `test-results-dedicated-core.json` and its `-observations.json` file private.
+The full dedicated arm changes slots, stays a separate test and cannot qualify the release.
+
+Include the ST18 post-upload media listing.
 Select a VIOS without a repository so ST17 can check the empty media listing.
 Keep existing operator repositories intact. A skipped listing holds qualification.
 For `media.list_mappings`, use `mounted-media-listed` in `st19-optical-round-trip`.
@@ -393,6 +402,7 @@ below. The table does not grant hardware or VIOS access.
 | vmedia | `uv run --no-sync python scripts/live_vmedia.py` | subtasks 16–22 |
 | vmedia-media-change | `uv run --no-sync python scripts/live_vmedia_media_change.py` | subtasks 16, 71 and 22; a capture, not a release arm |
 | sriov | `uv run --no-sync python scripts/live_sriov.py` | subtask 23 |
+| dedicated-core (release) | `uv run --no-sync python scripts/live_dedicated.py --core` | subtask 29; reads only |
 | dedicated | `uv run --no-sync python scripts/live_dedicated.py` | subtask 24 |
 | bare-cec | `uv run --no-sync python scripts/live_bare_cec.py` | subtask 25 |
 | profiles | `uv run --no-sync python scripts/live_profiles.py` | subtasks 0, 4, 10 and 15 |
@@ -627,7 +637,8 @@ plus its io_slots scenario as row 36. A row numbered 31 is part of the arm you
 asked for. Subtask 25 dispatches the
 bare-cec arm, which records its own steps as row 35. It reuses the dedicated
 arm's baseline, fixture-create and cleanup steps, so rows 29, 30 and 34 appear
-in a bare-cec run too, with their dedicated-arm wording. Subtask 37 is the
+in a bare-cec run too, with their dedicated-arm wording. The read-only
+`dedicated-core` group dispatches 29 itself and writes no other row. Subtask 37 is the
 vios-backup arm, and its rows carry its own id. Subtask 38 is the
 pcm arm's, and it SKIPs in any other selection. Subtask 39 is the lpar-config
 arm's, and it SKIPs in any other selection too, as does subtask 41, the lpar-power
@@ -649,6 +660,10 @@ the arm selects or mutates. An empty SR-IOV or vNIC listing records an
 `(empty)` row and no observation. No adapter in SR-IOV mode SKIPs the port
 reads. The bare-cec arm
 reuses the dedicated baseline without these reads.
+
+`scripts/live_dedicated.py --core` runs these reads alone for a release. It reads
+the slot listing first, refuses every call that is not a read, and works when every slot
+is owned. The reads and their checks are the same.
 
 The release-window command owns its independent before/after baseline sequence.
 For an authorized manual arm, capture outside the repository before mutation and
@@ -1870,7 +1885,7 @@ uv run --no-sync python scripts/live_test_recovery.py --results test-results-ded
 
 After the other arms pass `test-results-<arm>.json` the same way: `vmedia`,
 `bare-cec`, `round2`, `sriov`, `profiles`, `users`, `vios-backup`, `pcm`,
-`network`, `lpar-config`, `storage`, `lpar-power`, `provision-boot`,
+`network`, `lpar-config`, `storage`, `dedicated-core`, `lpar-power`, `provision-boot`,
 `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow`,
 `vg-if-match`, `vdisk-resize` or `vmedia-media-change`.
 
@@ -1884,6 +1899,7 @@ these sets of them:
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
 | 23 (sriov) | the configured logical port and its physical parent, plus the partition profile’s `sriov_eth_logical_ports` |
 | 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline |
+| 29 (dedicated-core) | nothing on the HMC: the run only read. A completed file is clean when its group, subtask and rows are the read-only route's and it records no fixture; otherwise recovery exits 2 |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
 | 0, 3, 40 (storage-core) or 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |

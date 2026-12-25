@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import functools
+import json
 import re
 import sys
 from pathlib import Path
@@ -15,6 +18,7 @@ from hmcpctl.operations.lpar.assignments import LparPcieWorkflowResult
 
 LIVE_TEST_ROOT = Path(__file__).parents[2] / "scripts"
 sys.path.insert(0, str(LIVE_TEST_ROOT))
+import live_test_recovery  # noqa: E402
 from live_test import runner  # noqa: E402
 from live_test.arms import dedicated_pcie  # noqa: E402
 from live_test.artifacts import LiveTestArtifacts  # noqa: E402
@@ -2873,3 +2877,110 @@ def test_core_inventory_requires_its_group_and_fresh_reserved_outputs(
     result.with_name("test-results-dedicated-core-observations.json").write_text("{}")
     with pytest.raises(ValueError, match="fresh"):
         runner._prepare_selection(None, group, str(result))
+
+
+# ---------------------------------------------------------------------------
+# Recovery tells a read-only run from a slot-changing one (#2483)
+# ---------------------------------------------------------------------------
+
+_UNMARKED = dict.fromkeys(
+    ("pcie_run_marker", "pcie_fixture_lpar", "pcie_drc_index", "pcie_baseline_io_slots")
+)
+_INVENTORY_ROW = {"subtask": 29, "tool": "hmc_list_io_slots", "status": "PASS"}
+_STOPPED = {"subtask": 29, "tool": "dedicated slot selection", "status": "SKIP"}
+_SELECTED = _STOPPED | {"status": "PASS"}
+_CREATED = {"subtask": 30, "tool": "hmc_create_lpar (fixture)", "status": "PASS"}
+
+
+def _recover(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    group: str | None,
+    subtasks: list[int],
+    rows: Any,
+    artifacts: dict[str, Any] | None = None,
+    partial: bool = False,
+) -> int:
+    def contacted() -> None:
+        raise AssertionError("recovery contacted the HMC with no fixture to check")
+
+    monkeypatch.setattr(runner, "_bootstrap_config", contacted)
+    path = tmp_path / "saved.json"
+    document = {
+        "run": {"group": group, "subtasks": subtasks, "partial": partial},
+        "config": {"dedicated_pcie_system_name": "sys-one"},
+        "artifacts": _UNMARKED | (artifacts or {}),
+        "results": rows,
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return live_test_recovery.main(["--results", str(path)])
+
+
+@pytest.mark.asyncio
+async def test_a_core_inventory_run_recovers_clean_without_the_hmc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state, _ = await collect_core_inventory()
+    rows = plain_data(state.results)
+    # `main` starts its own event loop when it does contact an HMC.
+    run = functools.partial(
+        asyncio.to_thread, _recover, monkeypatch, tmp_path, group="dedicated-core"
+    )
+    assert await run(subtasks=[29], rows=rows) == 0
+    assert await run(subtasks=[29], rows=rows, partial=True) == 2
+
+
+@pytest.mark.parametrize(
+    ("group", "subtasks", "rows", "artifacts"),
+    [
+        # A slot-changing file relabelled as the read-only route, in whole or in part.
+        ("dedicated-core", [29], [_INVENTORY_ROW, _SELECTED], {}),
+        ("dedicated-core", [29], [_CREATED], {}),
+        ("dedicated-core", [29], [_INVENTORY_ROW], {"pcie_drc_index": _DRC}),
+        ("dedicated-core", [24], [_INVENTORY_ROW], {}),
+        ("dedicated-core", [24, 29], [_INVENTORY_ROW], {}),
+        ("dedicated", [29], [_INVENTORY_ROW], {}),
+        (None, [29], [_INVENTORY_ROW], {}),
+        ("dedicated-core", [29], [], {}),
+        ("dedicated-core", [29], None, {}),
+        ("dedicated-core", [29], ["row"], {}),
+        # A slot-changing file that lost its markers, or some of them.
+        ("dedicated", [24], [_SELECTED], {}),
+        ("dedicated", [24], [_STOPPED, _CREATED], {}),
+        ("bare-cec", [25], [_SELECTED], {}),
+        ("dedicated", [24], [_INVENTORY_ROW], {"pcie_fixture_lpar": "live-x"}),
+        ("dedicated", [24], [_INVENTORY_ROW], {"pcie_run_marker": "x"}),
+        ("dedicated", [24], None, {}),
+        ("dedicated", [24], ["row"], {}),
+    ],
+)
+def test_a_file_that_lost_its_markers_is_never_clean(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    group: str | None,
+    subtasks: list[int],
+    rows: Any,
+    artifacts: dict[str, Any],
+) -> None:
+    status = _recover(
+        monkeypatch,
+        tmp_path,
+        group=group,
+        subtasks=subtasks,
+        rows=rows,
+        artifacts=artifacts,
+    )
+    assert status == 2
+    assert "check the system by hand" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("group", "subtask"), [("dedicated", 24), ("bare-cec", 25)])
+def test_a_slot_run_that_stopped_before_selection_is_still_clean(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, group: str, subtask: int
+) -> None:
+    rows = [_INVENTORY_ROW, _STOPPED]
+    assert (
+        _recover(monkeypatch, tmp_path, group=group, subtasks=[subtask], rows=rows) == 0
+    )

@@ -72,6 +72,7 @@ from live_test import runner
 from live_test.arms import (
     creation_memory,
     creation_memory_layout,
+    dedicated_pcie,
     logical_workflow,
     lpar_affinity_group,
     lpar_config,
@@ -130,7 +131,7 @@ from live_test.recovery.partition import (
     lpar_power_inputs_from_document,
     lpar_reconfigure_inputs_from_document,
 )
-from live_test.recovery.pcie import check, inputs_from_document
+from live_test.recovery.pcie import check, custody_problem, inputs_from_document
 from live_test.recovery.storage import (
     MEDIA_SUBTASKS,
     check_provision_boot_media,
@@ -200,6 +201,7 @@ _WITNESSED_SUBTASKS = (
         sriov.SUBTASK,
         24,
         25,
+        dedicated_pcie.INVENTORY_SUBTASK,
         vios_backup.SUBTASK,
         network.INVENTORY_SUBTASK,
         network.SUBTASK,
@@ -500,6 +502,8 @@ def _recover_generic_document(
             return _recover_pending_group(document, storage_error)
         return 2
     unread: list[str] = [storage_error] if storage_error else []
+    if message := custody_problem(document, subtasks):
+        unread.append(message)
     netboot_input = None
     if product_netboot.SUBTASK in subtasks:
         try:

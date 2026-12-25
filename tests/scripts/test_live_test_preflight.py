@@ -295,7 +295,7 @@ def test_the_inventory_route_needs_only_its_system_and_changes_nothing(
         assert status == 0 and "SKIP" in output and "must be set" in output
         return
     if system == "sys-example":
-        assert status == 2 and "replace fictional template values" in output
+        assert status == 1 and "replace fictional template values" in output
         assert "LIVE_TEST_SYSTEM_NAME" not in output
         return
     assert status == 0

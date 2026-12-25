@@ -815,7 +815,8 @@ def test_a_document_with_no_fixture_exits_zero_without_contacting_the_hmc(
 
     monkeypatch.setattr(recovery.runner, "_bootstrap_config", forbidden)
     path = tmp_path / "results.json"
-    path.write_text(json.dumps(_document(pcie_run_marker=None)), encoding="utf-8")
+    document = _document() | {"artifacts": {}, "results": []}
+    path.write_text(json.dumps(document), encoding="utf-8")
 
     assert recovery.main(["--results", str(path)]) == 0
     assert "CLEAN" in capsys.readouterr().out
