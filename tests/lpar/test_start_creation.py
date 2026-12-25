@@ -484,6 +484,16 @@ async def test_other_identity_is_refused(
         await check()
 
 
+async def test_consistent_replies_for_another_partition_are_refused(hmc):
+    hmc.list_logical_partitions.return_value = [created()]
+    hmc.get_uom.return_value = created()
+    admission = StartAdmission(SYSTEM, "system", LparStartSettings(), ())
+    await confirm_start_created(hmc, admission, created(), "new", "AIX/Linux")
+    for name, environment in (("requested", "AIX/Linux"), ("new", "OS400")):
+        with pytest.raises(ValueError):
+            await confirm_start_created(hmc, admission, created(), name, environment)
+
+
 async def test_rows_that_differ_only_in_letter_case_are_ambiguous(hmc):
     twin = created(MIXED.upper(), name="twin", native_id="9")
     hmc.list_logical_partitions.return_value = [created(MIXED.lower()), twin]
