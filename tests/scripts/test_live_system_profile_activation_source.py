@@ -2556,6 +2556,39 @@ async def test_inventory_order_and_duplicates_ignore_letter_case(packet, hardwar
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("uuid", [*INVALID_UUIDS, *NON_STRING_UUIDS, L])
+async def test_another_managed_system_is_refused(packet, hardware, uuid):
+    h, _state = hardware
+    h.get_uom.return_value["UUID"] = uuid
+    with pytest.raises(ValueError, match="restricted system identity"):
+        await arm.observe(h, packet)
+    h.list_logical_partitions.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_fixture_still_running_after_power_off_is_kept(
+    packet, hardware, tmp_path
+):
+    h, _state = hardware
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
+    partitions = h.list_logical_partitions.side_effect
+
+    async def still_running(uuid):
+        reply = await partitions(uuid)
+        if any(c.args[0].endswith("/PowerOff") for c in h.submit_job.await_args_list):
+            fixture = next(
+                e for e in reply if e["Resource"]["PartitionName"] == arm.NAMES[0]
+            )
+            fixture["Resource"]["PartitionState"] = "running"
+        return reply
+
+    h.list_logical_partitions.side_effect = still_running
+    with pytest.raises(ValueError, match="did not reach known stopped state"):
+        await capture_in(h, packet, tmp_path)
+    h.delete_logical_partition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_ownership_is_checked_when_the_partition_changes_case(
     packet, hardware, tmp_path, monkeypatch
 ):
