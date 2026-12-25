@@ -6,6 +6,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from itertools import chain, repeat
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -28,6 +29,7 @@ from lpar.test_decommission_tool import (
     _storage_detail,
     agreeing_adapter_evidence,
     edit_adapter_feed,
+    serve_deletes,
     vscsi_row,
 )
 from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
@@ -810,7 +812,7 @@ def test_delete_owned_reports_confirmed_deletion_after_a_lost_delete_reply(hmc):
 def test_an_unreadable_group_pauses_and_resume_cleans_without_the_partition(hmc):
     _owned_disks(hmc, "lpar-a-root")
     group = hmc.get_volume_group.return_value
-    hmc.get_volume_group.side_effect = [HMCError("HTTP 500"), group]
+    hmc.get_volume_group.side_effect = chain([HMCError("HTTP 500")], repeat(group))
 
     paused = _submit(hmc, arguments=OWNED)
 
@@ -834,7 +836,7 @@ def test_an_unreadable_group_pauses_and_resume_cleans_without_the_partition(hmc)
 
 def test_deleted_spans_every_run_of_the_operation(hmc):
     _owned_disks(hmc, "disk-a", "disk-b")
-    hmc.delete_virtual_disk.side_effect = [None, HMCError("connection reset")]
+    serve_deletes(hmc, None, HMCError("connection reset"))
 
     paused = _submit(hmc, arguments=OWNED)
 
@@ -953,7 +955,9 @@ def test_a_resume_after_the_delete_authorizes_against_the_recorded_targets(serve
     _owned_disks(served, "lpar-a-root")
     group = served.get_volume_group.return_value
     # The first read is the new request's preview; the run's own read fails.
-    served.get_volume_group.side_effect = [group, HMCError("HTTP 500"), group]
+    served.get_volume_group.side_effect = chain(
+        [group, HMCError("HTTP 500")], repeat(group)
+    )
     paused = _owned_call(hmc_decommission_lpar, exclusive_writer_window=True)
     assert paused.resource_deleted is True
     assert paused.operation.outcome == "needs_attention"
@@ -1025,11 +1029,11 @@ def test_a_delete_owned_dry_run_warns_without_the_window(served):
 def test_a_failed_resume_reports_earlier_retentions_it_deleted_only_as_deleted(hmc):
     _owned_disks(hmc, "disk-a", "disk-b")
     group = hmc.get_volume_group.return_value
-    hmc.get_volume_group.side_effect = [HMCError("HTTP 500"), group, group]
+    hmc.get_volume_group.side_effect = chain([HMCError("HTTP 500")], repeat(group))
     paused = _submit(hmc, arguments=OWNED)
     retained = result_from_record(paused, delete_owned=True).storage["retained"]
     assert [item["reason"] for item in retained] == ["inventory_incomplete"] * 2
-    hmc.delete_virtual_disk.side_effect = [None, HMCError("changed", 412)]
+    serve_deletes(hmc, None, HMCError("changed", 412))
 
     failed = _submit(hmc, "resume", arguments=OWNED)
 
@@ -1052,7 +1056,7 @@ def test_a_failed_run_still_reports_its_other_retained_items(hmc):
     hmc.get_volume_group.return_value = {
         "Resource": {"VirtualDisks": {"VirtualDisk": [{"DiskName": "disk-b"}]}}
     }
-    hmc.delete_virtual_disk.side_effect = HMCError("changed", 412)
+    serve_deletes(hmc, HMCError("changed", 412))
 
     failed = _submit(hmc, arguments=OWNED)
 
@@ -1068,7 +1072,7 @@ def test_a_failed_run_still_reports_its_other_retained_items(hmc):
 def test_a_resume_after_the_delete_keeps_the_first_runs_inventory(hmc):
     _owned_disks(hmc, "lpar-a-root")
     group = hmc.get_volume_group.return_value
-    hmc.get_volume_group.side_effect = [HMCError("HTTP 500"), group]
+    hmc.get_volume_group.side_effect = chain([HMCError("HTTP 500")], repeat(group))
     _submit(hmc, arguments=OWNED)
 
     resumed = _submit(hmc, "resume", arguments=OWNED)
@@ -1118,7 +1122,7 @@ def test_terminal_reclamation_preserves_unreadable_and_readable_namesakes(hmc, f
         {"Resource": {"VirtualDisks": ""}} if group == other_group else original
     )
     if failed:
-        hmc.delete_virtual_disk.side_effect = [None, HMCError("changed", 412)]
+        serve_deletes(hmc, None, HMCError("changed", 412))
     record = _submit(hmc, arguments=OWNED)
     assert record.outcome == ("failed" if failed else "completed")
     for observed in (record, _submit(hmc, arguments=OWNED)):
@@ -1135,7 +1139,7 @@ def test_terminal_reclamation_preserves_unreadable_and_readable_namesakes(hmc, f
 def test_oversized_terminal_provenance_keeps_ledger(hmc, monkeypatch, failed):
     _owned_disks(hmc, "data")
     if failed:
-        hmc.delete_virtual_disk.side_effect = HMCError("changed", 412)
+        serve_deletes(hmc, HMCError("changed", 412))
     else:
         hmc.get_volume_group.return_value = {"Resource": {"VirtualDisks": ""}}
     monkeypatch.setattr(store, "MAX_RESULT_BYTES", 1)

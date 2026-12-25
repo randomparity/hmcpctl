@@ -93,13 +93,13 @@ from hmcpctl.operations.lpar.provisioning.media import (
     UNVERIFIED,
     MediaBinding,
     MediaMismatch,
-    _repository_group,
     bind_built,
     bind_prepared,
     client_slot,
     device_path,
     media_name_for,
     parse_result,
+    repository_group,
     target_request,
 )
 from hmcpctl.operations.lpar.workflow_contract import (
@@ -798,7 +798,7 @@ async def boot_problem(
     vios = request.storage.vios_uuid
     name = media_name_for(ctx.operation_id)
     try:
-        group = await _repository_group(hmc, vios)
+        group = await repository_group(hmc, vios, system_uuid)
     except ValueError:
         return "the media repository is no longer one volume group"
     if (
@@ -1078,7 +1078,7 @@ class _Run:
         uploaded = await self._leg(
             "upload",
             f"vios:{vios}",
-            lambda: self._write_upload(binding, name),
+            lambda: self._write_upload(binding, name, system_uuid),
             definite=True,
         )
         if uploaded is None:
@@ -1087,7 +1087,9 @@ class _Run:
         replay = self._replaying_setup()
         if replay:
             try:
-                group = await _repository_group(self.hmc, request.storage.vios_uuid)
+                group = await repository_group(
+                    self.hmc, request.storage.vios_uuid, system_uuid
+                )
             except ValueError as exc:
                 raise engine.AwaitingEvidence() from exc
             if (
@@ -1696,11 +1698,13 @@ class _Run:
             "mac": binding.mac,
         }
 
-    async def _write_upload(self, binding: MediaBinding, name: str) -> dict[str, Any]:
+    async def _write_upload(
+        self, binding: MediaBinding, name: str, system_uuid: str
+    ) -> dict[str, Any]:
         storage = self.request.storage
         try:
             require_install_url(self.hmc, binding.url)
-            group = await _repository_group(self.hmc, storage.vios_uuid)
+            group = await repository_group(self.hmc, storage.vios_uuid, system_uuid)
             await upload_iso(
                 self.hmc,
                 storage.vios_uuid,
@@ -2290,11 +2294,11 @@ def provision_classifiers(
 
     async def upload(ctx: OperationContext, effect: EffectRecord) -> Classification:
         vios, name = request.storage.vios_uuid, media_name_for(ctx.operation_id)
-        if _bound_target(ctx, request, effect) is None:
+        if _bound_target(ctx, request, effect) is None or ctx.partition is None:
             return Classification("needs_attention")
         async with client_factory(ctx.connection, ctx.host) as hmc:
             try:
-                group = await _repository_group(hmc, vios)
+                group = await repository_group(hmc, vios, ctx.partition[0])
             except ValueError:
                 return Classification(
                     "needs_attention", reason="the media repository is not one group"

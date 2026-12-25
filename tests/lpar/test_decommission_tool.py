@@ -8,6 +8,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from functools import partial
 from typing import Any, get_type_hints
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ from conftest import assert_only_these_client_methods_used, live_fixture
 from resource_uuid_cases import INVALID_UUIDS, MIXED, VALID_UUIDS
 
 from hmcpctl.audit import sink as audit_sink
+from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.jobs import PollSchedule, job_outcome, power_off_lpar_job
@@ -304,6 +306,49 @@ async def vios_response(hmc, path, arguments, *, system=SYSTEM_UUID):
     return httpx.Response(200, text=tostring(root, encoding="unicode"), request=request)
 
 
+async def group_response(hmc, path, arguments, *, media=False):
+    """Serve the mocked disks or media as the group document the checked reader parses."""
+    vios, uuid = arguments["vios_uuid"], arguments["vg_uuid"]
+    if media:
+        images = await hmc.list_optical_media(vios, uuid)
+        library = {
+            "RepositoryName": "library",
+            "OpticalMedia": {"VirtualOpticalMedia": images},
+        }
+        resource = {"MediaRepositories": {"VirtualMediaRepository": library}}
+    else:
+        resource = (await hmc.get_volume_group(vios, uuid))["Resource"]
+    entry = Element(ATOM + "entry")
+    SubElement(entry, ATOM + "id").text = uuid
+    fields = {"Metadata": {"Atom": {"AtomID": uuid}}, "GroupName": "vg", **resource}
+    _render(SubElement(entry, ATOM + "content"), "VolumeGroup", fields)
+    for parent in [*entry.iter()]:
+        for child in [*parent]:
+            if (uuid.lower(), child.findtext("*")) in hmc.deleted_storage:
+                parent.remove(child)
+    return httpx.Response(
+        200,
+        text=tostring(entry, encoding="unicode"),
+        request=httpx.Request("GET", hmc._rest_base_url + path),
+    )
+
+
+def serve_deletes(hmc, *outcomes: Exception | None) -> None:
+    """Answer deletes with *outcomes* in turn, then succeed. A success drops the name."""
+    remaining = list(outcomes)
+    hmc.deleted_storage = set()
+
+    async def delete(_vios, group, name):
+        failure = remaining.pop(0) if remaining else None
+        if failure is not None:
+            raise failure
+        hmc.deleted_storage.add((group.lower(), name))
+
+    hmc.delete_virtual_disk.side_effect = delete
+    hmc.delete_optical_media.side_effect = delete
+    hmc._media_response = partial(HMCClient._media_response, hmc)
+
+
 def _client(*, complete: bool = True) -> AsyncMock:
     hmc = AsyncMock()
     hmc.list_logical_partitions.return_value = [_lpar()]
@@ -367,6 +412,8 @@ def _client(*, complete: bool = True) -> AsyncMock:
             return await partition_response(hmc, path, uuid_path_arguments)
         if headers["Accept"] == "VirtualIOServer":
             return await vios_response(hmc, path, uuid_path_arguments)
+        if headers["Accept"] == "VolumeGroup":
+            return await group_response(hmc, path, uuid_path_arguments)
         response = await hmc.adapter_request(
             method, path, headers=headers, uuid_path_arguments=uuid_path_arguments
         )
@@ -391,6 +438,7 @@ def _client(*, complete: bool = True) -> AsyncMock:
     hmc.delete_storage_mapping = AsyncMock()
     hmc.delete_virtual_disk = AsyncMock()
     hmc.delete_logical_unit = AsyncMock()
+    serve_deletes(hmc)
     return hmc
 
 
@@ -2132,6 +2180,9 @@ ADAPTER_FAULTS = {
     "empty resource": lambda feed: feed.find(f"{_ATOM}entry/{_ATOM}content")[0].clear(),
     "resource in title": lambda feed: SubElement(
         feed.find(f"{_ATOM}entry/{_ATOM}title"), _UOM + "VirtualNICDedicated"
+    ),
+    "resource in generator": lambda feed: SubElement(
+        feed.find(_ATOM + "generator"), _UOM + "VirtualNICDedicated"
     ),
 }
 RESPONSE_FAULTS = {

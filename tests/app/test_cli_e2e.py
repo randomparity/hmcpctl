@@ -28,6 +28,7 @@ from xml.etree import ElementTree as ET
 import pytest
 from click import unstyle
 from conftest import live_fixture
+from storage.volume_group_fixtures import PHYSICAL_VOLUMES
 from tls_fixture import self_signed_cert, ssl_cert_dir_hash
 from typer.testing import CliRunner
 
@@ -554,7 +555,7 @@ def _cleanup_state():
         _VG,
         f"<Metadata><Atom><AtomID>{_VG}</AtomID></Atom></Metadata>"
         "<GroupName>datavg</GroupName><GroupCapacity>20</GroupCapacity>"
-        f"<FreeSpace>16</FreeSpace><VirtualDisks>{disks}</VirtualDisks>"
+        f"<FreeSpace>16</FreeSpace>{PHYSICAL_VOLUMES}<VirtualDisks>{disks}</VirtualDisks>"
         "<MediaRepositories><VirtualMediaRepository><RepositoryName>VMLibrary</RepositoryName>"
         f"<OpticalMedia>{media}</OpticalMedia></VirtualMediaRepository></MediaRepositories>",
     )

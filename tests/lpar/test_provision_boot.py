@@ -468,6 +468,17 @@ def test_continuation_boot_revalidates_and_never_powers_on_a_changed_partition(
     assert boot.calls == []
 
 
+def test_continuation_boot_stops_on_a_repository_of_another_system(boot):
+    rid = f"boot-{next(_IDS)}"
+    assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"
+    boot.hmc.groups[1]["link"] = f"/rest/api/uom/ManagedSystem/{OTHER_VIOS}"
+
+    record = _submit(boot, request=REQUEST, continuation="boot", rid=rid)
+
+    assert (record.state, record.outcome) == ("paused", "needs_attention")
+    assert "power_on" not in boot.calls
+
+
 def test_resume_reports_ready_again_after_restoring_the_original_mount(boot):
     rid = f"boot-{next(_IDS)}"
     assert _submit(boot, request=REQUEST, rid=rid).outcome == "ready_to_boot"

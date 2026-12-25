@@ -46,7 +46,7 @@ async def test_preparation_preserves_xml_encoding(mock_hmc):
     payload = ET.tostring(root, encoding="iso-8859-1", xml_declaration=True)
     mock_hmc.get(PATH).mock(return_value=httpx.Response(200, content=payload))
     async with HMCClient(config()) as hmc:
-        _, resource, _ = await hmc._get_vg_raw_xml(VIOS, GROUP, require_complete=True)
+        _, resource, _ = await hmc._get_vg_raw_xml(VIOS, GROUP)
     retained = DET.fromstring(ET.tostring(resource))
     assert retained.findtext(".//{*}PhysicalVolume/{*}Description") == "café"
 
@@ -78,7 +78,7 @@ async def test_guarded_reads_refuse_incomplete_document(mock_hmc, phase, case):
     async with HMCClient(config()) as hmc:
         with pytest.raises(HMCError):
             if phase == "preparation":
-                await hmc._get_vg_raw_xml(VIOS, GROUP, require_complete=True)
+                await hmc._get_vg_raw_xml(VIOS, GROUP)
             else:
                 await read_inventory(
                     hmc, PATH, "VolumeGroup", {"vios_uuid": VIOS, "vg_uuid": GROUP}

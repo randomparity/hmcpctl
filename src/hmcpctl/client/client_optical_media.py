@@ -221,7 +221,7 @@ class OpticalMediaMixin:
         serialize writers to the same VolumeGroup.
         """
         size_gib = _whole_gib(size_mib)
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
 
         vmlib = self._find_vmlib(vg_elem)
         if vmlib is None:
@@ -235,14 +235,6 @@ class OpticalMediaMixin:
         opt_media_tag = f"{{{_UOM_NS}}}OpticalMedia"
         opt_media = vmlib.find(opt_media_tag)
         if opt_media is None:
-            repo_name_idx = next(
-                (
-                    i
-                    for i, c in enumerate(list(vmlib))
-                    if localname(c.tag) == "RepositoryName"
-                ),
-                None,
-            )
             opt_media = ET.Element(
                 opt_media_tag,
                 attrib={"kb": "CUD", "kxe": "false", "schemaVersion": "V1_0"},
@@ -251,10 +243,9 @@ class OpticalMediaMixin:
                 ET.SubElement(opt_media, f"{{{_UOM_NS}}}Metadata"),
                 f"{{{_UOM_NS}}}Atom",
             )
-            if repo_name_idx is not None:
-                vmlib.insert(repo_name_idx, opt_media)
-            else:
-                vmlib.append(opt_media)
+            # The read refuses a repository without exactly one RepositoryName.
+            names = [localname(child.tag) for child in vmlib]
+            vmlib.insert(names.index("RepositoryName"), opt_media)
 
         vom_tag = f"{{{_UOM_NS}}}VirtualOpticalMedia"
         vom = ET.SubElement(opt_media, vom_tag, attrib={"schemaVersion": "V1_0"})
@@ -278,19 +269,23 @@ class OpticalMediaMixin:
         )
 
     async def delete_optical_media(
-        self: StorageClient, vios_uuid: str, vg_uuid: str, media_name: str
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        media_name: str,
     ) -> dict[str, Any] | None:
         """Delete a VirtualOpticalMedia (ISO image) from the media repository.
 
         Uses a read-modify-write pattern: GET the full VolumeGroup XML, remove the
         named VirtualOpticalMedia node from the OpticalMedia container, then POST back
-        with If-Match set to the GET's ETag (ADR 0171).
+        with If-Match set to the GET's ETag (ADR 0171). Refuses, without writing,
+        a reply :meth:`_editable_group` refuses.
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
         serialize writers to the same VolumeGroup.
         """
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
 
         vmlib = self._find_vmlib(vg_elem)
         if vmlib is None:
@@ -304,15 +299,14 @@ class OpticalMediaMixin:
         if opt_media is None:
             return None  # Nothing to remove.
 
-        to_remove: ET.Element | None = None
-        for vom in list(opt_media.findall(vom_tag)):
-            n = vom.find(name_tag)
-            if n is not None and n.text == media_name:
-                to_remove = vom
-                break
-        if to_remove is None:
+        matches = [
+            vom
+            for vom in opt_media.findall(vom_tag)
+            if vom.findtext(name_tag) == media_name
+        ]
+        if not matches:
             return None
-        opt_media.remove(to_remove)
+        opt_media.remove(matches[0])
 
         return await self._post_vg_xml(
             vios_uuid, vg_uuid, vg_elem, etag=_required_etag(etag)

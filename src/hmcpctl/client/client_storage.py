@@ -462,9 +462,7 @@ async def _verify_growth(
 ) -> None:
     """Read the group back: the target took, and nothing else but free space moved."""
     try:
-        _, after, _ = await client._get_vg_raw_xml(
-            vios_uuid, vg_uuid, require_complete=True
-        )
+        _, after, _ = await client._get_vg_raw_xml(vios_uuid, vg_uuid)
         size = _growth_size(locate(after)[0], operation)
     except HMCError as exc:
         raise _maybe_applied(
@@ -502,9 +500,7 @@ async def _grow_group_size(
     """
     _require_growth_target(size_gib)
     with _before_volume_group_post():
-        etag, vg_elem, _ = await client._get_vg_raw_xml(
-            vios_uuid, vg_uuid, require_complete=True
-        )
+        etag, vg_elem, _ = await client._get_vg_raw_xml(vios_uuid, vg_uuid)
         etag = _required_etag(etag)
         state = volume_group_state(
             {"Resource": element_to_dict(vg_elem)}, vg_uuid, operation
@@ -1088,7 +1084,8 @@ class StorageMixin:
         VirtualDisk after the VirtualDisks Metadata, and POST the whole element
         back with If-Match set to the GET's ETag. Existing disks and physical
         volumes from that GET are carried through. Refuses, without writing, a GET
-        with no ETag and a name the group already holds.
+        with no ETag, a reply :meth:`_editable_group` refuses, and a name the group
+        already holds.
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
@@ -1104,7 +1101,7 @@ class StorageMixin:
         _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
         _reject_non_uuid_path_argument("vg_uuid", vg_uuid)
         element = DET.fromstring(build_virtual_disk_element(disk_name, capacity_mib))
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
         etag = _required_etag(etag)
         _insert_disk(vg_elem, disk_name, element)
         return await self._post_vg_xml(
@@ -1112,21 +1109,25 @@ class StorageMixin:
         )
 
     async def delete_virtual_disk(
-        self: StorageClient, vios_uuid: str, vg_uuid: str, disk_name: str
+        self: StorageClient,
+        vios_uuid: str,
+        vg_uuid: str,
+        disk_name: str,
     ) -> dict[str, Any] | None:
         """Delete a Virtual Disk (logical volume) from a Volume Group.
 
         Read-modify-write (#936): GET the whole VolumeGroup, remove the one
         VirtualDisk whose DiskName matches, and POST the whole element back with
         If-Match set to the GET's ETag. Refuses, without writing, a GET with no
-        ETag and zero or several matching disks.
+        ETag, a reply :meth:`_editable_group` refuses, and any count but one of
+        matching disks.
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
         serialize writers to the same VolumeGroup.
         """
 
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
         etag = _required_etag(etag)
         collections = _children_named(vg_elem, "VirtualDisks")
         matches = _disks_named(collections[0], disk_name) if collections else []
@@ -1308,9 +1309,7 @@ class StorageMixin:
                 409,
             )
         with _before_volume_group_post():
-            etag, vg_elem, _ = await self._get_vg_raw_xml(
-                vios_uuid, vg_uuid, require_complete=True
-            )
+            etag, vg_elem, _ = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
             etag = _required_etag(etag)
             collection = _physical_volume_collection(vg_elem)
             state = _checked_membership_document(vg_elem, vg_uuid, expected)
@@ -1357,9 +1356,7 @@ class StorageMixin:
         physical volume, and a GET with no ETag.
         """
         with _before_volume_group_post():
-            etag, vg_elem, _ = await self._get_vg_raw_xml(
-                vios_uuid, vg_uuid, require_complete=True
-            )
+            etag, vg_elem, _ = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
             etag = _required_etag(etag)
             collection = _physical_volume_collection(vg_elem)
             state = _checked_membership_document(vg_elem, vg_uuid, expected)
@@ -1494,14 +1491,10 @@ class StorageMixin:
         self: StorageClient,
         vios_uuid: str,
         vg_uuid: str,
-        *,
-        require_complete: bool = False,
     ) -> tuple[str | None, ET.Element, bytes]:
         """GET the VolumeGroup and return (ETag, VolumeGroup element, raw document).
 
-        Parses the Atom feed to extract the single VolumeGroup element.
-        The returned ET.Element is a copy with namespace prefixes re-registered
-        so subsequent serialisation round-trips cleanly.
+        Refuses a reply that is marked partial, unreadable or for another group.
         """
         path = f"/rest/api/uom/VirtualIOServer/{vios_uuid}/VolumeGroup/{vg_uuid}"
         resp = await self._request_with_uuid_path_arguments(
@@ -1520,35 +1513,40 @@ class StorageMixin:
         ET.register_namespace("", _UOM_NS)
         ET.register_namespace("atom", _ATOM_NS)
 
-        if require_complete:
-            if "link" in resp.headers or "content-range" in resp.headers:
-                raise HMCError(f"GET {path} returned incomplete VolumeGroup inventory")
-            ((node, _),) = parsed_inventory(raw, str(resp.request.url), "VolumeGroup")
-            return resp.headers.get("ETag"), node, raw
+        if "link" in resp.headers or "content-range" in resp.headers:
+            raise HMCError(f"GET {path} returned incomplete VolumeGroup inventory")
+        ((node, _),) = parsed_inventory(raw, str(resp.request.url), "VolumeGroup")
+        return resp.headers.get("ETag"), node, raw
 
-        try:
-            root = DET.fromstring(raw)
-        except (DET.ParseError, DefusedXmlException, ValueError, LookupError) as exc:
-            raise HMCError(
-                f"GET {path} response is not valid XML", 200, resp.text
-            ) from exc
-        # Firmware returns either an Atom-wrapped or bare VolumeGroup document. Only
-        # the root or an Atom content child is the group: each VirtualDisk carries a
-        # nested VolumeGroup link element that an unanchored search would select.
-        ns = {"atom": _ATOM_NS, "uom": _UOM_NS}
-        if localname(root.tag) == "VolumeGroup":
-            vg_elem = root
-        else:
-            vg_elem = root.find(".//atom:content/uom:VolumeGroup", ns)
-            if vg_elem is None:
-                vg_elem = root.find(".//atom:content/VolumeGroup", ns)
-        if vg_elem is None:
-            raise HMCError(
-                f"GET {path} response contains no VolumeGroup element",
-                200,
-                resp.text[:500],
-            )
-        return resp.headers.get("ETag"), vg_elem, raw
+    async def _editable_group(
+        self: StorageClient, vios_uuid: str, vg_uuid: str
+    ) -> tuple[str | None, ET.Element, bytes]:
+        """Read a group to edit and post back: (ETag, VolumeGroup element, raw document).
+
+        Reads the VIOS's group listing first and refuses, before any write, a reply
+        that is unreadable, partial, for another group, or lacks something the listing
+        shows (ADR 0554). Contents that both reads leave out are not detected.
+        """
+        from .inventory import editable_group
+
+        _reject_non_uuid_path_argument("vios_uuid", vios_uuid)
+        _reject_non_uuid_path_argument("vg_uuid", vg_uuid)
+        listing = await self.list_volume_groups(vios_uuid)
+        response = await self._media_response(vios_uuid, vg_uuid)
+        node, system = editable_group(response, listing)
+        if system is not None:
+            vios = await self._guarded_vios(vios_uuid)
+            if volume_group_lifecycle.parent_system(vios["Resource"]) != system:
+                raise HMCError(
+                    f"Refusing to change volume group {vg_uuid}: it names another "
+                    "managed system than its VIOS. Nothing was written. Retry, or "
+                    "inspect the group on the VIOS.",
+                    409,
+                )
+        # The HMC rejects auto-generated ns0/ns1 prefixes despite equivalent URIs.
+        ET.register_namespace("", _UOM_NS)
+        ET.register_namespace("atom", _ATOM_NS)
+        return response.headers.get("ETag"), node, response.content
 
     async def _post_vg_xml(
         self: StorageClient,
@@ -1673,7 +1671,7 @@ class StorageMixin:
         serialize writers to the same VolumeGroup.
         """
         size_gib = _whole_gib(size_mib)
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
 
         existing = self._find_vmlib(vg_elem)
         if existing is not None:
@@ -1716,7 +1714,7 @@ class StorageMixin:
         whole-group write can silently lose a concurrent change. Callers must
         serialize writers to the same VolumeGroup.
         """
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
 
         mr_tag = f"{{{_UOM_NS}}}MediaRepositories"
         mr = vg_elem.find(f".//{mr_tag}")
