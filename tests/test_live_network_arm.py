@@ -4365,9 +4365,30 @@ def test_label_names_survive_lost_rows(label_run, monkeypatch, at, lost):
     }[lost]
     for title in titles:
         rows.remove(next(row for row in rows if row["tool"] == title))
-    # Without either row the tag is unknown, but the reads still show the group itself.
-    out = recover(2, "'fcs0'", *_LEFT[at][: 1 if lost == "both" else None])
+    out = recover(2, "'fcs0'", *_LEFT[at])
     assert ("VIOS is not verified" in out) == (lost in ("owner", "mapping"))
+
+
+def test_label_names_known_only_from_a_port_read(label_run, monkeypatch):
+    """The group reads, the baseline ports and the warning are lost. Port reads hold N."""
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    _label_fault(hmc, 5, "lost")
+    run = hmc._hmc_run_command
+
+    def fail():
+        setattr(hmc, "_" + _GROUPS, lambda args: ("FAIL", "lost"))
+        hmc._hmc_run_command = lambda args: (
+            ("FAIL", "lost") if args["cmd"].startswith("lslabelvios") else run(args)
+        )
+
+    _at_label_read(monkeypatch, "after create", fail)
+    rows, saved, recover = label_run(hmc)
+    fail()
+    rows.remove(saved[f"{_PORTS} (FC-port labels, baseline)"])
+    rows.remove(saved["network round trip"])
+    out = recover(2, "'fcs0'", f"'{_LABEL_NAME}'", f"'{_LABEL_NAME}-r'")
+    assert "fcs9999" not in out
 
 
 @pytest.mark.parametrize("at", _LEFT)

@@ -878,28 +878,36 @@ def _targets(inputs, saved, fresh, mapping):
         return set()
     baseline = saved.get("baseline", Inventory())
     port = next(iter(baseline.ports or {}), None) or _warned_port(inputs, mapping)
+    stages = (*saved.values(), fresh or Inventory())
+    labelled = [
+        (key, row["port_label"])
+        for stage in stages
+        for key, row in (stage.ports or {}).items()
+    ]
     name = _run_label(inputs, saved, port)
+    shown = {name} if name else set()
+    if not (name or port):
+        # Neither the baseline nor a warning is left. Go by the form of the label.
+        shown = {label for _, label in labelled if _RUN_LABEL.fullmatch(label)}
+        name = next(iter(shown)) if len(shown) == 1 else None
     names = {name, f"{name}-r"} if name else set()
-    ports = {port} if port else set()
+    ports = {key for key, label in labelled if label in shown}
+    if port:
+        ports.add(port)
     groups = names if _wrote(inputs, *_GROUP_WRITES) else set()
     if _probed(inputs, mapping["vios"], name):
         ports.add(network.ABSENT_PORT)
-    for stage in (*saved.values(), fresh or Inventory()):
+    for stage in stages:
         groups = groups | (names & (stage.names or set()))
-        for key, row in (stage.ports or {}).items():
-            label = row["port_label"]
-            if label == name or (not (name or port) and _RUN_LABEL.fullmatch(label)):
-                ports.add(key)
     return {("ports", key) for key in ports} | {("groups", key) for key in groups}
 
 
 def _listed(targets):
-    kinds = {"ports": "ports", "groups": "vFC groups"}
-    named = {
-        title: sorted(key for kind, key in targets if kind == group)
-        for group, title in kinds.items()
-    }
-    return " and ".join(f"{title} {keys}" for title, keys in named.items() if keys)
+    parts = []
+    for kind, title in (("ports", "ports"), ("groups", "vFC groups")):
+        if keys := sorted(key for each, key in targets if each == kind):
+            parts.append(f"{title} {keys}")
+    return " and ".join(parts)
 
 
 def unverified(inputs, unreadable):
