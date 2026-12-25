@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from live_connection import offline_hmc_config
+from resource_uuid_cases import NIL
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.operations.lpar.assignments import LparPcieWorkflowResult
@@ -264,6 +265,28 @@ async def test_clean_run_passes_every_observation(monkeypatch):
     assert hmc.deleted
     assert hmc.name.startswith("hmcpctl-live-lpar-")
     assert hmc.token == "lparcfg-" + hmc.name.removeprefix("hmcpctl-live-lpar-")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("read", "result"),
+    [(SCRATCH_UUID.lower(), "passed"), (NIL, "failed"), ("scratch", "failed")],
+)
+async def test_rename_readback_compares_the_partition_uuid(monkeypatch, read, result):
+    hmc = FakeHMC()
+    served = hmc._hmc_get_lpar
+
+    def renamed(kwargs):
+        status, data = served(kwargs)
+        if str(kwargs["lpar_name_or_uuid"]).endswith("-rn"):
+            data = data | {"UUID": read}
+        return status, data
+
+    monkeypatch.setattr(hmc, "_hmc_get_lpar", renamed)
+    state = await _run(monkeypatch, hmc)
+
+    assert _results(state)["lpar.rename"] == result
+    assert ("renamed-same-uuid" in _held(state, "lpar.rename")) is (result == "passed")
 
 
 @pytest.mark.asyncio
