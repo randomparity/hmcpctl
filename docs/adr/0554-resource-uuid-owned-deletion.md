@@ -11,6 +11,9 @@ Amended for [#2489](https://github.com/randomparity/hmcpctl/issues/2489): the ch
 edited reply in Decision 1 applies to every caller and compares the reply with the VIOS's group
 listing. See the [design](../workflow/specs/2026-12-24-whole-group-write-check-design.md).
 
+Amended for [#2510](https://github.com/randomparity/hmcpctl/issues/2510): the check also applies
+to the two client methods that extend a disk or grow a repository.
+
 ## Context
 
 ADR 0323 confirms a delete when the volume group no longer lists the item. A worker takes
@@ -27,7 +30,8 @@ call returns normally when it finds nothing to remove.
    group again to edit it and posts the whole document back. The client refuses that reply
    before writing if it is partial, unreadable, for another group, contradicts itself, or lacks
    something that the VIOS's group listing shows. The check always applies, to every caller of
-   the six client methods that create or delete a disk, an image or a repository.
+   the eight client methods that create or delete a disk, an image or a repository, extend a
+   disk or grow a repository.
 2. A worker's delete is verified by its replay check before it settles, as the facade's
    already is. It is applied only if the item is gone; otherwise it settles `uncertain`.
 3. Replay checks that the saved key and target agree before it reads, and verifies the
@@ -51,11 +55,10 @@ call returns normally when it finds nothing to remove.
   differs, other than the names and the group's own IDs. A change between the reads, or a
   listing that still shows an earlier delete, can refuse a write; retry it. A change after the
   second read can still be lost (ADR 0328).
-- Disk extend and repository resize also post the whole group and do not make this comparison.
-- An unreadable listing, whichever of the VIOS's groups causes it, stops a delete.
+- An unreadable listing, whichever of the VIOS's groups causes it, stops the write.
 - If an HMC lists something that it leaves out of the group itself, writes to that group are
   refused. No listing has been captured, so this has not been ruled out.
-- Each of the six client writes costs one more read, of the group listing. It costs one VIOS
+- Each of the eight client writes costs one more read, of the group listing. It costs one VIOS
   read more if the reply names a system and the listing does not.
 - Each worker delete costs one more VIOS read and group read, and each replayed delete one
   more VIOS read.
@@ -70,8 +73,8 @@ call returns normally when it finds nothing to remove.
   could stop its cleanup.
 - Require the reply and the listing to be equal. judgment: a listing that lags behind a create
   would refuse the next write, although the reply shows everything.
-- Refuse `rootvg`, whose disks are never listed. judgment: these methods accept it today, and a
-  media repository can already be in it.
+- Refuse `rootvg`, whose disks are never listed. judgment: the create and delete methods accept it
+  today, and a media repository can already be in it.
 - List the kinds of loss to refuse. verified: each review pass of #2435 found another kind
   (PR #2507, review record).
 - Trust the worker's delete response. verified: at `28fe3ae0f`,

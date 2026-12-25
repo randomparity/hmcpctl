@@ -1,4 +1,4 @@
-# Check the volume group reply before a whole-group write (#2489)
+# Check the volume group reply before a whole-group write (#2489, #2510)
 
 ## Problem
 
@@ -16,9 +16,14 @@ reply reader and the facade's detail-against-listing checks are already there, a
 `volume_group_inventory.py` and `volume_group_lifecycle.py` cannot import it without a cycle.
 
 The `require_complete` options and the unchecked read they switched off are removed. The live
-`If-Match` probe also calls `_get_vg_raw_xml`; its read becomes strict and needs no edit. Extend,
-reduce and resize keep their present check. The facade's delete functions keep theirs.
-"The six methods" below always means the six named above.
+`If-Match` probe also calls `_get_vg_raw_xml`; its read becomes strict and needs no edit. Adding
+or removing a group's physical volumes keeps its present check. The facade's delete functions
+keep theirs. "The six methods" below always means the six named above.
+
+Since #2510 the two growth methods, `extend_virtual_disk` and `resize_media_repository`, also
+read the group they edit through `_editable_group`, in their shared `_grow_group_size`. C7
+covers them. Their read after the write stays on `_get_vg_raw_xml`: it is not written back, and
+a failure there must say that the change may have been applied.
 
 ## Global Constraints
 
@@ -52,21 +57,24 @@ posted document do not change. Offline verification only.
 - C5. Neither client delete method takes `require_complete`; decommission calls them plainly.
 - C6. Tests run each refused reply through each method it applies to and check that no POST
   is sent. The captured group, alone and with the captured repository, passes all of C1 to C3.
+- C7. The two growth methods refuse, before their POST, each reply that C1 to C3 refuse, with the
+  same message. That check comes first, after the range check of the target. The refusals for
+  a missing `ETag`, `rootvg`, the disk or repository, and the size follow it with their own
+  messages, so a reply with both faults now gets the group check's message. On a complete reply the POST and the check
+  after it are unchanged. C6 applies to both methods.
 
 ## Failure model
 
 - Actors and deployments — authorized CLI, MCP and Python callers, and decommission and
   reconfiguration workers, against one HMC.
-- Invariants and assets — none of the six methods drops a disk, image, repository or physical
+- Invariants and assets — none of the eight methods drops a disk, image, repository or physical
   volume that the listing shows because the edited reply did not. Normal groups stay editable.
 - Accepted failure classes
   - Contents missing from both reads are not detected. This includes the disks of `rootvg`,
     which IBM documents as never listed, and a group that shows no `VirtualDisks` element in
     either read: a create adds the element, as it does today. IBM also says that no operation
-    can be performed on `rootvg`, and the resize methods refuse it (ADR 0399). The six methods
+    can be performed on `rootvg`, and the growth methods refuse it (ADR 0399). The six methods
     accept it today, and C4 keeps that: a media repository can already be in `rootvg`.
-  - Disk extend and repository resize also post the whole group, and compare it with nothing
-    but their own reply. They are not among the six methods. Reported as a follow-up.
   - The two reads are not one snapshot. A change between them can cause a refusal; the
     message says to retry. So can a listing that still shows an item deleted earlier. A
     decommission or reconfiguration run records such a refusal as `uncertain`, pauses, and
