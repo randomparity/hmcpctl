@@ -940,7 +940,15 @@ rename may change it, and only its name.
   label on the port, or this run's group, `hmcl-<8 hex>` with or without `-r`.
 - Anything else gives exit 2. That includes a missing, extra or contradictory row, a
   write that the live runner rejected before sending it, and a failed write that left
-  nothing behind. Inspect the named VIOS, port and groups.
+  nothing behind.
+
+When a label check gives exit 2, recovery names every port and group that ST9 may have
+changed, even if a read failed: either as a finding or in the line that ends in `ST9 may have
+changed them`. Inspect each one on the named VIOS against the private baseline. Some may turn
+out to be unchanged. A results file that lost or changed saved rows can leave a name out, or
+add a port or group that carries the label of an earlier run. For such a file, or if that line
+is missing or says the VIOS is not verified, compare by hand the private baseline, the saved
+port and group reads, the final rows and the `network round trip` warning if there is one.
 
 Recovery also checks every native vSCSI and vFC listing that ST9 saved, and one fresh
 listing of each kind, by the rule ST9 uses. A bad one gives exit 2, and the message

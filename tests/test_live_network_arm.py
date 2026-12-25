@@ -3918,16 +3918,18 @@ _ROW_DAMAGE = {
 
 @pytest.mark.parametrize("original", ["", "prod A"])
 @pytest.mark.parametrize("damage", _ROW_DAMAGE)
-def test_label_row_damage(label_run, original, damage):
-    """No single damaged row of a clean run passes."""
+def test_label_row_damage(label_run, monkeypatch, original, damage):
+    """No single damaged row of a clean run passes, or hides what the run wrote."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
     rows, saved, recover = label_run(FakeHMC(fc_labels={"fcs0": original}))
-    recover(0, "CLEAN")
+    out = recover(0, "CLEAN")
+    assert "fcs0" not in out and _LABEL_NAME not in out
     assert ("hmc_set_vios_fc_port_label (restore)" in saved) == bool(original)
     assert {_CREATE_GROUP, _UPDATE_GROUP, _REMOVE_GROUP} <= saved.keys()
     for index in _attempt_rows(rows, saved):
         row = rows[index]
         rows[index : index + 1] = _ROW_DAMAGE[damage](row)
-        recover(2)
+        recover(2, "'fcs0'", f"'{_LABEL_NAME}'", f"'{_LABEL_NAME}-r'")
         rows[index : index + len(_ROW_DAMAGE[damage](row))] = [row]
     recover(0)
 
@@ -4307,8 +4309,121 @@ def test_label_port_own_group_after_failed_cleanup(
     hmc.groups.discard(group)
     if shown in ("current", "all"):
         hmc.groups.add(group)
-    out = recover(2, "fcs0", group)
-    assert f"{VIOS!r} vFC groups ['{group}']" in out
+    recover(2, f"{VIOS!r}", "'fcs0'", f"'{group}'", "before it created a group")
+
+
+def _lost_write(label_run, monkeypatch, at, reads):
+    """A write that took effect without a reply, then label reads that fail."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    _label_fault(hmc, at, "lost")
+    name = "_" + (_PORTS if at == 1 else _GROUPS)
+    read = getattr(hmc, name)
+
+    def fail():
+        setattr(hmc, name, lambda args: ("FAIL", "lost"))
+
+    if reads != "current":
+        _at_label_read(monkeypatch, "final", fail)
+    run = label_run(hmc)
+    setattr(hmc, name, read)
+    if reads != "final":
+        fail()
+    return run
+
+
+_LEFT = {1: ("'fcs0'",), 5: (f"'{_LABEL_NAME}'", f"'{_LABEL_NAME}-r'")}
+
+
+@pytest.mark.parametrize("reads", ["final", "current", "both"])
+@pytest.mark.parametrize("at", _LEFT)
+def test_label_names_after_lost_write(label_run, monkeypatch, at, reads):
+    _, _, recover = _lost_write(label_run, monkeypatch, at, reads)
+    out = recover(2, VIOS, *_LEFT[at])
+    assert out.count("'fcs0'") == 1
+    assert "fcs9999" not in out
+    if at == 1:
+        assert f"'{_LABEL_NAME}-r'" not in out
+
+
+@pytest.mark.parametrize(
+    "lost", ["baseline", "warning", "both", "call", "owner", "mapping"]
+)
+@pytest.mark.parametrize("at", _LEFT)
+def test_label_names_survive_lost_rows(label_run, monkeypatch, at, lost):
+    reads = "current" if lost == "both" else "both"
+    rows, _, recover = _lost_write(label_run, monkeypatch, at, reads)
+    call = f"{_SET_LABEL} (test label)" if at == 1 else f"{_CREATE_GROUP} (create)"
+    baseline = f"{_PORTS} (FC-port labels, baseline)"
+    titles = {
+        "baseline": [baseline],
+        "warning": ["network round trip"],
+        "both": [baseline, "network round trip"],
+        "call": [call],
+        "owner": ["hmc_get_system"],
+        "mapping": [network.network_mappings.BASELINE],
+    }[lost]
+    for title in titles:
+        rows.remove(next(row for row in rows if row["tool"] == title))
+    out = recover(2, "'fcs0'", *_LEFT[at])
+    assert ("VIOS is not verified" in out) == (lost in ("owner", "mapping"))
+
+
+def test_label_names_known_only_from_a_port_read(label_run, monkeypatch):
+    """The group reads, the baseline ports and the warning are lost. Port reads hold N."""
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    _label_fault(hmc, 5, "lost")
+    run = hmc._hmc_run_command
+
+    def fail():
+        setattr(hmc, "_" + _GROUPS, lambda args: ("FAIL", "lost"))
+        hmc._hmc_run_command = lambda args: (
+            ("FAIL", "lost") if args["cmd"].startswith("lslabelvios") else run(args)
+        )
+
+    _at_label_read(monkeypatch, "after create", fail)
+    rows, saved, recover = label_run(hmc)
+    fail()
+    rows.remove(saved[f"{_PORTS} (FC-port labels, baseline)"])
+    rows.remove(saved["network round trip"])
+    out = recover(2, "'fcs0'", f"'{_LABEL_NAME}'", f"'{_LABEL_NAME}-r'")
+    assert "fcs9999" not in out
+
+
+@pytest.mark.parametrize("at", _LEFT)
+def test_label_names_without_a_system(label_run, monkeypatch, at):
+    """A file that lost its system name still names what the warning holds."""
+    import asyncio
+
+    import live_test_recovery as recovery
+    from live_test.recovery import network as recovery_network
+
+    rows, _, _ = _lost_write(label_run, monkeypatch, at, "both")
+    document = {"config": {}, "artifacts": {}, "results": rows}
+    inputs = recovery.network_inputs_from_document(document, [9])
+    with pytest.raises(recovery.StateUnreadable) as caught:
+        asyncio.run(recovery_network.check_network(None, inputs))
+    assert all(name in str(caught.value) for name in ("'fcs0'", *_LEFT[at]))
+
+
+def test_label_names_accepted_probe(label_run):
+    """The probe's port is on no list, so only the rows say that it was written."""
+    rows, saved, recover = label_run(FakeHMC(absent_port_accepted=True))
+    recover(1, "'fcs0'", "'fcs9999'")
+    rows.remove(saved[f"{_SET_LABEL} (absent port)"])
+    recover(2, "'fcs0'", "'fcs9999'")
+
+
+def test_label_names_nothing_after_a_skip(label_run, monkeypatch):
+    """A run that wrote nothing claims no label, not even an older run's."""
+    labels = {"fcs0": "hmcl-00000000", network.ABSENT_PORT: "spare"}
+    hmc = FakeHMC(fc_labels=labels)
+    _, _, recover = label_run(hmc)
+    recover(0, "CLEAN")
+    monkeypatch.setattr(hmc, "_" + _PORTS, lambda args: ("FAIL", None))
+    out = recover(2, VIOS, "current ports")
+    assert "fcs" not in out and "may have changed" not in out
 
 
 def test_label_port_foreign_group_after_failed_cleanup(label_run):
