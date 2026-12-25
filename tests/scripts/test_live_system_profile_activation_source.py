@@ -2428,19 +2428,21 @@ def writes(h, state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "then"), [(str.lower, str.upper), (str.upper, str.lower)]
+)
 async def test_case_changes_between_reads_keep_the_run_and_its_cleanup(
-    packet, hardware, tmp_path
+    packet, hardware, tmp_path, first, then
 ):
     h, state = hardware
     packet["negative_cases"] = True
-    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
     partitions = h.list_logical_partitions.side_effect
     profiles = h.list_child.side_effect
     system = h.get_uom.return_value
     reads, switch = 0, 0
 
     def spell(value):
-        return respelled(value, str.upper if reads >= switch else str.lower)
+        return respelled(value, then if reads >= switch else first)
 
     async def list_partitions(uuid):
         nonlocal reads
@@ -2459,6 +2461,7 @@ async def test_case_changes_between_reads_keep_the_run_and_its_cleanup(
 
     spellings, last_read = set(), 4
     switch = 3  # The two preflight reads compare the prepared digest as text.
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
     while switch <= last_read:
         reads = 0
         h.submit_job.reset_mock()
@@ -2467,6 +2470,7 @@ async def test_case_changes_between_reads_keep_the_run_and_its_cleanup(
         doc = await capture_in(h, packet, tmp_path / str(switch))
         await arm.recover(h, packet, doc)
         last_read = reads
+        assert len(doc["negative_cases"]) == 2
 
         saved = [r["uuid"] for r in doc["fixtures"]]
         spellings.update(saved)
@@ -2528,6 +2532,57 @@ async def test_no_write_follows_an_unusable_inventory_reply(
         with pytest.raises((ValueError, PermissionError, RuntimeError)):
             await capture_in(h, packet, tmp_path / str(broken))
         assert before is not None and writes(h, state) == before
+
+
+@pytest.mark.asyncio
+async def test_inventory_order_and_duplicates_ignore_letter_case(packet, hardware):
+    h, state = hardware
+    member = state["members"][L]
+    member["profiles"].append(profile("later", P.replace("abcd", "abce"), L))
+    later = json.loads(json.dumps(member).replace(L, L.replace("abcd", "abce")))
+    later["Resource"].update(PartitionName="later", PartitionID="98")
+    state["members"][later["UUID"]] = later
+    before = await arm.observe(h, packet)
+
+    later["UUID"] = later["UUID"].upper()
+    member["profiles"][1]["UUID"] = member["profiles"][1]["UUID"].upper()
+    after = await arm.observe(h, packet)
+    assert after != before
+    assert arm._folded(after) == arm._folded(before)
+
+    member["profiles"][1]["UUID"] = P.upper()
+    with pytest.raises(ValueError, match="unique contained profile"):
+        await arm.observe(h, packet)
+
+
+@pytest.mark.asyncio
+async def test_ownership_is_checked_when_the_partition_changes_case(
+    packet, hardware, tmp_path, monkeypatch
+):
+    h, state = hardware
+    packet["baseline_sha256"] = arm._baseline_digest(await arm.preflight(h, packet))
+    teardown = arm.teardown
+
+    async def disowned(hmc, packet, document, directory):
+        *_, fixture = state["members"].values()
+        description = fixture["Resource"]["Description"]
+        fixture["UUID"] = fixture["UUID"].upper()
+        fixture["Resource"]["Description"] = "someone else's partition"
+        before = writes(h, state)
+        with pytest.raises(PermissionError):
+            await teardown(hmc, packet, document, directory)
+        assert writes(h, state) == before
+        fixture["Resource"]["Description"] = description
+        await teardown(hmc, packet, document, directory)
+
+    monkeypatch.setattr(arm, "teardown", disowned)
+    document = await capture_in(h, packet, tmp_path)
+    saved = document["inventory_reads"][-1]["observed"]["partitions"][-1]
+    assert saved["UUID"].isupper()
+    await arm.recover(h, packet, document)
+    saved["Resource"]["Description"] = "someone else's partition"
+    with pytest.raises(PermissionError):
+        await arm.recover(h, packet, document)
 
 
 @pytest.mark.asyncio
