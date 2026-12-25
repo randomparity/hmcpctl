@@ -19,7 +19,7 @@ two kinds of run, and recovery could then not tell them apart.
 - The plan arm stays `dedicated`. The release window preflights
   `--group dedicated-core`, runs `live_dedicated.py --core` and recovers
   `test-results-dedicated-core.json`.
-- The route needs only `LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME`. It ignores the prefix,
+- The route and its preflight need only `LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME`. It ignores the prefix,
   profile and slot settings, because it names no partition and picks no slot. Without
   the system name it records a SKIP. It never falls back to `LIVE_TEST_SYSTEM_NAME`.
 - It does not apply the release and model check of the slot arm. That check protects raw
@@ -29,8 +29,8 @@ two kinds of run, and recovery could then not tell them apart.
 - Every call goes through the read-only client that preflight uses for its network
   target. The client moves from `live_test_preflight.py` to `live_test/inventory.py` so
   both callers share one rule. It passes tools whose catalog effect is `read` and one
-  exact `lshwres` vNIC listing. Any other call raises before it reaches the server, and
-  the harness records a FAIL row.
+  exact `lshwres` vNIC listing. Any other call is refused before it reaches the server and
+  returns a failure, which the read that made the call records as FAIL.
 - The runner accepts subtask 29 only as `--group dedicated-core` with its reserved
   result name and fresh private outputs. No earlier artifacts are restored.
 
@@ -43,8 +43,8 @@ The matrix admits a `dedicated-core` document only when all of the following hol
 - Its observations are those six, each passed with its full assertion set. This includes
   `parents-are-listed-ports` and `ports-belong-to-adapter`.
 - The one exception is `vnic.list`. When the vNIC discovery read passes and lists no
-  vNIC, the row is `hmc_list_vnics (empty)` and there is no observation. The release
-  makes no vNIC claim, and a system without vNICs is a valid target.
+  vNIC, the row is `hmc_list_vnics (empty)` and there is no observation. Generation
+  checks that exact label, because the filtered matrix no longer holds it. The release makes no vNIC claim, and a system without vNICs is a valid target.
 
 An empty adapter or logical-port listing, a skipped read and a failed read each lack a
 required row or observation, so generation refuses the file. `qualify` maps
@@ -53,16 +53,18 @@ for the other core routes.
 
 ## Recovery
 
-A read-only run leaves nothing, so recovery reports it clean without contacting the HMC.
+A completed read-only run leaves nothing, so recovery reports it clean without contacting
+the HMC. An interrupted one keeps the existing exit 2 for partial runs. It needs no system
+cleanup, but its files must be preserved elsewhere before a rerun.
 Recovery accepts a document as read-only only when the group is `dedicated-core`, the
 subtasks are exactly `[29]`, no `pcie_*` artifact is set, and every row is ST29 with a
 label the route writes. If the document claims either the group or subtask 29 and
 fails any of these, recovery exits 2.
 
 For subtasks 24 and 25, a document without usable markers still means "stopped before
-selection", but only while its rows agree. When a row shows that a slot was selected or
-a later phase ran (rows 30 to 34 and 36), recovery exits 2 and says that the markers are
-missing. A document with markers takes the existing checks unchanged.
+selection", but only while the rest of the file agrees. Recovery exits 2 and says that the
+markers are missing when any `pcie_*` artifact is set, when the rows are not a list, or
+when a row shows that a slot was selected or a later phase ran (rows 30 to 34 and 36). A document with markers takes the existing checks unchanged.
 
 ## Global Constraints
 
