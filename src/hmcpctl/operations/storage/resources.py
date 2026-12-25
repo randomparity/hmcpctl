@@ -17,6 +17,7 @@ from hmcpctl.client.client_storage import (
     storage_mapping_id,
 )
 from hmcpctl.client.core import HMCClient
+from hmcpctl.client.volume_group_inventory import is_plain_link
 from hmcpctl.documents.storage import (
     MAPPING_NAME_FIELDS,
     StorageKind,
@@ -701,7 +702,7 @@ async def _vios_native_identity(hmc: HMCClient, vios_uuid: str) -> tuple[str, in
     href = link.get("href") if isinstance(link, Mapping) else None
     _, marker, system_uuid = (
         urlparse(href).path.rpartition("/ManagedSystem/")
-        if isinstance(href, str)
+        if isinstance(href, str) and is_plain_link(href)
         else ("", "", "")
     )
     if (

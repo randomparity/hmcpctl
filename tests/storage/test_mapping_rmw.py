@@ -210,9 +210,48 @@ async def test_create_fails_closed_with_invalid_associated_managed_system(
 
 
 @pytest.mark.asyncio
-async def test_detach_unaffected_without_associated_managed_system(mock_hmc):
-    """A detach never builds a client-LPAR href, so a missing link doesn't block it."""
-    get, post = _routes(mock_hmc, _ok(body=vios_entry(system_uuid=None)))
+@_parametrize_create
+@pytest.mark.parametrize("damage", ["&#9;", "&#10;", "&#13;", " ", "&#127;"])
+@pytest.mark.parametrize(
+    "position", ["https://", "/rest/api/uom/Managed", SYSTEM_UUID[:8], SYSTEM_UUID]
+)
+async def test_create_refuses_a_damaged_managed_system_link(
+    mock_hmc, create, damage, position
+):
+    link = f"https://hmc.example.invalid:12443/rest/api/uom/ManagedSystem/{SYSTEM_UUID}"
+    damaged = link.replace(position, position + damage, 1)
+    body = vios_entry().replace(f'"{link}"', f'"{damaged}"')
+    assert body != vios_entry()
+    _, post = _routes(mock_hmc, _ok(body=body))
+
+    async with HMCClient(make_config()) as hmc:
+        with pytest.raises(HMCError, match="no usable AssociatedManagedSystem"):
+            await create(hmc)
+
+    assert not post.called
+
+
+@pytest.mark.asyncio
+@_parametrize_create
+async def test_create_accepts_a_path_only_managed_system_link(mock_hmc, create):
+    body = vios_entry().replace("https://hmc.example.invalid:12443/", "/")
+    _, post = _routes(mock_hmc, _ok(body=body))
+
+    async with HMCClient(make_config()) as hmc:
+        await create(hmc)
+
+    assert post.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "system_uuid", [None, f"{SYSTEM_UUID}&#9;"], ids=["missing", "damaged"]
+)
+async def test_detach_unaffected_without_associated_managed_system(
+    mock_hmc, system_uuid
+):
+    """A detach never builds a client-LPAR href, so an unusable link doesn't block it."""
+    get, post = _routes(mock_hmc, _ok(body=vios_entry(system_uuid=system_uuid)))
 
     async with HMCClient(make_config()) as hmc:
         await _detach(hmc)
