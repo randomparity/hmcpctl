@@ -338,8 +338,7 @@ def serve_deletes(hmc, *outcomes: Exception | None) -> None:
     remaining = list(outcomes)
     hmc.deleted_storage = set()
 
-    async def delete(_vios, group, name, *, require_complete):
-        assert require_complete
+    async def delete(_vios, group, name):
         failure = remaining.pop(0) if remaining else None
         if failure is not None:
             raise failure

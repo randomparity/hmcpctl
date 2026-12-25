@@ -425,8 +425,16 @@ class StorageClient(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     async def _get_vg_raw_xml(
-        self, vios_uuid: str, vg_uuid: str, *, require_complete: bool = False
+        self, vios_uuid: str, vg_uuid: str
     ) -> tuple[str | None, Element, bytes]: ...
+
+    async def _editable_group(
+        self, vios_uuid: str, vg_uuid: str
+    ) -> tuple[str | None, Element, bytes]: ...
+
+    async def _media_response(self, vios_uuid: str, vg_uuid: str) -> httpx.Response: ...
+
+    async def _guarded_vios(self, vios_uuid: str) -> dict[str, Any]: ...
 
     async def _post_vg_xml(
         self,
