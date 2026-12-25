@@ -9,9 +9,9 @@ Before each cycle writes, its reads must agree and the new name must be unused i
 volume group and in every mapping on the VIOS (#2470). A name left by an earlier run
 stops the arm.
 
-The first cycle sends its next write only while every result of the last step proves
-that the disk is the one it created (#2492). Otherwise it keeps the saved name, says
-to inspect only, and stops.
+Each cycle sends its next write only while every result so far proves that the disk is
+the one it created (#2492, #2493). Otherwise it keeps the saved name, says to inspect
+only, and stops.
 
 The disk's name carries a per-run tag and is stored in the run's artifacts before the
 create. Whether the volume exists is always read back through the VIOS's own
@@ -351,7 +351,11 @@ class _Scenario:
         return listing if st == "PASS" else None
 
     async def volumes(self, label: str) -> frozenset[str] | None:
-        return volume_names(await self.listing(label))
+        """The volumes, only from a complete listing of the configured group."""
+        names, complete = _selected_volumes(
+            await self.listing(label), self.config.vdisk_volume_group_name
+        )
+        return frozenset(names) if complete else None
 
     async def mappings(self, label: str) -> frozenset[tuple[object, ...]] | None:
         st, data = self.note(
@@ -500,28 +504,27 @@ class _Scenario:
             self.artifacts.storage_disk_name = None
 
     def delete_command(self, name: str) -> str:
-        return (
-            f"hmcpctl storage delete-disk {shlex.quote(self.vios)} --vg "
-            f"{shlex.quote(self.vg)} --name {name} --system "
-            f"{shlex.quote(self.config.system_name)}"
+        """What to do about a disk that may remain: inspect only."""
+        listing = volume_listing(
+            self.config.system_name, self.vios_id, self.config.vdisk_volume_group_name
         )
-
-    def detach_command(self, mapping_id: object = "<mapping id>") -> str:
-        vios = shlex.quote(self.vios)
-        system = shlex.quote(self.config.system_name)
         return (
-            f"hmcpctl storage list-mappings {vios} --system {system}; hmcpctl "
-            f"storage detach-mapping {vios} {shlex.quote(str(mapping_id))} "
-            f"--system {system}"
+            f"inspect only: look for {name!r} with {listing}, run "
+            "scripts/live_test_recovery.py, and verify who created it before any change"
         )
 
     def adapter_command(self) -> str:
-        system = shlex.quote(self.config.system_name)
         return (
-            f"lshwres -r virtualio --rsubtype scsi -m {system} --level lpar; "
-            f"remove each adapter the run added with chhwres -r virtualio "
-            f"--rsubtype scsi -m {system} -o r --id <partition id> -s <slot>"
+            f"inspect only: lshwres -r virtualio --rsubtype scsi -m "
+            f"{shlex.quote(self.config.system_name)} --level lpar; run "
+            "scripts/live_test_recovery.py, and verify who added an adapter before "
+            "any change"
         )
+
+    def stop(self, what: str) -> _Stop:
+        """Record why the cycle cannot go on; the saved name stays."""
+        self.manual(what, self.delete_command(self.name))
+        return _Stop(what)
 
     async def detach(
         self, name: str, mapping_id: object, label: str
@@ -541,7 +544,7 @@ class _Scenario:
         after = await self.mappings(f"post-{label}")
         gone = after is not None and not self.run_rows(after, name)
         if not gone:
-            self.manual(f"{name} may still be mapped", self.detach_command(mapping_id))
+            self.manual(f"{name} may still be mapped", self.delete_command(name))
         return st, data, after, gone
 
     def drift(
@@ -557,7 +560,7 @@ class _Scenario:
             equal = False
             self.manual(
                 f"VIOS storage mappings differ from the baseline {when}",
-                self.detach_command(),
+                self.delete_command(self.name),
             )
         if adapters != baseline.adapters:
             equal = False
@@ -600,38 +603,6 @@ class _Scenario:
 
 class _Lifecycle(_Scenario):
     """Create, map, guarded delete, detach, delete (scenario st40-disk-lifecycle)."""
-
-    async def volumes(self, label: str) -> frozenset[str] | None:
-        """The volumes, only from a complete listing of the configured group."""
-        names, complete = _selected_volumes(
-            await self.listing(label), self.config.vdisk_volume_group_name
-        )
-        return frozenset(names) if complete else None
-
-    def inspect_only(self) -> str:
-        listing = volume_listing(
-            self.config.system_name, self.vios_id, self.config.vdisk_volume_group_name
-        )
-        return (
-            f"inspect only: look for {self.name!r} with {listing}, run "
-            "scripts/live_test_recovery.py, and verify who created it before any change"
-        )
-
-    def detach_command(self, mapping_id: object = None) -> str:
-        return self.inspect_only()
-
-    def adapter_command(self) -> str:
-        return (
-            f"inspect only: lshwres -r virtualio --rsubtype scsi -m "
-            f"{shlex.quote(self.config.system_name)} --level lpar; run "
-            "scripts/live_test_recovery.py, and verify who added an adapter before "
-            "any change"
-        )
-
-    def stop(self, what: str) -> _Stop:
-        """Record why the cycle cannot go on; the saved name stays."""
-        self.manual(what, self.inspect_only())
-        return _Stop(what)
 
     def record_create(self, created: tuple[bool, ...], *, restored: bool) -> None:
         self.state.record_verified(
@@ -912,7 +883,7 @@ class _Attach(_Scenario):
 
     async def run(self, baseline: _Baseline) -> None:
         await self.require_applied()
-        name = self.reserve_name(baseline)
+        self.name = self.reserve_name(baseline)
         st, data = self.note(
             "hmc_attach_disk_to_lpar",
             "run disk",
@@ -922,23 +893,36 @@ class _Attach(_Scenario):
                 lpar_name_or_uuid=self.config.lp3_name,
                 vios_uuid=self.vios,
                 vg_uuid=self.vg,
-                disk_name=name,
+                disk_name=self.name,
                 capacity_mib=DISK_SIZE_MIB,
                 system_name_or_uuid=self.config.system_name,
             ),
         )
-        steps = field(data, "steps")
-        completed = (
-            st == "PASS"
-            and field(data, "workflow_completed") is True
-            and isinstance(steps, list)
-            and len(steps) == 2
-            and all(field(step, "status") == "ok" for step in steps)
-        )
+        attached = self.attached(data) if st == "PASS" else None
         listed = mapped = restored = False
         try:
-            listed, mapped = await self.clean_up(name)
-            restored = await self.restored(baseline)
+            volumes = await self.volumes("post-attach")
+            mappings = await self.mappings("post-attach")
+            rows = self.run_rows(mappings or frozenset(), self.name)
+            listed = volumes is not None and self.name in volumes
+            mapped = (
+                len(rows) == 1
+                and rows[0][0] is not None
+                and self.names_partition(rows[0])
+            )
+            if (
+                attached is None
+                or mappings is None
+                or volumes != baseline.volumes | {self.name}
+                or (not mapped if attached else rows)
+                or _mapped(mappings) - {*rows} != _mapped(baseline.mappings)
+            ):
+                raise self.stop(
+                    f"the reply and listings do not show that this run created "
+                    f"{self.name} and what it is mapped to"
+                )
+            await self.clean_up(baseline, rows[0][0] if attached else None)
+            restored = True
         finally:
             self.state.record_verified(
                 SUBTASK,
@@ -946,7 +930,7 @@ class _Attach(_Scenario):
                 operation="storage.attach_disk",
                 scenario=ATTACH_SCENARIO,
                 assertions=[
-                    Assertion("workflow-completed", completed),
+                    Assertion("workflow-completed", attached is True),
                     Assertion("volume-listed", listed),
                     Assertion("mapping-listed", mapped),
                 ],
@@ -954,33 +938,47 @@ class _Attach(_Scenario):
                 data=data,
             )
 
-    async def clean_up(self, name: str) -> tuple[bool, bool]:
-        """Remove what the attach left, as listed; returns (volume, mapping) listed.
+    def attached(self, data: object) -> bool | None:
+        """Whether the reply says the new disk was mapped; None unless it was created.
 
-        The tool reports a failed step as `error` rather than failing, so cleanup
-        follows the listings, not the result.
+        The tool reports a failed step as `error` inside a passing reply.
         """
-        volumes = await self.volumes("post-attach")
-        mappings = await self.mappings("post-attach")
-        if volumes is None or mappings is None:
-            self.manual(
-                f"cannot confirm what the attach of {name} created",
-                self.detach_command(),
+        steps = field(data, "steps")
+        if not isinstance(steps, list) or not self.names_partition(
+            (None, field(data, "lpar_uuid"))
+        ):
+            return None
+        outcome = [(field(step, "step"), field(step, "status")) for step in steps]
+        completed = field(data, "workflow_completed")
+        for mapped, status in ((True, "ok"), (False, "error")):
+            if completed is mapped and outcome == [
+                ("create_disk", "ok"),
+                ("storage", status),
+            ]:
+                return mapped
+        return None
+
+    async def clean_up(self, baseline: _Baseline, mapping_id: object | None) -> None:
+        """Remove the run's disk; returns only when the VIOS is verified as restored."""
+        if mapping_id is not None:
+            st, _, after, _ = await self.detach(self.name, mapping_id, "attach cleanup")
+            if (
+                st != "PASS"
+                or after is None
+                or _mapped(after) != _mapped(baseline.mappings)
+            ):
+                raise self.stop(f"the detach of {self.name} is not confirmed")
+        if not await self.unchanged(baseline, self.name):
+            raise self.stop(
+                f"the volumes and mappings do not show that {self.name} is safe to delete"
             )
-            raise _Stop("attach state unknown")
-        rows = self.run_rows(mappings, name)
-        if len(rows) > 1:
-            self.manual(f"{name} is mapped {len(rows)} times", self.detach_command())
-            raise _Stop("ambiguous mapping")
-        if rows:
-            *_, gone = await self.detach(name, rows[0][0], "attach cleanup")
-            if not gone:
-                raise _Stop("detach not confirmed")
-        if name in volumes:
-            await self.delete(name, "attach cleanup")
-        else:
-            self.forget(name)
-        return name in volumes, len(rows) == 1 and self.names_partition(rows[0])
+        _, _, left = await self.send_delete(self.name, "attach cleanup")
+        restored = await self.restored(baseline)
+        if left != baseline.volumes or not restored:
+            raise self.stop(
+                f"cannot confirm that {self.name} is gone and the rest is as before"
+            )
+        self.forget(self.name)
 
     async def restored(self, baseline: _Baseline) -> bool:
         volumes = await self.volumes("post-cleanup")
@@ -988,7 +986,13 @@ class _Attach(_Scenario):
         adapters = await self.adapters("post-cleanup")
         free = await self.free_mib("post-cleanup")
         same = self.drift(baseline, mappings, adapters, "after the attach cleanup")
-        return same and volumes == baseline.volumes and free == baseline.free_mib
+        return (
+            same
+            and volumes == baseline.volumes
+            and free == baseline.free_mib
+            # The second look catches a disk or mapping that comes back.
+            and await self.unchanged(baseline)
+        )
 
 
 async def _preconditions(client: Client, state: RunState) -> int | None:
