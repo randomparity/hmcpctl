@@ -21,7 +21,6 @@ from hmcpctl.client.client_storage import (
     _ADAPTER_SIDE_EFFECT,
     _UOM_NS,
     _append_mapping,
-    _require_collections,
     _required_etag,
     _rmw_vios_mapping,
     _whole_gib,
@@ -222,7 +221,7 @@ class OpticalMediaMixin:
         serialize writers to the same VolumeGroup.
         """
         size_gib = _whole_gib(size_mib)
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
 
         vmlib = self._find_vmlib(vg_elem)
         if vmlib is None:
@@ -236,14 +235,6 @@ class OpticalMediaMixin:
         opt_media_tag = f"{{{_UOM_NS}}}OpticalMedia"
         opt_media = vmlib.find(opt_media_tag)
         if opt_media is None:
-            repo_name_idx = next(
-                (
-                    i
-                    for i, c in enumerate(list(vmlib))
-                    if localname(c.tag) == "RepositoryName"
-                ),
-                None,
-            )
             opt_media = ET.Element(
                 opt_media_tag,
                 attrib={"kb": "CUD", "kxe": "false", "schemaVersion": "V1_0"},
@@ -252,10 +243,9 @@ class OpticalMediaMixin:
                 ET.SubElement(opt_media, f"{{{_UOM_NS}}}Metadata"),
                 f"{{{_UOM_NS}}}Atom",
             )
-            if repo_name_idx is not None:
-                vmlib.insert(repo_name_idx, opt_media)
-            else:
-                vmlib.append(opt_media)
+            # The read refuses a repository without exactly one RepositoryName.
+            names = [localname(child.tag) for child in vmlib]
+            vmlib.insert(names.index("RepositoryName"), opt_media)
 
         vom_tag = f"{{{_UOM_NS}}}VirtualOpticalMedia"
         vom = ET.SubElement(opt_media, vom_tag, attrib={"schemaVersion": "V1_0"})
@@ -283,27 +273,19 @@ class OpticalMediaMixin:
         vios_uuid: str,
         vg_uuid: str,
         media_name: str,
-        *,
-        require_complete: bool = False,
     ) -> dict[str, Any] | None:
         """Delete a VirtualOpticalMedia (ISO image) from the media repository.
 
         Uses a read-modify-write pattern: GET the full VolumeGroup XML, remove the
         named VirtualOpticalMedia node from the OpticalMedia container, then POST back
-        with If-Match set to the GET's ETag (ADR 0171). ``require_complete`` refuses,
-        without writing, a reply marked partial in its HTTP headers, one for another
-        group, one without the volume or disk collection and one that lists the name
-        twice in the edited list. Other lost contents are not detected (#2489).
+        with If-Match set to the GET's ETag (ADR 0171). Refuses, without writing,
+        a reply :meth:`_editable_group` refuses.
 
         The HMC may ignore If-Match (observed on V10R3 M1060, ADR 0328), so this
         whole-group write can silently lose a concurrent change. Callers must
         serialize writers to the same VolumeGroup.
         """
-        etag, vg_elem, _raw = await self._get_vg_raw_xml(
-            vios_uuid, vg_uuid, require_complete=require_complete
-        )
-        if require_complete:
-            _require_collections(vg_elem)
+        etag, vg_elem, _raw = await self._editable_group(vios_uuid, vg_uuid)
 
         vmlib = self._find_vmlib(vg_elem)
         if vmlib is None:
@@ -324,12 +306,6 @@ class OpticalMediaMixin:
         ]
         if not matches:
             return None
-        if require_complete and len(matches) > 1:
-            raise HMCError(
-                f"Refusing to delete media {media_name!r}: the repository holds "
-                f"{len(matches)} images with that name; expected exactly one.",
-                409,
-            )
         opt_media.remove(matches[0])
 
         return await self._post_vg_xml(

@@ -698,13 +698,13 @@ def test_create_virtual_disk_builds_xml(monkeypatch, mock_hmc):
     _hmc_env(monkeypatch)
     mock_hmc.get(f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup").mock(
         return_value=httpx.Response(
-            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="rootvg")
+            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="clientvg1")
         )
     )
     path = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}"
     mock_hmc.get(path).mock(
         return_value=httpx.Response(
-            200, text=_feed(VG_UUID, "VolumeGroup"), headers={"ETag": '"etag-1"'}
+            200, text=_BARE_VG_FEED, headers={"ETag": '"etag-1"'}
         )
     )
     route = mock_hmc.post(path).mock(
@@ -805,12 +805,14 @@ def test_map_storage_invalid_kind_raises(monkeypatch, mock_hmc):
 # Virtual media repository
 # ---------------------------------------------------------------------- #
 
-_BARE_VG_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+_BARE_VG_FEED = f"""<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
-    <content>
+    <id>{VG_UUID}</id><content>
       <VolumeGroup xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/">
+        <Metadata><Atom><AtomID>{VG_UUID}</AtomID></Atom></Metadata>
         <GroupName>clientvg1</GroupName>
+        {vg_fixtures.PHYSICAL_VOLUMES}
         <VirtualDisks/>
       </VolumeGroup>
     </content>
@@ -831,6 +833,7 @@ _VMLIB_VG_FEED = f"""<?xml version="1.0" encoding="UTF-8"?>
             <RepositorySize>7000</RepositorySize>
           </VirtualMediaRepository>
         </MediaRepositories>
+        {vg_fixtures.PHYSICAL_VOLUMES}
       </VolumeGroup>
     </content>
   </entry>
@@ -846,7 +849,7 @@ def test_create_media_repository_builds_xml(monkeypatch, mock_hmc):
     _hmc_env(monkeypatch)
     mock_hmc.get(f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup").mock(
         return_value=httpx.Response(
-            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="rootvg")
+            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="clientvg1")
         )
     )
     vg_path = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}"
@@ -870,7 +873,7 @@ def test_create_optical_media_builds_xml(monkeypatch, mock_hmc):
     _hmc_env(monkeypatch)
     mock_hmc.get(f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup").mock(
         return_value=httpx.Response(
-            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="rootvg")
+            200, text=_feed(VG_UUID, "VolumeGroup", GroupName="clientvg1")
         )
     )
     vg_path = f"/rest/api/uom/VirtualIOServer/{VIOS_UUID}/VolumeGroup/{VG_UUID}"
