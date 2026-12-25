@@ -1,4 +1,4 @@
-"""Whole-group writes refuse a reply that lost something (#2489, ADR 0554).
+"""Whole-group writes refuse a reply that lost something (#2489, #2510, ADR 0554).
 
 The base is the captured group with the captured repository. The added disks, volume
 and parent links, every damaged reply and every listing are constructed.
@@ -37,7 +37,10 @@ WRITES = {
     "delete_optical_media": ("media-1",),
     "create_media_repository": (2048,),
     "delete_media_repository": (),
+    "extend_virtual_disk": ("disk-1", 2),
+    "resize_media_repository": (16,),
 }
+GROWTH = ("extend_virtual_disk", "resize_media_repository")
 
 
 def _disk(name: str) -> ET.Element:
@@ -180,9 +183,16 @@ def _routes(mock_hmc, reply: str | bytes, listed: ET.Element, headers=None):
     return mock_hmc.post(GROUP_PATH).respond(200, content=reply)
 
 
+async def _partition_size(_name: str) -> int:
+    return 512
+
+
 async def _write(method: str, *arguments):
+    options = {"partition_size": _partition_size} if method in GROWTH else {}
     async with HMCClient(make_config()) as hmc:
-        return await getattr(hmc, method)(VIOS, GROUP, *(arguments or WRITES[method]))
+        return await getattr(hmc, method)(
+            VIOS, GROUP, *(arguments or WRITES[method]), **options
+        )
 
 
 async def _refused(method: str, post, reason: str) -> HMCError:
@@ -200,8 +210,9 @@ async def _refused(method: str, post, reason: str) -> HMCError:
 )
 async def test_a_damaged_reply_is_refused_unwritten(mock_hmc, method, contents, damage):
     edit, reason = DAMAGE[contents][damage]
-    # The image writes need a repository; the repository writes would refuse one in use.
-    if "repository" not in method:
+    # The image and growth writes need a repository; creating or deleting one would refuse
+    # one in use.
+    if method in GROWTH or "repository" not in method:
         contents = "images"
     reply = _group(contents)
     edit(reply)

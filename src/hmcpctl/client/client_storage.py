@@ -493,14 +493,14 @@ async def _grow_group_size(
 ) -> SizeGrowth:
     """Grow one size node by a whole-group read-modify-write (ADR 0399).
 
-    Refuses, before any write, a target that is not larger, does not fit the free
-    space, or is not a whole number of physical partitions. A refused POST (4xx)
-    applied nothing; any other failure after sending it may have grown the volume,
-    so it is reported as such and never retried (#779).
+    Refuses, before any write, a reply ``_editable_group`` refuses, and a target that
+    is not larger, does not fit the free space, or is not a whole number of physical
+    partitions. A refused POST (4xx) applied nothing; any other failure after sending
+    it may have grown the volume, so it is reported as such and never retried (#779).
     """
     _require_growth_target(size_gib)
     with _before_volume_group_post():
-        etag, vg_elem, _ = await client._get_vg_raw_xml(vios_uuid, vg_uuid)
+        etag, vg_elem, _ = await client._editable_group(vios_uuid, vg_uuid)
         etag = _required_etag(etag)
         state = volume_group_state(
             {"Resource": element_to_dict(vg_elem)}, vg_uuid, operation

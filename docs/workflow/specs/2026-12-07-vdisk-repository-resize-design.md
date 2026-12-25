@@ -27,7 +27,7 @@ existing `_get_vg_raw_xml` / `_post_vg_xml` helpers (ADR 0171):
 Each raises before the POST, naming the observed values:
 
 1. `size_gib` not a positive integer (the CLI and tool schema bound it to 1..1048576).
-2. The GET has no ETag, or is an incomplete inventory (`require_complete=True`).
+2. The GET has no ETag, or the reply fails the whole-group check (ADR 0554).
 3. The group is `rootvg` (`refuse_system_group`): IBM states no operation can be
    performed on rootvg (`218-volume-group.md:31-33`).
 4. Disk: no disk of that name (404) or several (409). Repository: none (404).
