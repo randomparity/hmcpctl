@@ -53,9 +53,10 @@ deletes, both inventories must equal the baseline, switches included.
 
 Without the setting, ST9's calls, rows and rules are today's. Row names, assertions and
 their order do not change in either mode. The only new rows are the switch listings, which
-recovery and the results matrix ignore. Recovery reads the saved raw rows, so older files still
-work, and its two calls to `_added_network` keep their meaning. The storage and label exercises
-keep their addresses (#2407).
+recovery and the results matrix ignore; the `network target` failure row can now also follow a
+write. Recovery reads the saved raw rows, so older files still work, and its two calls to
+`_added_network` keep their meaning. The storage exercises (#2407) and the label exercises keep
+their addresses.
 
 Rejected: matching by VLAN and name and only reporting the switch, because the wrong network would
 still be deleted; and adopting a new adapter after a lost reply, because an adapter has no name
