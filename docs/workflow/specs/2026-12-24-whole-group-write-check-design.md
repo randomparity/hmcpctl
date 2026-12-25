@@ -35,9 +35,10 @@ posted document do not change. Offline verification only.
   - a listed physical volume, disk, repository or image must be there under its name;
   - each other listed element must be there, inside the same parent;
   - an element with text in the listing must have text in the reply.
-  Not compared: what the text says, except the names above; `Metadata`; attributes; and the
-  group's two parent links, which C3 checks. The reply may show more than the listing. A group
-  that is not listed is refused.
+  The group's own name, serial number and device ID must also be the listing's, and no other
+  listed group may share its serial number or device ID. No other text is compared, only its
+  presence. Nor are `Metadata`, attributes, or the group's two parent links, which C3 checks.
+  The reply may show more than the listing. A group that is not listed is refused.
 - C3. Whatever the listing shows, the reply is refused if it has: no physical volume; a
   second list of one kind, or more than one repository; one name twice among its physical
   volumes, disks or images; one device ID twice among its images; an attribute outside those
@@ -77,8 +78,9 @@ posted document do not change. Offline verification only.
   - An unreadable listing, whichever of the VIOS's groups causes it, stops the write. The
     standalone commands already need that listing to select the group. A decommission disk
     delete did not, and now does.
-  - A reply that shows more than the listing, or another value, is posted as read. The group's
-    own reply is the later read, so a difference is not evidence of a loss.
+  - A reply that shows more than the listing, or another value outside the names and IDs in C2,
+    is posted as read. The group's own reply is the later read, so a difference is not evidence
+    of a loss.
 - Covered elsewhere — other decommission behavior (#2435), hardware runs (#2279).
 - Not covered — these readers drop a tab or newline in a parent link before they compare it.
   This was already reported as a follow-up of #2435.
