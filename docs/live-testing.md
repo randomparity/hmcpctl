@@ -242,7 +242,8 @@ the `lpar-power` slot described next, and
 a separate [running guest for ST39](#running-guest-release-verification).
 `lpar-power` still needs one unowned dedicated slot that no profile lists, on the run's own
 system, with `LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME` and `LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX`
-set. Without it that arm records a SKIP, which holds qualification.
+set. If `LIVE_TEST_DEDICATED_PCIE_DRC_INDEX` is set, that slot must itself be the spare one.
+Without a spare slot that arm records a SKIP, which holds qualification.
 Use `st39-lpar-config` on `boot_order.set` with `pending-boot-string-read-back`.
 Require that same scenario on **both** `lpar.dlpar_mem` and `lpar.dlpar_proc`
 with all seven assertions on each operation.
@@ -1903,7 +1904,7 @@ these sets of them:
 | 71 (vmedia-media-change) | everything 16–22 reads, for its own two media and its power-on, and a virtual optical device toward the test partition mapped with no medium |
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
 | 23 (sriov) | the configured logical port and its physical parent, plus the partition profile’s `sriov_eth_logical_ports` |
-| 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline. A file that shows a selected slot but lost its run marker or partition name exits 2 without a check of the slot |
+| 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline. Recovery exits 2 for a file that shows a selected slot but lost its run marker, partition name or slot, and for one whose group or row label is a list or an object. It still runs every check the file allows |
 | 29 (dedicated-core) | nothing on the HMC: the run only read. A completed file is clean when its group, subtask and rows are the read-only route's and it records no fixture; otherwise recovery exits 2 |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |

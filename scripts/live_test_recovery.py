@@ -131,7 +131,12 @@ from live_test.recovery.partition import (
     lpar_power_inputs_from_document,
     lpar_reconfigure_inputs_from_document,
 )
-from live_test.recovery.pcie import check, custody_problem, inputs_from_document
+from live_test.recovery.pcie import (
+    check,
+    custody_problem,
+    inputs_from_document,
+    without_damaged_rows,
+)
 from live_test.recovery.storage import (
     MEDIA_SUBTASKS,
     check_provision_boot_media,
@@ -504,6 +509,7 @@ def _recover_generic_document(
     unread: list[str] = [storage_error] if storage_error else []
     if message := custody_problem(document, subtasks):
         unread.append(message)
+        document = without_damaged_rows(document)
     netboot_input = None
     if product_netboot.SUBTASK in subtasks:
         try:

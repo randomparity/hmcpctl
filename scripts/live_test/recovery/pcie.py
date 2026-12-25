@@ -67,7 +67,8 @@ def inputs_from_document(document: Any) -> RecoveryInputs | None:
 
 
 #: Rows the slot arms write only after they selected a slot.
-_SLOT_PHASES = frozenset({30, 31, 32, 33, 34, 36})
+_SLOT_PHASES = (30, 31, 32, 33, 34, 36)
+_BY_HAND = "check the system by hand for a fixture partition or an assigned slot"
 
 
 def _selected_a_slot(row: Any) -> bool:
@@ -77,20 +78,42 @@ def _selected_a_slot(row: Any) -> bool:
     )
 
 
+def _damaged(row: Any) -> bool:
+    return isinstance(row, dict) and any(
+        isinstance(row.get(key), (list, dict)) for key in ("subtask", "tool")
+    )
+
+
+def without_damaged_rows(document: dict[str, Any]) -> dict[str, Any]:
+    """The file without rows whose labels the other checks cannot read."""
+    rows = document.get("results")
+    if not isinstance(rows, list):
+        return document
+    return document | {"results": [row for row in rows if not _damaged(row)]}
+
+
 def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None:
     """Why this file cannot show that its run left no slot or partition behind.
 
     A slot-changing file that lost its markers must not read as clean, neither as a
-    read-only run nor as one that stopped before it selected a slot.
+    read-only run nor as one that stopped before it selected a slot. None for every
+    other arm's file.
     """
     run, artifacts, rows = (document.get(k) for k in ("run", "artifacts", "results"))
+    group = run.get("group") if isinstance(run, dict) else None
+    core = group == CORE_GROUP or INVENTORY_SUBTASK in subtasks
+    if not (core or {24, 25} & set(subtasks) or group in ("dedicated", "bare-cec")):
+        return None
+    if isinstance(group, (list, dict)) or (
+        isinstance(rows, list) and any(map(_damaged, rows))
+    ):
+        return f"the file's group or a row label is a list or an object; {_BY_HAND}"
     marked = not isinstance(artifacts, dict) or any(
         value is not None
         for name, value in artifacts.items()
         if name.startswith("pcie_")
     )
-    group = run.get("group") if isinstance(run, dict) else None
-    if group == CORE_GROUP or INVENTORY_SUBTASK in subtasks:
+    if core:
         read_only = (
             group == CORE_GROUP
             and tuple(subtasks) == CORE_TASKS
@@ -104,20 +127,19 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
                 for row in rows
             )
         )
-        if not read_only:
-            return (
-                f"the file does not agree that this was a read-only {CORE_GROUP} run; "
-                "check the system by hand for a fixture partition or an assigned slot"
-            )
-    elif (
-        ({24, 25} & set(subtasks) or group in {"dedicated", "bare-cec"})
-        and inputs_from_document(document) is None
-        and (marked or not isinstance(rows, list) or any(map(_selected_a_slot, rows)))
+        return (
+            None
+            if read_only
+            else f"the file does not agree that this was a read-only {CORE_GROUP} run; "
+            f"{_BY_HAND}"
+        )
+    inputs = inputs_from_document(document)
+    if (inputs is None or not str(inputs.drc_index or "").strip()) and (
+        marked or not isinstance(rows, list) or any(map(_selected_a_slot, rows))
     ):
         return (
             "the file does not show that the run stopped before it selected a slot, and "
-            "its fixture markers are missing; check the system by hand for a fixture "
-            "partition or an assigned slot"
+            f"its run marker, partition name or slot is missing; {_BY_HAND}"
         )
     return None
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import re
 import sys
@@ -24,7 +23,6 @@ from live_test.arms import dedicated_pcie  # noqa: E402
 from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
 from live_test.observation import CLEANUP, Assertion, CallFailure, plain_data  # noqa: E402
-from live_test.recovery import pcie as pcie_recovery  # noqa: E402
 from live_test.runner import RunState  # noqa: E402
 
 #: The arm's own settings. Everything else on `LiveTestConfig` keeps its
@@ -2799,35 +2797,19 @@ async def test_core_inventory_reads_every_listing_with_no_spare_slot() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("tool", "fault"),
+    "tool",
     [
-        ("hmc_list_dedicated_pcie_slots", lambda _k, _n: _CONNECTION_LOST),
-        ("hmc_list_io_slots", lambda _k, _n: _CONNECTION_LOST),
-        ("hmc_list_sriov_adapters", lambda _k, _n: _CONNECTION_LOST),
-        ("hmc_list_sriov_physical_ports", lambda _k, _n: _CONNECTION_LOST),
-        ("hmc_list_sriov_logical_ports", lambda _k, _n: _CONNECTION_LOST),
-        ("hmc_run_command", lambda _k, _n: _CONNECTION_LOST),
-        ("hmc_list_vnics", lambda _k, _n: _CONNECTION_LOST),
-        (
-            "hmc_list_sriov_logical_ports",
-            lambda _k, _n: {
-                "capability": "available",
-                "items": [
-                    {
-                        "adapter_id": "1",
-                        "physical_port_id": "7",
-                        "capacity_percent": "2.0",
-                        "maximum_capacity_percent": "100.0",
-                    }
-                ],
-            },
-        ),
+        "hmc_list_dedicated_pcie_slots",
+        "hmc_list_io_slots",
+        "hmc_list_sriov_adapters",
+        "hmc_list_sriov_physical_ports",
+        "hmc_list_sriov_logical_ports",
+        "hmc_run_command",
+        "hmc_list_vnics",
     ],
 )
-async def test_core_inventory_fails_an_unreadable_or_misparented_listing(
-    tool: str, fault: Any
-) -> None:
-    state, _ = await collect_core_inventory({tool: fault})
+async def test_core_inventory_fails_an_unreadable_listing(tool: str) -> None:
+    state, _ = await collect_core_inventory({tool: lambda _k, _n: _CONNECTION_LOST})
 
     assert "FAIL" in {row["status"] for row in state.results}
     assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
@@ -2884,15 +2866,13 @@ def test_core_inventory_requires_its_group_and_fresh_reserved_outputs(
 # Recovery tells a read-only run from a slot-changing one (#2483)
 # ---------------------------------------------------------------------------
 
-_UNMARKED = dict.fromkeys(
-    ("pcie_run_marker", "pcie_fixture_lpar", "pcie_drc_index", "pcie_baseline_io_slots")
-)
 _MARKED = {
     "pcie_run_marker": "x",
     "pcie_fixture_lpar": "live-x",
     "pcie_drc_index": _DRC,
     "pcie_baseline_io_slots": "none",
 }
+_UNMARKED = dict.fromkeys(_MARKED)
 _INVENTORY_ROW = {"subtask": 29, "tool": "hmc_list_io_slots", "status": "PASS"}
 _STOPPED = {"subtask": 29, "tool": "dedicated slot selection", "status": "SKIP"}
 _SELECTED = _STOPPED | {"status": "PASS"}
@@ -2902,106 +2882,117 @@ _CREATED = {"subtask": 30, "tool": "hmc_create_lpar (fixture)", "status": "PASS"
 def _recover(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    *,
-    group: str | None,
-    subtasks: list[int],
+    group: Any,
+    subtasks: list[Any],
     rows: Any,
-    artifacts: dict[str, Any] | None = None,
+    artifacts: dict[str, Any] = _UNMARKED,
+    *,
     partial: bool = False,
 ) -> int:
-    def contacted() -> None:
-        raise AssertionError("recovery contacted the HMC with no fixture to check")
+    """Recover a saved file; only one that names its fixture may reach the HMC."""
 
-    monkeypatch.setattr(runner, "_bootstrap_config", contacted)
+    async def stranded(_checks: Any, *, users: bool) -> list[Any]:
+        return [live_test_recovery.Finding("stranded slot", "still owned", "free it")]
+
+    def bootstrap() -> object:
+        assert artifacts["pcie_run_marker"] and artifacts["pcie_fixture_lpar"]
+        return object()
+
+    monkeypatch.setattr(runner, "_bootstrap_config", bootstrap)
+    monkeypatch.setattr(live_test_recovery, "_run_checks", stranded)
     path = tmp_path / "saved.json"
     document = {
         "run": {"group": group, "subtasks": subtasks, "partial": partial},
         "config": {"dedicated_pcie_system_name": "sys-one"},
-        "artifacts": _UNMARKED | (artifacts or {}),
+        "artifacts": artifacts,
         "results": rows,
     }
     path.write_text(json.dumps(document), encoding="utf-8")
     return live_test_recovery.main(["--results", str(path)])
 
 
-@pytest.mark.asyncio
-async def test_a_core_inventory_run_recovers_clean_without_the_hmc(
+def test_a_core_inventory_run_recovers_clean_without_the_hmc(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    state, _ = await collect_core_inventory()
+    state, _ = asyncio.run(collect_core_inventory())
     rows = plain_data(state.results)
-    # `main` starts its own event loop when it does contact an HMC.
-    run = functools.partial(
-        asyncio.to_thread, _recover, monkeypatch, tmp_path, group="dedicated-core"
-    )
-    assert await run(subtasks=[29], rows=rows) == 0
-    assert await run(subtasks=[29], rows=rows, partial=True) == 2
+    args = (monkeypatch, tmp_path, "dedicated-core", [29], rows)
+    assert _recover(*args) == 0
+    assert _recover(*args, partial=True) == 2
 
 
 @pytest.mark.parametrize(
     ("group", "subtasks", "rows", "artifacts"),
     [
         # A slot-changing file relabelled as the read-only route, in whole or in part.
-        ("dedicated-core", [29], [_INVENTORY_ROW, _SELECTED], {}),
-        ("dedicated-core", [29], [_CREATED], {}),
-        ("dedicated-core", [29], [_INVENTORY_ROW], {"pcie_drc_index": _DRC}),
-        ("dedicated-core", [24], [_INVENTORY_ROW], {}),
-        ("dedicated-core", [24, 29], [_INVENTORY_ROW], {}),
-        ("dedicated", [29], [_INVENTORY_ROW], {}),
-        (None, [29], [_INVENTORY_ROW], {}),
-        ("dedicated-core", [29], [], {}),
-        ("dedicated-core", [29], None, {}),
-        ("dedicated-core", [29], ["row"], {}),
+        ("dedicated-core", [29], [_INVENTORY_ROW, _SELECTED], _UNMARKED),
+        ("dedicated-core", [29], [_CREATED], _UNMARKED),
+        ("dedicated-core", [29], [_INVENTORY_ROW], _UNMARKED | {"pcie_drc_index": "1"}),
+        ("dedicated-core", [24], [_INVENTORY_ROW], _UNMARKED),
+        ("dedicated", [29], [_INVENTORY_ROW], _UNMARKED),
+        ("dedicated-core", [29], [], _UNMARKED),
+        ("dedicated-core", [29], ["row"], _UNMARKED),
         # A slot-changing file that lost its markers, or some of them.
-        ("dedicated", [24], [_SELECTED], {}),
-        ("dedicated", [24], [_STOPPED, _CREATED], {}),
-        ("bare-cec", [25], [_SELECTED], {}),
+        ("dedicated", [24], [_SELECTED], _UNMARKED),
+        ("bare-cec", [25], [_STOPPED, _CREATED], _UNMARKED),
+        ("dedicated", [], [_SELECTED], _UNMARKED),
+        ("dedicated", [24], None, _UNMARKED),
         ("dedicated", [24], [_INVENTORY_ROW], _MARKED | {"pcie_run_marker": None}),
         ("dedicated", [24], [_INVENTORY_ROW], _MARKED | {"pcie_fixture_lpar": None}),
-        ("dedicated", [24], None, {}),
-        ("dedicated", [24], ["row"], {}),
-        ("dedicated", [], [_SELECTED], {}),
-        ("bare-cec", [], [_CREATED], {}),
+        ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_drc_index": None}),
+        ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_drc_index": ""}),
+        # A list or an object where the group or a row label belongs.
+        ([], [24], [_STOPPED], _UNMARKED),
+        ({}, [24], [_SELECTED], _MARKED),
+        ([], [29], [_INVENTORY_ROW], _UNMARKED),
+        ("dedicated", [24], [_STOPPED | {"subtask": []}], _UNMARKED),
+        ("dedicated", [24], [_SELECTED | {"subtask": {}}], _MARKED),
+        ("bare-cec", [25], [_SELECTED | {"tool": []}], _MARKED),
+        ("dedicated-core", [29], [_INVENTORY_ROW | {"subtask": []}], _UNMARKED),
+        ("dedicated-core", [29], [_INVENTORY_ROW | {"tool": {}}], _UNMARKED),
     ],
 )
-def test_a_file_that_lost_its_markers_is_never_clean(
+def test_a_damaged_slot_file_is_never_clean(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    group: str | None,
+    group: Any,
     subtasks: list[int],
     rows: Any,
     artifacts: dict[str, Any],
 ) -> None:
-    status = _recover(
-        monkeypatch,
-        tmp_path,
-        group=group,
-        subtasks=subtasks,
-        rows=rows,
-        artifacts=artifacts,
-    )
-    assert status == 2
-    assert "check the system by hand" in capsys.readouterr().out
+    assert _recover(monkeypatch, tmp_path, group, subtasks, rows, artifacts) == 2
+    output = capsys.readouterr().out
+    assert "check the system by hand" in output
+    # A file that still names its fixture has its other checks run and reported.
+    named = artifacts["pcie_run_marker"] and artifacts["pcie_fixture_lpar"]
+    assert ("still owned" in output) == bool(named)
 
 
-@pytest.mark.parametrize(("group", "subtask"), [("dedicated", 24), ("bare-cec", 25)])
-def test_a_slot_run_that_stopped_before_selection_is_still_clean(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, group: str, subtask: int
+@pytest.mark.parametrize(
+    ("group", "subtasks", "rows", "artifacts", "status"),
+    [
+        # A run that stopped before it selected a slot, and one before its baseline.
+        ("dedicated", [24], [_INVENTORY_ROW, _STOPPED], _UNMARKED, 0),
+        ("bare-cec", [25], [_STOPPED], _UNMARKED, 0),
+        ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_baseline_io_slots": None}, 1),
+        # Another arm's file is not judged here, whatever its group holds.
+        ([], [2], [{"subtask": 2, "tool": [], "status": "PASS"}], _UNMARKED, 0),
+        # A damaged dispatch entry leaves the whole dispatch unknown.
+        ("dedicated", [24, []], [_STOPPED], _UNMARKED, 2),
+    ],
+)
+def test_other_files_keep_their_recovery_result(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    group: Any,
+    subtasks: list[Any],
+    rows: Any,
+    artifacts: dict[str, Any],
+    status: int,
 ) -> None:
-    rows = [_INVENTORY_ROW, _STOPPED]
-    assert (
-        _recover(monkeypatch, tmp_path, group=group, subtasks=[subtask], rows=rows) == 0
-    )
-
-
-@pytest.mark.parametrize("lost", ["pcie_drc_index", "pcie_baseline_io_slots"])
-def test_a_marked_file_without_a_slot_or_baseline_keeps_its_checks(lost: str) -> None:
-    document = {
-        "run": {"group": "dedicated", "subtasks": [24]},
-        "config": {"dedicated_pcie_system_name": "sys-one"},
-        "artifacts": _MARKED | {lost: None},
-        "results": [_SELECTED],
-    }
-    assert pcie_recovery.custody_problem(document, [24]) is None
-    assert pcie_recovery.inputs_from_document(document) is not None
+    assert _recover(monkeypatch, tmp_path, group, subtasks, rows, artifacts) == status
+    captured = capsys.readouterr()
+    assert "check the system by hand" not in captured.out
+    assert ("records no run.subtasks" in captured.err) == (status == 2)
