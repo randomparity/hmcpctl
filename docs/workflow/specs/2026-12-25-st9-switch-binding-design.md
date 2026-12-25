@@ -28,8 +28,9 @@ write, removes the network it already proved is its own, and stops.
 **Readings.** Each network row keeps its VLAN, name and switch, and each client adapter its
 placement and switch. The switch is the pair of the row's switch ID and the UUID in its switch
 link, read by the rule the target check uses for trunk adapters, now shared in `network_rest.py`.
-A missing, unreadable or foreign-system link gives no pair. Existing objects may have none; they
-only have to stay the same from read to read.
+A missing, unreadable or foreign-system link gives no pair, and the row then keeps the ID and link
+as listed. That never counts as the verified switch. Existing objects may be like this; they only
+have to stay the same from read to read, so a change in either value is still seen.
 
 **Acceptance.** A new network is ST9's when it is the only addition, no earlier network changed,
 and it has the run's VLAN, its generated name and the verified switch pair. A new adapter is
@@ -67,8 +68,9 @@ that proves whose it is.
 - **Accepted:**
   - The switch can change between the last listing and the write. The window is one tool call, and
     the readback then refuses the network and leaves it for inspection.
-  - An adapter whose add took effect but whose reply was lost, or a partition that moves after the
-    network create, leaves ST9's objects in place with a manual-recovery row, as today.
+  - An adapter add or duplicate network create that took effect but lost its reply, or a partition
+    that moves after the network create, leaves ST9's objects in place, the first network
+    included, with a manual-recovery row, as today.
   - If the HMC omits the switch link or ID on a new object, ST9 leaves it in place. The criterion
     asks for this.
   - A complete, consistent but false reading passes.
@@ -82,7 +84,6 @@ that proves whose it is.
   contradictory replies, and other administrators can change the system during a run.
 - **Controls:** UUID addressing, the switch listing before each write, and the pair check on
   each listing. UUIDs come from replies the client validated before they reach a URL.
-- **Out of scope:** a hostile HMC returning consistent false listings.
 
 ## Success
 
@@ -98,7 +99,7 @@ state, with the setting present, and inspect the requests sent.
 - C3: the delete URLs name only the accepted UUIDs in the listing's spelling. In each C2 case, and
   when the switch link changes before the delete, the object stays and a manual row is recorded.
 - C4: after success both inventories equal the baseline. A failed delete, or an existing
-  network or adapter that changed switch, is a failure.
+  network or adapter that changed switch (one without a link included), is a failure.
 - C5: the cases above cover success, conflicting creation evidence, a moved target, a partial add
   (the add fails but took effect) and a failed reversal. Recovery reads the resulting files.
 - C6: the live-testing guide and the preflight design carry the three corrections.
