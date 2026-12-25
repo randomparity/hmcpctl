@@ -32,7 +32,7 @@ Step 1 also needs `G` to be a member record that the arm accepts: this VIOS alon
 whole record, so a field that disappears later does not match. Each readback must also show
 the baseline ports, and no group of another kind may hold `N` or `R`. As with the port, the
 first step not reached is the last one with rows, and the group is restored when all five are
-reached.
+reached. Step 1 is not reached when the groups could not be read.
 
 ### Permitted combinations
 
@@ -82,16 +82,15 @@ reported whatever the replay says.
 `recorded_calls` in `scripts/live_test/recovery/common.py` looks up a saved row's subtask in a
 set. A list or an object there raises `TypeError`, and the report is lost with exit 1.
 
-- `recorded_calls` raises `ValueError` for such a row. It names the row's position, not its
-  content. `users_witnessed` already runs where that becomes `NOT READ` and exit 2.
-- `lpar_inputs_from_document`, its other caller, does not. The row must be reported there
-  without losing the partition checks. If the change for #2483 has merged, one check in
-  `scripts/live_test_recovery.py`, after the check that change adds, reports the damage for
-  every arm and passes the remaining rows on. Until then `LparResidueInputs` carries the damage,
-  and `check_test_partition` reports it after its other checks.
+- `recorded_calls` raises `ValueError` with the row's position, not its content.
+  `users_witnessed` already runs where that becomes `NOT READ` and exit 2.
+- `lpar_inputs_from_document`, its other caller, does not. It reads the other rows, and carries
+  the message in `LparResidueInputs` so that `check_test_partition` reports it after its other
+  checks. That gives exit 2 whatever else is found.
 
-Either way the exit code is 2, the other checks still run, and no row is dropped without a
-message.
+This covers a file whose `config` and `artifacts` are objects, as the runner writes them. The
+unarmed-creation shortcuts, which can end in exit 0 before any check runs, still see the damaged
+row and do not apply. `scripts/live_test_recovery.py` does not change.
 
 ## Failure model
 
@@ -133,6 +132,7 @@ Each history is made by the scripted arm, alone and after ST2, and judged by the
   is left and 2 when none is. With one read, warning, stop row or label row of such a run
   damaged it gives 2. A rejected dispatch gives 2.
 - C5: removing, repeating or altering the title, subtask, status, result or note of any one
-  label row of a clean run gives 2.
+  label row of a clean run gives 2. The clean run is also made with the HMC's native
+  `HSCLC3A2` refusal.
 - C6: a group of this run after a port stop gives 2 and is named, whether the last, the final
   or the current read shows it. A list or an object as a row's subtask gives 2 with a report.
