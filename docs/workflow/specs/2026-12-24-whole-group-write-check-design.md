@@ -17,6 +17,7 @@ reply reader and the facade's detail-against-listing checks are already there, a
 
 The `require_complete` options and the unchecked read they switched off are removed. Extend,
 reduce and resize keep their present check. The facade's delete functions keep theirs.
+"The six methods" below always means the six named above.
 
 ## Global Constraints
 
@@ -38,8 +39,8 @@ posted document do not change. Offline verification only.
   the listing. A group that is not listed is refused.
 - C3. Whatever the listing shows, the reply is refused if it has: no physical volume; no
   `VirtualDisks` element, unless the group is `rootvg`, whose disks the HMC does not list; a
-  second list of one kind, or more than one repository; one name or device ID twice among its
-  disks, or its images; an attribute outside those the HMC is known to send; a `*Name` value
+  second list of one kind, or more than one repository; one name twice among its physical
+  volumes, disks or images; one device ID twice among its disks or images; an attribute outside those the HMC is known to send; a `*Name` value
   padded with whitespace; or a system link that differs from the listing's. If only the reply
   names a system, the VIOS's own record must name the same one. A reply without a system link
   passes: the captured group has none.
@@ -54,13 +55,19 @@ posted document do not change. Offline verification only.
 
 - Actors and deployments — authorized CLI, MCP and Python callers, and decommission and
   reconfiguration workers, against one HMC.
-- Invariants and assets — no disk, image, repository or physical volume of a group is dropped
-  because the edited reply did not show it. Normal groups stay editable.
+- Invariants and assets — none of the six methods drops a disk, image, repository or physical
+  volume that the listing shows because the edited reply did not. Normal groups stay editable.
 - Accepted failure classes
   - Contents missing from both reads are not detected. This includes the disks of `rootvg`,
-    which IBM documents as never listed.
+    which IBM documents as never listed. IBM also says that no operation can be performed on
+    `rootvg`, and the resize methods refuse it (ADR 0399). The six methods accept it today, and
+    C4 keeps that: a media repository can already be in `rootvg`.
+  - Disk extend and repository resize also post the whole group, and compare it with nothing
+    but their own reply. They are not among the six methods. Reported as a follow-up.
   - The two reads are not one snapshot. A change between them can cause a refusal; the
-    message says to retry. A change after the second read is the ADR 0328 limit.
+    message says to retry. So can a listing that still shows an earlier delete or size. A
+    decommission run then pauses, and resumes once the listing is current. A change after the
+    second read is the ADR 0328 limit.
   - If an HMC shows something in the listing that it leaves out of, or spells differently in,
     the group itself, every write to that group is refused. The message names the element. No
     group listing has been captured, so this rests on constructed replies.

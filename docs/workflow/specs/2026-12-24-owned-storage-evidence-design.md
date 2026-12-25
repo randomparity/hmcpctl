@@ -96,8 +96,8 @@ keys, digests and wire spelling do not change. Offline verification only.
   - A mapping whose backing is of another kind, has a disk's name and has no group link is
     still ignored, as #2434 disclosed.
 - Covered elsewhere — final inventory (#2378), device fingerprints (#1889), the general
-  ledger (#2396), complete checks of every edited group reply, standalone deletes included
-  (#2489).
+  ledger (#2396), the whole-group check of the edited reply, standalone creates and deletes
+  included (#2489).
 - Not covered — the client readers still drop control characters when other storage
   commands use them. This is reported as a follow-up and has no issue yet.
 

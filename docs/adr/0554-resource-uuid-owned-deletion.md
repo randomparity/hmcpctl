@@ -48,7 +48,9 @@ call returns normally when it finds nothing to remove.
   operator checks the image and abandons the operation.
 - The check of the edited reply compares two reads. It does not detect contents that both
   leave out, such as the disks of `rootvg`, which the HMC does not list. A change between the
-  reads can refuse a write; retry it. A change after the second read can still be lost (ADR 0328).
+  reads, or a listing that still shows an earlier delete, can refuse a write; retry it. A change
+  after the second read can still be lost (ADR 0328).
+- Disk extend and repository resize also post the whole group and do not make this comparison.
 - An unreadable listing, whichever of the VIOS's groups causes it, stops a delete.
 - If an HMC lists something that it leaves out of the group itself, writes to that group are
   refused. No listing has been captured, so this has not been ruled out.
@@ -67,6 +69,8 @@ call returns normally when it finds nothing to remove.
   could stop its cleanup.
 - Require the reply and the listing to be equal. judgment: a listing that lags behind a create
   would refuse the next write, although the reply shows everything.
+- Refuse `rootvg`, whose disks are never listed. judgment: these methods accept it today, and a
+  media repository can already be in it.
 - List the kinds of loss to refuse. verified: each review pass of #2435 found another kind
   (PR #2507, review record).
 - Trust the worker's delete response. verified: at `28fe3ae0f`,
