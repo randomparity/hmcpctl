@@ -19,8 +19,9 @@ its write loop, so a mapping it removed for one disk looks relisted for the next
 `decommission/storage.py` reads an owned item's group through one checked reader, for
 planning, replay and the check after a delete. `provisioning/media.py` keeps one
 `repository_group`, which all callers use, and the raw link check both modules share. The
-two client delete methods read the group again to edit it. They gain an option, off by
-default, that refuses some faults in that reply (C1); only decommission sets it. The client
+two client delete methods read the group again to edit it. The check of that reply is described
+in the [whole-group check design](2026-12-24-whole-group-write-check-design.md) (#2489), which
+replaced the option this change first added. The client
 readers, `decommission/core.py`, effect kinds and the inline delete writers stay as they are.
 
 ## Global Constraints
@@ -35,10 +36,7 @@ keys, digests and wire spelling do not change. Offline verification only.
   partition's names it, or has its kind and name but an unreadable VIOS or group. Before a
   delete, the VIOS detail names the guarded system, and the group reply names the requested
   group and contradicts neither the VIOS nor the system. A worker's delete reads the group
-  again to edit it, and writes nothing if that reply is marked partial in its HTTP headers,
-  is for another group, has no single `PhysicalVolumes` and `VirtualDisks` element, or lists
-  the item twice in the list it edits. The failure model states the limit of this second
-  check.
+  again to edit it, and writes nothing if that reply fails the whole-group check (#2489).
 - C2. A raw link is refused, before it is parsed, if it holds whitespace or a
   non-printable character, literally or percent-encoded in its path. In the
   links that remain, the segment after `ManagedSystem`, `VirtualIOServer` or `VolumeGroup`
@@ -75,7 +73,7 @@ keys, digests and wire spelling do not change. Offline verification only.
 - Actors and deployments — authorized CLI and MCP workers and inline Python callers
   against one HMC.
 - Invariants and assets — no disk or image is deleted, and no delete is recorded as done,
-  on partial or contradicting evidence, except for the edited reply described below.
+  on partial or contradicting evidence.
   Interrupted operations stay recoverable.
 - Accepted failure classes
   - A worker now stops on a group reply it used to accept. The operator corrects the VIOS
@@ -93,17 +91,8 @@ keys, digests and wire spelling do not change. Offline verification only.
     request path and the VIOS detail then carry the parent evidence.
   - State can change between a read and a write. The worker's delete sends `If-Match`,
     which the HMC may ignore (ADR 0328).
-  - Apart from the refusals listed in C1, a worker's delete does not detect that the reply it
-    edits has lost or changed other contents of the group. It can post that reply back and
-    record success, and the HMC may then drop what the reply omits. #2489 owns the fix, a
-    comparison with the group listing. Examples:
-    - on a disk delete, a lost media repository, which looks like a group without one;
-    - on a disk delete, a repository that lost its image list (`OpticalMedia`). The delete
-      is recorded as done;
-    - a reply whose disk list is shortened, or empty on an image delete;
-    - an image listed twice across repeated repositories or image lists;
-    - an empty `PhysicalVolumes`;
-    - a wrong system link, an unexpected attribute, or a name padded with spaces.
+  - Contents that both the group listing and the edited reply leave out are not detected. The
+    whole-group check design (#2489) states this limit and its others.
   - A mapping whose backing is of another kind, has a disk's name and has no group link is
     still ignored, as #2434 disclosed.
 - Covered elsewhere — final inventory (#2378), device fingerprints (#1889), the general
