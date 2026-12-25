@@ -914,6 +914,18 @@ Check any `hmcl-*` groups separately. Disputed evidence, including a mismatch
 between mapped slots and the serving adapters, gives exit 2. A saved change
 alone does not show current residue. Subtask 2 only reads.
 
+If ST9 wrote a port label, recovery also compares the saved port label rows with the
+steps ST9 takes. The group steps are not compared yet. For the port:
+
+- Exit 0 needs rows that match those steps, a proven restoration, and final and current
+  inventories that equal the baseline.
+- Exit 1 needs rows that match those steps and a current difference from the baseline. If
+  ST9 did not restore the port, its last, final and current reads must also agree on the
+  label left there.
+- Anything else gives exit 2. That includes a missing, extra or contradictory row, a
+  write that the live runner rejected before sending it, and a failed write that left
+  nothing behind. Inspect the named VIOS and port.
+
 Recovery also checks every native vSCSI and vFC listing that ST9 saved, and one fresh
 listing of each kind, by the rule ST9 uses. A bad one gives exit 2, and the message
 names the saved row or the fresh listing to inspect. A bad saved row keeps that file at

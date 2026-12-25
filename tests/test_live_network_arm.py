@@ -3216,14 +3216,16 @@ def test_label_group_clues(label_run, two_vios, case):
 
 @pytest.mark.parametrize("saved_only", [True, False, None])
 def test_label_member(label_run, saved_only, two_vios):
-    _, saved, recover = label_run(two_vios)
+    rows, _, recover = label_run(two_vios)
     if saved_only is None:
         recover(0, "CLEAN")
         return
-    for phase in ["final"] if saved_only else ["baseline", "final"]:
-        saved[f"{_GROUPS} (vFC group labels, {phase})"]["data"][0]["vios"] += (
-            ",vios-B/2"
-        )
+    title = f"{_GROUPS} (vFC group labels, "
+    for row in rows:
+        if row["tool"].startswith(title + "final" if saved_only else title):
+            for group in row["data"]:
+                if group["name"] == PRE_EXISTING_GROUP:
+                    group["vios"] += ",vios-B/2"
     recover(2 if saved_only else 1, VIOS, "vios-B", PRE_EXISTING_GROUP)
 
 
@@ -3850,6 +3852,374 @@ def test_label_skip_changed_final(label_run, monkeypatch, fault, case):
     recover(1, VIOS, "fcs1")
     saved["network round trip"].update(fault)
     recover(2, VIOS, "fcs1")
+
+
+_REMOVE_LABEL = "hmc_remove_vios_fc_port_label"
+_PROBE_NOTE = "device refused probe"
+
+
+def _port_label_fault(hmc, at, fault):
+    """Give the run's *at*-th port label write one outcome."""
+    from live_test.observation import CallFailure
+
+    answer = hmc.answer
+    writes = 0
+
+    def reply(tool, kwargs):
+        nonlocal writes
+        writes += tool in (_SET_LABEL, _REMOVE_LABEL)
+        if tool not in (_SET_LABEL, _REMOVE_LABEL) or writes != at:
+            return answer(tool, kwargs)
+        hmc.calls.append((tool, kwargs))
+        if fault == "ineffective":
+            return "PASS", {}
+        if fault == "rejected":
+            problem = f"{tool}: unknown argument port"
+            return "FAIL", CallFailure("InvalidDispatch", problem, "", None, False)
+        if fault == "lost":
+            getattr(hmc, "_" + tool)(kwargs)
+        return "FAIL", _device_refusal(f"ToolError: HSCL9999 {fault}")
+
+    hmc.answer = reply
+
+
+def _port_label_rows(rows, saved):
+    """The baseline reads to the last port summary, then the final reads and comparisons."""
+    first = rows.index(saved[f"{_PORTS} (FC-port labels, baseline)"])
+    last = max(rows.index(saved[t]) for t in (_SET_LABEL, _REMOVE_LABEL) if t in saved)
+    final = rows.index(saved[f"{_PORTS} (FC-port labels, final)"])
+    end = rows.index(saved[_GROUP_CHECK])
+    return [*range(first, last + 1), *range(final, end + 1)]
+
+
+_ROW_DAMAGE = {
+    "missing": lambda row: [],
+    "repeated": lambda row: [row, row],
+    "title": lambda row: [row | {"tool": row["tool"] + " extra"}],
+    "subtask": lambda row: [row | {"subtask": 2}],
+    "status": lambda row: [
+        row | {"status": "FAIL" if row["status"] == "PASS" else "PASS"}
+    ],
+    "result": lambda row: [
+        row | {"result": "failed" if row["result"] != "failed" else "observed"}
+    ],
+    "flipped": lambda row: [
+        row
+        | (
+            {"status": "PASS", "result": "observed"}
+            if row["status"] == "FAIL"
+            else {"status": "FAIL", "result": "failed", "data": "lost"}
+        )
+    ],
+    "note": lambda row: [row | {"note": "" if row["note"] else _PROBE_NOTE}],
+}
+
+
+@pytest.mark.parametrize("original", ["", "prod A"])
+@pytest.mark.parametrize("damage", _ROW_DAMAGE)
+def test_label_port_row_damage(label_run, original, damage):
+    """No single damaged row of a clean run passes."""
+    rows, saved, recover = label_run(FakeHMC(fc_labels={"fcs0": original}))
+    recover(0, "CLEAN")
+    assert ("hmc_set_vios_fc_port_label (restore)" in saved) == bool(original)
+    for index in _port_label_rows(rows, saved):
+        row = rows[index]
+        rows[index : index + 1] = _ROW_DAMAGE[damage](row)
+        recover(2)
+        rows[index : index + len(_ROW_DAMAGE[damage](row))] = [row]
+    recover(0)
+
+
+def test_label_port_listed_in_another_order(label_run):
+    """The baseline picks the port. The order of a later listing means nothing."""
+    hmc = FakeHMC(fc_labels={"fcs0": "", "fcs1": "keep"})
+    rows, _, recover = label_run(hmc)
+    for row in rows:
+        if row["tool"].startswith(f"{_PORTS} (FC-port labels, after"):
+            row["data"].reverse()
+    recover(0)
+
+
+@pytest.mark.parametrize("original", ["", "prod A"])
+@pytest.mark.parametrize("damage", ["ports", "groups"])
+def test_label_port_readback_damage(label_run, original, damage):
+    """A readback that does not show its step stops the arm, so the later rows are extra."""
+    rows, _, recover = label_run(FakeHMC(fc_labels={"fcs0": original, "fcs1": "keep"}))
+    prefix = {"ports": f"{_PORTS} (FC-", "groups": f"{_GROUPS} (vFC"}[damage]
+    key = {"ports": "port_label", "groups": "type"}[damage]
+    phases = ("after set)", "after absent port)", "after remove)", "after restore)")
+    reads = [
+        row
+        for row in rows
+        if row["tool"].startswith(prefix) and row["tool"].endswith(phases)
+    ]
+    assert len(reads) == 3 + bool(original)
+    for row in reads:
+        saved = row["data"]
+        for entry in range(len(saved)):
+            changed = [dict(item) for item in saved]
+            if damage == "ports":
+                changed[entry][key] = "drift"
+            else:
+                del changed[entry][key]
+            row["data"] = changed
+            recover(2)
+        row["data"] = saved
+
+
+@pytest.mark.parametrize(
+    ("at", "fault", "left"),
+    [
+        (1, "refused", False),
+        (1, "ineffective", False),
+        (1, "lost", True),
+        (2, "refused", True),
+        (2, "ineffective", True),
+        (3, "refused", True),
+        (3, "ineffective", True),
+        (3, "lost", True),
+        (4, "refused", True),
+        (4, "ineffective", True),
+        (4, "lost", False),
+    ],
+)
+def test_label_port_stop(label_run, at, fault, left):
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A", "fcs1": "keep"})
+    _port_label_fault(hmc, at, fault)
+    rows, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["result"] == "failed"
+    recover(1 if left else 2, VIOS, "fcs0")
+    if not left:
+        return
+    phase = ("after set", "after absent port", "after remove", "after restore")[at - 1]
+    for title in (phase, "final"):
+        data = saved[f"{_PORTS} (FC-port labels, {title})"]["data"]
+        data[1]["port_label"] = "drift"
+        recover(2, VIOS, "fcs0")
+        data[1]["port_label"] = "keep"
+    for index in _port_label_rows(rows, saved):
+        row = rows.pop(index)
+        recover(2, VIOS)
+        rows.insert(index, row)
+    for title in ("network round trip", "remaining round trips"):
+        index = rows.index(saved[title])
+        row = rows[index]
+        for damaged in [damage(row) for damage in _ROW_DAMAGE.values()] + [
+            [row | {"data": "other"}]
+        ]:
+            rows[index : index + 1] = damaged
+            recover(2, VIOS, "fcs0")
+            rows[index : index + len(damaged)] = [row]
+    hmc.fc_labels["fcs0"] = "manual"
+    recover(2, VIOS, "fcs0")
+    hmc.fc_labels["fcs0"] = "prod A"
+    assert "STRANDED" not in recover(2, VIOS, "fcs0")
+
+
+@pytest.mark.parametrize("fault, code", [(None, 0), ("refused", 1), ("rejected", 2)])
+def test_label_port_with_an_approved_target(label_run, monkeypatch, fault, code):
+    """The rows of the approved target check change no exit code."""
+    import sys
+
+    import test_live_network_target as approved
+
+    monkeypatch.setattr(sys.modules[__name__], "_state", approved._approved_state)
+    hmc = approved.ApprovedHMC(fc_labels={"fcs0": "prod A"})
+    if fault:
+        _port_label_fault(hmc, 3, fault)
+    _, saved, recover = label_run(hmc)
+    assert "hmc_get_console_info (approved target)" in saved
+    recover(code)
+
+
+def test_label_port_lost_removal_of_an_empty_original(label_run):
+    """Nothing is left, but the arm did not prove the restoration."""
+    hmc = FakeHMC()
+    _port_label_fault(hmc, 3, "lost")
+    _, _, recover = label_run(hmc)
+    assert "STRANDED" not in recover(2, VIOS, "fcs0")
+
+
+@pytest.mark.parametrize("at", [1, 2, 3, 4])
+def test_label_port_rejected_write(label_run, at):
+    """A write the runner never sent holds, whatever the reads agree on."""
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    _port_label_fault(hmc, at, "rejected")
+    _, _, recover = label_run(hmc)
+    assert ("STRANDED" in recover(2, VIOS)) == (at > 1)
+
+
+@pytest.mark.parametrize("data", [{}, "ToolError: refused", None])
+def test_label_port_unproven_refusal(label_run, data):
+    _, saved, recover = label_run(FakeHMC())
+    probe = saved[f"{_SET_LABEL} (absent port)"]
+    assert probe["note"] == _PROBE_NOTE
+    probe["data"] = data
+    recover(2, VIOS)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [("fcs9999", "fcs0"), ("-o s", "-o a"), ("port fcs9999 not found", "busy")],
+)
+def test_label_port_refusal_of_another_command(label_run, old, new):
+    _, saved, recover = label_run(FakeHMC())
+    probe = saved[f"{_SET_LABEL} (absent port)"]
+    assert old in probe["data"]
+    probe["data"] = probe["data"].replace(old, new)
+    recover(2, VIOS)
+
+
+def test_label_port_group_change_after_failed_cleanup(label_run):
+    _, clean, _ = label_run(FakeHMC())
+    hmc = FakeHMC(absent_port_accepted=True)
+    rows, saved, recover = label_run(hmc)
+    recover(1, "fcs0")
+    rows.insert(
+        rows.index(saved[_SET_LABEL]) + 1,
+        clean["hmc_create_vios_vfc_group_label (create)"],
+    )
+    hmc.groups.add("hmcl-independent")
+    recover(2, "fcs0", "hmcl-independent")
+
+
+@pytest.mark.parametrize("suffix", ["", "-r"])
+def test_label_port_own_group_after_failed_cleanup(label_run, monkeypatch, suffix):
+    """The arm stops before its groups, so its own group cannot be there."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    _port_label_fault(hmc, 3, "refused")
+    inventory = network._Arm.label_inventory
+
+    async def late_group(arm, boundary, label):
+        if label == "final":
+            hmc.groups.add(f"{_LABEL_NAME}{suffix}")
+        return await inventory(arm, boundary, label)
+
+    monkeypatch.setattr(network._Arm, "label_inventory", late_group)
+    _, _, recover = label_run(hmc)
+    out = recover(2, "fcs0", f"{_LABEL_NAME}{suffix}")
+    assert "port label rows" in out
+
+
+def test_label_port_nested_warning_is_not_searched():
+    """A repr of deep nesting raises, which would lose the recovery report."""
+    from live_test.recovery import network_labels as recovery_labels
+
+    data = []
+    for _ in range(100_000):
+        data = [data]
+    assert recovery_labels._warned_name({"data": data}) is None
+
+
+@pytest.mark.parametrize(
+    "extra", ["step", "write", "read", "blank", "none", "no create"]
+)
+def test_label_port_rows_among_group_steps(label_run, extra):
+    """A restored port is followed by the group steps alone."""
+    hmc = FakeHMC()
+    rows, saved, recover = label_run(hmc)
+    start = rows.index(saved["hmc_create_vios_vfc_group_label (create)"])
+    if extra == "none":
+        del rows[start : rows.index(saved[f"{_PORTS} (FC-port labels, final)"])]
+    elif extra == "no create":
+        del rows[start]
+    else:
+        restore = {"tool": f"{_SET_LABEL} (restore)"}
+        row = {
+            "step": saved[f"{_REMOVE_LABEL} (remove)"],
+            "write": saved[f"{_REMOVE_LABEL} (remove)"] | restore,
+            "read": saved[f"{_PORTS} (FC-port labels, after remove)"]
+            | {"tool": f"{_PORTS} (FC-port labels, after restore)"},
+            "blank": {},
+        }[extra]
+        rows.insert(start + 1, row)
+    hmc.groups.add("hmcl-independent")
+    recover(2, "hmcl-independent")
+
+
+@pytest.mark.parametrize("missing", ["summary", "warning", "stop"])
+def test_label_port_warning_matches_the_group_result(label_run, monkeypatch, missing):
+    """Only a failed group summary explains a warning when the final read is clean."""
+    hmc = FakeHMC()
+    remove = hmc._hmc_remove_vios_vfc_group_label
+    monkeypatch.setattr(
+        hmc,
+        "_hmc_remove_vios_vfc_group_label",
+        lambda kwargs: (remove(kwargs) and "FAIL", "lost"),
+    )
+    rows, saved, recover = label_run(hmc)
+    recover(0)  # What a lost group removal means is for the group steps (#2474).
+    if missing == "summary":
+        saved["hmc_create_vios_vfc_group_label"].update(
+            status="PASS", result="passed", note=""
+        )
+    else:
+        title = (
+            "network round trip" if missing == "warning" else "remaining round trips"
+        )
+        rows.remove(saved[title])
+    recover(2)
+
+
+@pytest.mark.parametrize("case", ["probe port", "tag"])
+def test_label_port_impossible_start(label_run, case):
+    """The arm would not have written over this baseline, or used this label."""
+    hmc = FakeHMC()
+    rows, saved, recover = label_run(hmc)
+    if case == "probe port":
+        hmc.fc_labels[network.ABSENT_PORT] = "spare"
+        for row in rows:
+            if row["tool"].startswith(f"{_PORTS} (FC-"):
+                row["data"].append(
+                    row["data"][0]
+                    | {"port_name": network.ABSENT_PORT, "port_label": "spare"}
+                )
+    else:
+        import json
+
+        name = saved[f"{_PORTS} (FC-port labels, after set)"]["data"][0]["port_label"]
+        start = rows.index(saved[f"{_PORTS} (FC-port labels, baseline)"])
+        for row in rows[start:]:
+            text = json.dumps(row["data"]).replace(name, "hmcl-00000000")
+            row["data"] = json.loads(text)
+    recover(2, VIOS)
+
+
+@pytest.mark.parametrize(
+    "phase", ["baseline", "after set", "after absent port", "after remove", "final"]
+)
+def test_label_port_occupied_name(label_run, monkeypatch, phase):
+    """The arm stops when a group of another kind holds one of its names."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    _, saved, recover = label_run(FakeHMC())
+    names = saved[f"hmc_run_command (group names, {phase})"]["data"]
+    names.insert(0, f"{_LABEL_NAME}-r,msp\n")
+    recover(2, VIOS)
+
+
+def test_label_port_stage_position(label_run):
+    """Port steps follow the vFC adapter stage directly."""
+    rows, saved, recover = label_run(FakeHMC())
+    previous = rows[rows.index(saved[f"{_PORTS} (FC-port labels, baseline)"]) - 1]
+    assert previous["tool"] == "hmc_add_vfc_adapter"
+    previous["subtask"] = 2
+    recover(2)
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_label_port_redacted_vios_name(label_run, monkeypatch, accepted):
+    """The recorder takes a dotted VIOS name for a host name in failure text."""
+    name = "vios.prod"
+    hmc = FakeHMC(
+        scsi=SCSI_TOWARD_LPAR.replace(VIOS, name), absent_port_accepted=accepted
+    )
+    hmc.fc[0]["lpar_name"] = name
+    monkeypatch.setattr(sys.modules[__name__], "VIOS", name)
+    _, saved, recover = label_run(hmc)
+    row = "network round trip" if accepted else f"{_SET_LABEL} (absent port)"
+    assert name not in saved[row]["data"]
+    recover(1 if accepted else 0)
 
 
 _SCSI_KIND, _FC_KIND = STORAGE

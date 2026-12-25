@@ -2701,6 +2701,8 @@ def test_native_unavailable_vscsi_holds(native_run):
         lambda title: {"tool": title[:-1]},
         lambda title: {"tool": title.replace("baseline", "basel")},
         lambda title: {"tool": title.partition(" ")[0]},
+        lambda title: {"tool": title.replace("(", ""), "data": ""},
+        lambda title: {"tool": title.replace("(", ""), "data": [{}]},
         lambda title: {"tool": title.replace("adapters", "adapter"), "data": ""},
         lambda title: {"tool": None},
         lambda title: {"tool": None, "subtask": None},
@@ -2717,6 +2719,51 @@ def test_native_malformed_label(native_run, title, damage):
     assert problem.startswith("Inspect saved result ")
     assert problem.endswith("malformed tool label or subtask")
     assert reads == _BOTH_READS
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_native_refusal_is_escaped(native_run, fresh):
+    from hmcpctl.errors import HMCCLIError
+
+    run = native_run()
+    message = f"\x1b[2J\n{_FC_REFUSAL}"
+    if fresh:
+        run.fc = HMCCLIError(message)
+    else:
+        run.saved[_FC_BASELINE].update(status="FAIL", result="failed", data=message)
+    code, problems, _ = run.recover()
+    assert code == 2
+    (problem,) = problems
+    assert _FC_REFUSAL in problem and problem.isprintable()
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["saved", "fresh"])
+@pytest.mark.parametrize("kind", ["vSCSI", "vFC"])
+@pytest.mark.parametrize("slot", ["65534", "65535", "9" * 4301])
+def test_native_slot_range(native_run, slot, kind, fresh):
+    """65534 is the last slot, and a number too long for int() is still judged."""
+    import test_live_network_arm as st9
+
+    run = native_run()
+    line = f"vios-A,1,{slot},server,any,any\n"
+    if kind == "vSCSI" and fresh:
+        run.hmc.scsi += line
+    elif kind == "vSCSI":
+        row = run.saved[_SCSI_BASELINE]
+        row["data"] = [*row["data"].splitlines(keepends=True), line]
+    elif fresh:
+        run.fc += st9._fc_line(slot, 7, 4)
+    else:
+        rows = run.saved[_FC_BASELINE]["data"]
+        rows.append(rows[0] | {"slot_num": slot, "remote_lpar_id": "7"})
+    code, problems, reads = run.recover()
+    assert reads == _BOTH_READS
+    if slot == "65534":
+        assert (code, problems) == (0, [])
+    else:
+        assert code == 2
+        where = f"fresh {kind} listing" if fresh else "Inspect saved result"
+        assert any(where in problem for problem in problems)
 
 
 @pytest.mark.parametrize("serving", [True, False], ids=["label-copy", "fresh-copy"])

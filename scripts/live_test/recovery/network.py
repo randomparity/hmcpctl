@@ -124,7 +124,9 @@ def _native_observation(row: Any) -> bool:
     subtask = row.get("subtask")
     if type(subtask) is int and subtask != network.SUBTASK:
         return False
-    return "hmc_list_fc_ports" in title or _holds_native_rows(row.get("data"))
+    # A title that lost its bracket still names the listing.
+    named = ("hmc_list_fc_ports", "vSCSI adapter", "vFC adapter")
+    return any(name in title for name in named) or _holds_native_rows(row.get("data"))
 
 
 def _baseline_row(rows: list[Any], tool: str) -> Any:
@@ -284,7 +286,7 @@ def _listing_read(kind: str, status: object, data: object) -> bool:
     """Whether a native listing was read. Raises BadListing when it is bad."""
     if status == "FAIL" and isinstance(data, str):
         if network_native.refused(data):
-            raise network_native.BadListing(data[-80:])
+            raise network_native.BadListing(repr(data[-80:]))
         if _holds_native_rows(data):
             raise network_native.BadListing("a failed read that holds rows")
         return False

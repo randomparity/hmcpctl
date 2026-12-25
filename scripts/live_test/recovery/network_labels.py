@@ -11,12 +11,17 @@ from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
 from live_test import network_labels as labels
 from live_test import network_rest
 from live_test.arms import network
+from live_test.observation import Assertion, grade_assertions
 from live_test.recovery.common import Finding
+from live_test.redaction import redact_failure_text
 
 _PORTS = "hmc_list_vios_fc_port_labels"
 _GROUPS = "hmc_list_vios_vfc_group_labels"
 _SET = "hmc_set_vios_fc_port_label"
+_REMOVE = "hmc_remove_vios_fc_port_label"
+_CREATE = "hmc_create_vios_vfc_group_label"
 _SAVED_TYPES = (str, dict, list)
+_REFUSED = "device refused probe"
 _UNAVAILABLE = "unverified label inventories or owners"
 _UNSAFE = "unsafe or unavailable label baseline"
 _GROUP_CHECK = "network baseline compare (vFC group labels)"
@@ -32,6 +37,20 @@ _READS = {
     "hmc_run_command (group names, ": "names",
     **{f"{tool} (label owners, ": tool for tool in _PROBES},
     "hmc_run_command (vSCSI adapters, label owners, ": "serving",
+}
+
+
+#: The readbacks the group steps take after the port is restored.
+_GROUP_READS = {
+    f"{prefix}{phase})"
+    for prefix in _READS
+    for phase in (
+        "after create",
+        "after duplicate",
+        "after rename",
+        "before remove",
+        "after group remove",
+    )
 }
 
 
@@ -182,12 +201,12 @@ def _skip_reason(records):
 def _skip_sequence(inputs, vios):
     records = _label_rows(inputs.history)
     if not records:
-        return None, set()
+        return None, set(), []
     if not inputs.stages:
         raise ValueError("Missing ST9 label inventory")
     reason = _skip_reason(records)
     if reason is None:
-        return None, set()
+        return None, set(), records
     failed = {
         key
         for key, row in inputs.stages.get("baseline", {}).items()
@@ -207,7 +226,7 @@ def _skip_sequence(inputs, vios):
     if [(i, row["tool"]) for i, row in records] != list(enumerate(expected, start)):
         raise ValueError("Invalid ST9 label sequence")
     _check_position(inputs, start, vios)
-    return reason, failed
+    return reason, failed, []
 
 
 def _vfc_predecessor(row, vios, lpar):
@@ -231,7 +250,7 @@ def _vfc_predecessor(row, vios, lpar):
 def _check_position(inputs, start, vios):
     previous = inputs.history[start - 1] if start else None
     if not _vfc_predecessor(previous, vios, inputs.lpar_name):
-        raise ValueError("ST9 label skip outside the post-adapter stage")
+        raise ValueError("ST9 label rows outside the post-adapter stage")
     before = [
         row.get("tool") for row in inputs.history[:start] if isinstance(row, dict)
     ]
@@ -241,7 +260,7 @@ def _check_position(inputs, start, vios):
         in (network.network_mappings.BASELINE, network.network_mappings.AFTER)
         for row in inputs.history[start:]
     ):
-        raise ValueError("ST9 label skip precedes ownership checks")
+        raise ValueError("ST9 label rows precede ownership checks")
     if any(
         isinstance(tool, str)
         and (
@@ -250,7 +269,7 @@ def _check_position(inputs, start, vios):
         )
         for tool in before
     ):
-        raise ValueError("ST9 label skip follows final comparisons")
+        raise ValueError("ST9 label rows follow final comparisons")
 
 
 def _owners(inputs, entries):
@@ -460,21 +479,32 @@ def _unsafe(inputs, mapping, baseline, name):
     )
 
 
+def _warned_name(row):
+    data = row.get("data")
+    if not isinstance(data, str):
+        return None
+    match = re.search(r"vFC group labels '(hmcl-[0-9a-f]{8})'", data)
+    return match[1] if match else None
+
+
 def _warning(row, mapping, ports, name):
     if not _record(row, "FAIL", "failed") or not isinstance(row["data"], str):
         return False
     port = next(iter(ports), "")
-    if not name:
-        # Without a VLAN witness only the shape is checkable, never a collision.
-        match = re.search(r"vFC group labels '(hmcl-[0-9a-f]{8})'", row["data"])
-        name = match[1] if match else network.LABEL_PREFIX + "0" * 8
+    # Without a VLAN witness only the shape is checkable, never a collision.
+    name = name or _warned_name(row) or network.LABEL_PREFIX + "0" * 8
     expected = _guidance(mapping, port, name)
     if len(expected) > 300:
         expected = (
             f"MANUAL RECOVERY REQUIRED: inspect VIOS partition {mapping['server_id']} "
             "label inventories (read full identifiers from the private baseline and final rows)"
         )
-    return row["data"] == expected
+    return row["data"] == redact_failure_text(expected)
+
+
+def _stopped(row):
+    note = "stopped after a reversal was not confirmed"
+    return _record(row, "SKIP", "skipped", note) and row["data"] == "None"
 
 
 def _comparison(row, same):
@@ -497,13 +527,16 @@ def _occupied(stage, name):
     )
 
 
-def _proven_skip(inputs, saved, mapping, reason, failed):
-    warnings = [
+def _titled(inputs, title):
+    return [
         i
         for i, row in enumerate(inputs.history)
-        if isinstance(row, dict) and row.get("tool") == "network round trip"
+        if isinstance(row, dict) and row.get("tool") == title
     ]
-    if reason == _UNAVAILABLE and warnings:
+
+
+def _proven_skip(inputs, saved, mapping, reason, failed):
+    if reason == _UNAVAILABLE and _titled(inputs, "network round trip"):
         return False
     if failed:
         return reason == _UNAVAILABLE
@@ -516,14 +549,22 @@ def _proven_skip(inputs, saved, mapping, reason, failed):
         return occupied
     if occupied or not _unsafe(inputs, mapping, baseline, name):
         return False
-    return _confirm_final(inputs, baseline, saved.get("final"), mapping, name, warnings)
+    return _confirm_final(inputs, baseline, saved.get("final"), mapping, name)
 
 
-def _confirm_final(inputs, baseline, final, mapping, name, warnings):
+def _confirm_final(inputs, baseline, final, mapping, name, *, failed=False):
+    """The comparisons after the final reads, and a warning only when one is due."""
     if not final or _occupied(inputs.stages["final"], name):
         return False
     index = inputs.history.index(inputs.stages["final"]["serving"])
-    if warnings != ([] if final == baseline else [index + 3]):
+    warnings = _titled(inputs, "network round trip")
+    due = failed or final != baseline
+    if warnings != ([index + 3] if due else []):
+        return False
+    stops = _titled(inputs, "remaining round trips")
+    if stops != ([index + 4] if due else []):
+        return False
+    if stops and not _stopped(inputs.history[stops[0]]):
         return False
     if warnings and not _warning(
         inputs.history[warnings[0]], mapping, baseline.ports, name
@@ -532,6 +573,214 @@ def _confirm_final(inputs, baseline, final, mapping, name, warnings):
     return _comparison(
         inputs.history[index + 1], baseline.ports == final.ports
     ) and _comparison(inputs.history[index + 2], baseline.groups == final.groups)
+
+
+@dataclass(frozen=True)
+class _Step:
+    """One label write: its row, its readback and the label the port then holds."""
+
+    tool: str
+    label: str
+    phase: str
+    value: str
+    probe: tuple[str, str] | None = None
+
+
+def _port_steps(name, original, probe):
+    """The order of `fc_port_label_round_trip` in the arm."""
+    steps = [
+        _Step(_SET, "test label", "after set", name),
+        _Step(_SET, "absent port", "after absent port", name, probe),
+        _Step(_REMOVE, "remove", "after remove", ""),
+        _Step(_SET, "restore", "after restore", original),
+    ]
+    return steps if original else steps[:3]
+
+
+def _take(rows, title, where):
+    if not rows or rows[0]["tool"] != title:
+        raise ValueError(f"missing, extra or misplaced row at {where!r}")
+    return rows.pop(0)
+
+
+def _take_reads(rows, phase):
+    for prefix in _READS:
+        _take(rows, f"{prefix}{phase})", phase)
+
+
+def _take_summary(rows, tool, assertions, restored):
+    status, note = grade_assertions(
+        [Assertion(*item) for item in assertions.items()],
+        "passed" if restored else "failed",
+    )
+    row = _take(rows, tool, "summary")
+    result = "passed" if status == "PASS" else "failed"
+    if not _record(row, status, result, note) or row["data"] != "None":
+        raise ValueError("a summary contradicts the steps reached")
+
+
+def _refusal(text, probe):
+    """The arm's own refusal check, on text that the recorder has redacted."""
+    if not probe or not isinstance(text, str):
+        return False
+    prefix = f"ToolError: Error calling tool '{_SET}': "
+    marker = " failed with exit status "
+    reply = text.rpartition(marker)[2]
+    message = f"{prefix}SSH command {probe[0]!r}{marker}{reply}"
+    return (
+        network._label_refused(_SET, prefix, message, probe)
+        and redact_failure_text(message) == text
+    )
+
+
+def _succeeded(row, step):
+    """Whether the arm took this reply as success."""
+    data = row.get("data")
+    if _refusal(data, step.probe):
+        if _record(row, "PASS", "observed", _REFUSED):
+            return True
+    elif _record(row, "PASS", "observed"):
+        return step.probe is None
+    elif (
+        _record(row, "FAIL", "failed")
+        and isinstance(data, str)
+        # The runner's dispatch check names the tool first. Nothing was sent.
+        and not data.startswith(step.tool)
+    ):
+        return False
+    raise ValueError(f"unusable reply at {step.label!r}")
+
+
+def _test_label(inputs, saved, port):
+    """The run's label, from its warning or else its first readback."""
+    warnings = _titled(inputs, "network round trip")
+    name = _warned_name(inputs.history[warnings[0]]) if warnings else None
+    if not name:
+        ports = saved.get("after set", Inventory()).ports or {}
+        name = ports.get(port, {}).get("port_label", "")
+    proven = _generated_name(inputs)
+    pattern = re.escape(network.LABEL_PREFIX) + "[0-9a-f]{8}"
+    if not re.fullmatch(pattern, name) or proven not in (None, name):
+        raise ValueError("no verified test label")
+    return name
+
+
+def _group_failed(rows, restored):
+    """Check the place and kind of the group rows. #2474 checks the steps themselves."""
+    if not restored:
+        if rows:
+            raise ValueError("rows follow a port that was not restored")
+        return False
+    if not rows or rows[0]["tool"] != f"{_CREATE} (create)":
+        raise ValueError("no group step follows the restored port")
+    for row in rows:
+        tool = row["tool"].partition(" ")[0]
+        if row["tool"] not in _GROUP_READS and not tool.endswith("_vfc_group_label"):
+            raise ValueError("a port row among the group steps")
+    return not any(
+        row["tool"] == _CREATE and row.get("status") == "PASS" for row in rows
+    )
+
+
+def _writable(inputs, saved, mapping):
+    """The baseline and the test label, when ST9 would have written it there."""
+    baseline = saved.get("baseline")
+    if baseline and baseline.ports and baseline.groups is not None:
+        name = _test_label(inputs, saved, next(iter(baseline.ports)))
+        if not _occupied(inputs.stages["baseline"], name) and not _unsafe(
+            inputs, mapping, baseline, name
+        ):
+            return baseline, name
+    raise ValueError("a baseline that ST9 would not write to")
+
+
+def _take_steps(rows, inputs, saved, steps, name):
+    """Take each step's rows up to the first step not reached."""
+    baseline = saved["baseline"]
+    port, before = next(iter(baseline.ports.items()))
+    reached = []
+    for step in steps:
+        row = _take(rows, f"{step.tool} ({step.label})", step.label)
+        accepted = _succeeded(row, step)
+        _take_reads(rows, step.phase)
+        ports = baseline.ports | {port: before | {"port_label": step.value}}
+        stage = saved.get(step.phase, Inventory())
+        reached.append(
+            accepted
+            and (stage.ports, stage.groups) == (ports, baseline.groups)
+            and not _occupied(inputs.stages[step.phase], name)
+        )
+        if not reached[-1]:
+            break
+    return reached
+
+
+def _take_port_summaries(rows, reached, restored):
+    marked, refused, removed = [*reached, False, False][:3]
+    checks = {"label-set": marked, "unknown-port-refused": refused}
+    same = {"labels-equal-baseline": restored}
+    _take_summary(rows, _SET, checks | same, restored)
+    if refused:
+        _take_summary(rows, _REMOVE, {"label-removed": removed} | same, restored)
+
+
+def _replay(inputs, saved, mapping, records):
+    """Match an attempt to the arm's steps. Return the phase the port stopped at."""
+    vios = mapping["vios"]
+    start = records[0][0]
+    if [i for i, _ in records] != list(range(start, start + len(records))):
+        raise ValueError("another row among the label rows")
+    _check_position(inputs, start, vios)
+    rows = [row for _, row in records]
+    _take_reads(rows, "baseline")
+    baseline, name = _writable(inputs, saved, mapping)
+    original = next(iter(baseline.ports.values()))["port_label"]
+    probe = network._label_probe(inputs.system_name, vios, name, network.ABSENT_PORT)
+    steps = _port_steps(name, original, probe)
+    reached = _take_steps(rows, inputs, saved, steps, name)
+    restored = all(reached)
+    _take_port_summaries(rows, reached, restored)
+    end = [f"{prefix}final)" for prefix in _READS]
+    end += [f"network baseline compare ({vios} FC-port labels)", _GROUP_CHECK]
+    failed = _group_failed(rows[: -len(end)], restored) or not restored
+    if [row["tool"] for row in rows[-len(end) :]] != end:
+        raise ValueError("missing, extra or misplaced row at 'final'")
+    final = saved.get("final")
+    if not _confirm_final(inputs, baseline, final, mapping, name, failed=failed):
+        raise ValueError("the comparisons or the warning contradict the final reads")
+    if restored:
+        return None
+    if {name, f"{name}-r"} & set(final.groups or ()):
+        raise ValueError("a group of this run after a port that was not restored")
+    return steps[len(reached) - 1].phase
+
+
+def _left(saved, phase, fresh):
+    """Whether the last, final and current reads agree on a label that is off."""
+    before = saved["baseline"].ports
+    port = next(iter(before))
+    seen = [
+        stage and stage.ports for stage in (saved.get(phase), saved["final"], fresh)
+    ]
+    return (
+        bool(seen[0])
+        and seen[0] == seen[1] == seen[2]
+        and seen[0].get(port) != before[port]
+    )
+
+
+def _check_attempt(inputs, saved, mapping, records, *, fresh, unreadable):
+    try:
+        phase = _replay(inputs, saved, mapping, records)
+    except ValueError as error:
+        unreadable.append(f"Inspect {mapping['vios']!r} ST9 port label rows: {error}")
+        return
+    if phase and not _left(saved, phase, fresh):
+        port = next(iter(saved["baseline"].ports))
+        unreadable.append(
+            f"Inspect {mapping['vios']!r} port {port!r}: ST9 did not prove its label "
+            "restored, and the reads do not agree that it is left"
+        )
 
 
 def _names(text):
@@ -739,13 +988,13 @@ def _skip_evidence(inputs, first, unreadable):
         return _skip_sequence(inputs, first["vios"] if first else None)
     except ValueError as error:
         unreadable.append(str(error))
-        return None, set()
+        return None, set(), []
 
 
 async def check(call, inputs, owners, mapping, *, mappings, findings, unreadable):
     data, prefix = await _scan(call, inputs)
     first = mappings[0] if mappings else None
-    reason, failed = _skip_evidence(inputs, first, unreadable)
+    reason, failed, attempt = _skip_evidence(inputs, first, unreadable)
     if not inputs.stages:
         return _prefix(findings, prefix)
     if not first:
@@ -772,6 +1021,10 @@ async def check(call, inputs, owners, mapping, *, mappings, findings, unreadable
         )
     else:
         fresh = _inventory(data, owners, mapping, "current", unreadable)
+    if attempt:
+        _check_attempt(
+            inputs, saved, first, attempt, fresh=fresh, unreadable=unreadable
+        )
     _compare(
         first["vios"],
         saved,
