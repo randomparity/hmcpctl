@@ -37,12 +37,9 @@ no owner today.
 
 The arm creates two partitions, activates them, powers them off and deletes them.
 `recover` replays the saved run without writing. `guard` runs before each write to
-the HMC except two:
-
-- The first ownership stamp on a new partition. `_create_fixture` checks that
-  partition and the rest of the inventory inline first.
-- Deleting the run's own finished jobs. `_finish_job` checks the job's identity
-  first.
+the HMC except two. Before the first ownership stamp on a new partition,
+`_create_fixture` checks that partition and the rest of the inventory inline.
+Before deleting the run's own finished job, `_finish_job` checks the job's identity.
 
 - **Live inventory.** `_observe` still refuses a malformed UUID. Its duplicate
   checks count keys, and it sorts by key so that order does not depend on case.
