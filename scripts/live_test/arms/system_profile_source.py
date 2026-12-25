@@ -33,7 +33,7 @@ GROUP = "system-profile-source"
 LIMIT = 5 * 1024 * 1024
 OPERATIONS = ("CreateSystemProfile", "GetSystemProfiles", "DeleteSystemProfile")
 JOBS = frozenset(OPERATIONS)
-IDENTITY_FIELDS = {"UUID", "PartitionUUID", "AtomID", "href"}
+IDENTITY_FIELDS = {"UUID", "PartitionUUID", "href"}
 
 
 def digest(value: Any) -> str:

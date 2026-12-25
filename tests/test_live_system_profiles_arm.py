@@ -24,6 +24,7 @@ from hmcpctl.operations.systems import profiles as domain
 SYSTEM = "00000001-0000-4000-8000-000000000001"
 PARTITIONS = [f"0000000{i}-0000-4000-8000-00000000000{i}" for i in (2, 3)]
 PROFILES = [f"0000000{i}-0000-4000-8000-00000000000{i}" for i in (4, 5)]
+UNSELECTED = "00000006-0000-4000-8000-000000000006"
 FOREIGN = "00000009-0000-4000-8000-000000000009"
 
 
@@ -390,8 +391,10 @@ class FakeHmc:
         i = [self.uuid(p) for p in PARTITIONS].index(uuid)
         link = {"href": f"https://hmc.test/rest/api/uom/LogicalPartition/{uuid}"}
         resource = {"ProfileName": "base", "AssociatedPartition": link}
-        extra = {"UUID": PROFILES[i][:-1] + "6", "Resource": resource}
-        extra = {**extra, "Resource": {**resource, "ProfileName": "extra"}}
+        extra = {
+            "UUID": self.uuid(UNSELECTED),
+            "Resource": {**resource, "ProfileName": "extra"},
+        }
         return self.reply(
             [{"UUID": self.uuid(PROFILES[i]), "Resource": resource}, extra]
         )
@@ -460,16 +463,19 @@ async def test_system_profiles_survive_replies_that_change_uuid_case(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("after", [0, 1, 6])
-@pytest.mark.parametrize("damaged", [SYSTEM, PARTITIONS[0], PROFILES[1]])
+@pytest.mark.parametrize(
+    ("after", "action"),
+    [*((n, "none") for n in (0, 1, 6, 7)), (6, "activate")],
+)
+@pytest.mark.parametrize("damaged", [SYSTEM, PARTITIONS[0], PROFILES[1], UNSELECTED])
 @pytest.mark.parametrize("value", [FOREIGN, None, *INVALID_UUIDS[1:3]])
 async def test_system_profiles_stop_when_a_reply_names_another_resource(
-    monkeypatch, damaged, value, after
+    monkeypatch, damaged, value, after, action
 ):
     hmc = FakeHmc(monkeypatch)
-    state = respelled_run(hmc)
+    state = respelled_run(hmc, action)
     hmc.plan = (after, {damaged: value})
-    with pytest.raises((ValueError, TypeError)):
+    with pytest.raises((ValueError, TypeError, KeyError)):
         await arm.exercise_system_profiles(None, state)
     assert len(hmc.effects) == after
 
@@ -494,10 +500,13 @@ async def test_system_profiles_recovery_reads_older_and_refuses_damaged_files(
     def spelled(before):
         before["stable"][0] = before["stable"][0].upper()
         rows = reversed(before["stable"][3].items())
-        members = {k.upper(): v for k, v in rows}
-        for _kind, _resource, profiles in members.values():
-            for profile in profiles:
-                profile[0] = profile[0].upper()
+        members = {}
+        for key, (kind, resource, profiles) in rows:
+            # One uppercase sibling reverses the order in which older files list them.
+            profiles[-1][0] = profiles[-1][0].upper()
+            text = json.dumps([kind, resource, sorted(profiles, key=lambda p: p[0])])
+            assert json.loads(text)[2] != profiles
+            members[key.upper()] = json.loads(text.replace("/abcdef", "/ABCDEF"))
         before["stable"][3] = members
 
     assert await recovered(spelled)

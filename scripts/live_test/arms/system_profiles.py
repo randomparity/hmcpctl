@@ -117,7 +117,8 @@ def _keyed_member(member):
                 else p
                 for p in profiles
             ]
-            return [kind, resource, keyed]
+            # Older files list profiles in the order of the spelled UUIDs.
+            return [kind, resource, sorted(keyed, key=json.dumps)]
     return member
 
 

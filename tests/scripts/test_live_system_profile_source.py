@@ -965,8 +965,11 @@ async def test_source_arm_survives_replies_that_change_uuid_case(
 
 
 def _damaged(rows, damage):
-    """One reply in which the first row no longer names one known resource."""
+    """One reply in which one row no longer names one known resource."""
     row = rows[0] if isinstance(rows, list) else rows
+    if damage == "unselected":
+        rows[-1]["UUID"] = FOREIGN
+        return rows
     if damage == "duplicate":
         copy = {**row["Resource"], "ProfileName": "copy", "PartitionName": "copy"}
         rows.append({"UUID": "ABCDEF" + row["UUID"][6:], "Resource": copy})
@@ -979,7 +982,7 @@ def _damaged(rows, damage):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("snapshots", [0, 2])
+@pytest.mark.parametrize(("snapshots", "jobs"), [(0, 0), (1, 0), (2, 2), (3, 3)])
 @pytest.mark.parametrize(
     ("feed", "damage"),
     [
@@ -989,10 +992,11 @@ def _damaged(rows, damage):
         ),
         ("partitions", "duplicate"),
         ("profiles", "duplicate"),
+        ("profiles", "unselected"),
     ],
 )
 async def test_source_arm_stops_when_a_reply_names_another_resource(
-    monkeypatch, tmp_path, feed, damage, snapshots
+    monkeypatch, tmp_path, feed, damage, snapshots, jobs
 ):
     p, reads = Respelled(("abcdef",)).reply(packet()), []
 
@@ -1003,10 +1007,13 @@ async def test_source_arm_stops_when_a_reply_names_another_resource(
 
     h = respelled_client(change)
     namespaces(monkeypatch)
+    if damage == "unselected":
+        # Nothing to compare an unselected profile with before the second snapshot.
+        snapshots = max(snapshots, 1)
     with pytest.raises((ValueError, TypeError)):
         await source.capture(h, p, tmp_path / "private", **grant(p))
-    # A create and a read, never the delete, once the run has its scratch profile.
-    assert h.submit_job.await_count == snapshots
+    # A create and a read, never the delete, unless the damage follows the delete.
+    assert h.submit_job.await_count == jobs
 
 
 @pytest.mark.parametrize("field", ["partition_uuid", "profile_uuid", "system_uuid"])
@@ -1036,5 +1043,7 @@ async def test_source_recovery_refuses_a_damaged_baseline(monkeypatch, value):
     saved = document["before"]["members"][0]
     link = next(r for r in saved["profiles"] if r["Resource"]["ProfileName"] != "extra")
     link["UUID"] = value
-    with pytest.raises(ValueError, match="baseline is unreadable or differs"):
-        await source.recover(h, p, document)
+    for members in (document["before"]["members"], None, [5], [{"profiles": 5}]):
+        document["before"]["members"] = members
+        with pytest.raises(ValueError, match="baseline is unreadable or differs"):
+            await source.recover(h, p, document)

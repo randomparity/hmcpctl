@@ -248,22 +248,24 @@ system in the reply to have the packet's UUID. Until now it checked only the nam
 
 The arm compares its whole baseline before the create, before the delete, after it and
 in recovery. These comparisons were text, so a change of case after the create left the
-scratch system profile behind. They now ignore case in the `UUID`, `PartitionUUID`,
-`AtomID` and `href` values. The saved baseline keeps its format. It lists profiles in
+scratch system profile behind. They now ignore case in the `UUID`, `PartitionUUID`
+and `href` values. The saved baseline keeps its format. It lists profiles in
 the order of the spelled UUIDs, so the comparison sorts them again.
 
 **Subtask 44.** The product already gives the member records keys, so `snapshot` and
 `activation_baseline` must look them up by key. With an uppercase reply they raised
 `KeyError`. Comparisons of whole snapshots and of the profile list ignore case in the
-same fields and in the system, partition and profile UUIDs of the records. The three
-checks of the system UUID in tool results use `same_resource`.
+same fields, in `AtomID`, and in the system, partition and profile UUIDs of the
+records. The three checks of the system UUID in tool results use `same_resource`.
 
 Results files from before 2026-12-22 hold spelled UUIDs in the `stable` part of the
 snapshot, where the product now puts keys: the system UUID that comes first, the names
 under which the member records are kept, and the profile UUID that starts each profile
-entry. The comparison ignores case there too. It compares the member records as a list
-sorted only by key, so two saved records that share a key stay two and are refused. A
-damaged record compares as different and does not raise another exception type.
+entry. The comparison ignores case there too, and sorts the profile entries of each
+member again, because older files list them in the order of the spelled UUIDs. It
+compares the member records as a list sorted only by key, so two saved records that share
+a key stay two and are refused. A damaged record compares as different and does not raise
+another exception type.
 
 **Subtask 77.** `Fixture` had its own UUID pattern. For text it accepts exactly what
 `ResourceUUID` accepts. It also accepted `bytes`, which JSON cannot hold, and
