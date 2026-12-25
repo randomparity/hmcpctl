@@ -93,10 +93,14 @@ The run's own targets are:
 - **Groups:** `N` and `R`, if any row of a group write survives. After a port stop, only those
   of the two that a verified read shows.
 
-A verified read is a saved stage or the current read whose owners and slots are not disputed.
-Rows of a disputed stage are not used. `N` comes from the network rows, the warning or the first
-readback, as in the replay. `N` and `R` carry the run's random tag, so they never name another
-run's label. If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if
+A saved stage is a verified read if its owners and slots match the original owners and the first
+saved mapping. A mismatch with a later mapping row is reported, but the stage still counts. The
+current read is verified if its owners and slots are not disputed. No other read is used.
+
+`N` comes from the network rows, the warning or the first readback, as in the replay. From the
+network rows or the warning it carries the run's random tag, so `N` and `R` never name another
+run's label. If a damaged file leaves only a port label to go by, that can be the label of an
+earlier run, and recovery then names that run's port or group. If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if
 its probe was sent and, after a group write, `R`. It says that the VIOS is not verified. `N`
 then comes only from the network rows or the warning. For a file without a usable system or
 partition name, it comes only from the warning.
@@ -143,7 +147,8 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
   - After exit 2, a target may turn out to be unchanged: the write was refused or never sent, or
     its restoration was proven before another check failed.
   - A file that lost or changed saved rows can leave a name out, even if another row, read or
-    warning still holds it. The operator then compares the baseline, the saved port and group
+    warning still holds it. It can also add a port or group that carries the label of an
+    earlier run. The operator then compares the baseline, the saved port and group
     reads, the final rows and the warning, if there is one, by hand.
 - **Covered elsewhere:** interrupted runs without a surviving record (#2394).
 
