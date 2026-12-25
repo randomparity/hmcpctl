@@ -2,9 +2,11 @@
 
 import copy
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS, Respelled
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test.arms import partition_profile_contract as arm
@@ -14,6 +16,10 @@ from live_test.recovery import procedures
 FIXTURE = (
     Path(__file__).parent / "fixtures/partition_profile_contract/normalized-profile.xml"
 )
+
+OTHER = "fedcba98-7654-4321-8fed-cba987654321"
+BAD_TEXT = [*INVALID_UUIDS, OTHER]
+BAD = [*BAD_TEXT, *(v for v in NON_STRING_UUIDS if v is not None)]
 
 
 def test_clone_diagnostic_keeps_configuration_and_separates_root_identity():
@@ -633,6 +639,23 @@ async def test_native_reader_validates_real_containment_etag_and_uuid(
         )
         with pytest.raises(ValueError, match="parent/destination"):
             await api.read_profile(partition_uuid, profile_uuid)
+        api.budget.limit = 60
+        letters = "abcdef" + profile_uuid[6:]
+        route = respx_mock.get(
+            "https://hmc.test:12443" + api.profile_path(partition_uuid, letters)
+        )
+        for value in (letters.upper(), *BAD_TEXT):
+            text = FIXTURE.read_text().replace(
+                f"AtomID>{profile_uuid}", f"AtomID>{value}"
+            )
+            route.mock(
+                return_value=httpx.Response(200, text=text, headers={"ETag": "1"})
+            )
+            if value == letters.upper():
+                await api.read_profile(partition_uuid, letters)
+                continue
+            with pytest.raises(ValueError, match="metadata UUID differs"):
+                await api.read_profile(partition_uuid, letters)
     finally:
         await api._http.aclose()
 
@@ -1153,3 +1176,331 @@ def test_profile_save_cleanup_never_removes_a_later_claim(tmp_path, monkeypatch)
     assert not [
         entry for entry in directory.iterdir() if entry.name.startswith(".profile-")
     ]
+
+
+def respelled(tmp_path, monkeypatch, fault=None, mutate=None):
+    """The experiment over the real inventory reader, with an uppercase packet.
+
+    The HMC changes the case of every UUID at each inventory and profile read, and
+    uses neither the packet's spelling nor lowercase. *mutate* changes the replies.
+    """
+    import hashlib
+    import json
+
+    import httpx
+
+    real_snapshot = arm.Native.snapshot
+    config, hmc, world, flow = experiment(tmp_path, monkeypatch, fault)
+    spelling = Respelled(("aBcDeF", "AbCdEf", "abCDeF"))
+    path = tmp_path / "packet.json"
+    world.packet_system = spelling.reply(world.packet["system_uuid"]).upper()
+    path.write_text(json.dumps(dict(world.packet, system_uuid=world.packet_system)))
+    config = replace(
+        config,
+        partition_profile_contract_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+    )
+    world.reads, world.targets = [], []
+    world.mutate = mutate or (lambda kind, reply: reply)
+
+    class Spelled(arm.Native):
+        def reply(self, kind, value):
+            value = world.mutate(kind, spelling.reply(copy.deepcopy(value)))
+            world.reads.append(json.dumps(value))
+            return value
+
+        async def snapshot(self):
+            spelling.turn += 1
+            fake = await super().snapshot()
+            self.budget.used -= 5 + len(fake["partitions"])
+            self.rows = fake["partitions"]
+            self.resource = {
+                "SystemName": world.packet["system_name"],
+                "State": "operating",
+                "AssociatedIPLConfiguration": {
+                    "PowerOffWhenLastLogicalPartitionIsShutdown": "false"
+                },
+                **fake["capacity"],
+            }
+            self.inventory = "partitions"
+            try:
+                return await real_snapshot(self)
+            finally:
+                self.inventory = "product"  # delete_lpar reads the list again.
+
+        async def get_managed_system(self, uuid):
+            self.dispatch()
+            assert spelling.request(uuid) == world.packet["system_uuid"]
+            return self.reply(
+                "system",
+                {"UUID": world.packet["system_uuid"], "Resource": self.resource},
+            )
+
+        async def list_logical_partitions(self, system_uuid=None):
+            self.dispatch()
+            assert system_uuid != world.packet_system
+            return self.reply(
+                self.inventory,
+                [
+                    {
+                        "UUID": row["UUID"],
+                        "Resource": {
+                            "PartitionID": row["UUID"][-2:].lstrip("0"),
+                            **row["Resource"],
+                        },
+                    }
+                    for row in self.rows
+                ],
+            )
+
+        async def list_system_summaries(self):
+            return spelling.reply(await super().list_system_summaries())
+
+        async def list_vios(self, system_uuid=None):
+            self.dispatch()
+            return []
+
+        async def list_child(self, kind, parent, child):
+            self.dispatch()
+            ident = spelling.request(parent)
+            children = [r["profiles"] for r in self.rows if r["UUID"] == ident]
+            return self.reply("profiles", children[0] if children else [])
+
+        async def get_logical_partition(self, uuid):
+            return spelling.reply(
+                await super().get_logical_partition(spelling.request(uuid))
+            )
+
+        async def delete_logical_partition(self, uuid):
+            world.targets.append(uuid)
+            await super().delete_logical_partition(spelling.request(uuid))
+
+        async def _request(self, method, path, **kwargs):
+            if method == "GET":
+                spelling.turn += 1
+            else:
+                world.targets.append(path)
+            response = await super()._request(
+                method, spelling.request(path), **spelling.request(kwargs)
+            )
+            return httpx.Response(
+                response.status_code,
+                text=spelling.reply(response.text),
+                headers={k: v for k, v in response.headers.items() if k == "etag"},
+            )
+
+    async def namespace(*_args, **_kwargs):
+        return "No results were found."
+
+    monkeypatch.setattr(arm, "Native", Spelled)
+    monkeypatch.setattr(arm.domain, "run_hmc_command", namespace)
+    monkeypatch.setattr(arm.domain, "render_mtms", lambda _r: world.packet["mtms"])
+    return config, hmc, world, flow
+
+
+@pytest.mark.asyncio
+async def test_run_and_recovery_survive_case_changes_between_replies(
+    tmp_path, monkeypatch
+):
+    config, hmc, world, flow = respelled(tmp_path, monkeypatch)
+    await flow.preflight(hmc, config)
+    result = await flow.execute(hmc, config)
+    assert result["status"] == "CONTRACT_OBSERVED" and result["deleted"]
+    assert (await flow.recover(hmc, config))["status"] == "CLEAN"
+    assert not any(c["strict_equal"] for c in result["copies"].values())
+    # Each write names its targets as an HMC reply spelled them, not as the packet does.
+    assert len(world.targets) == 5
+    replies = "".join(world.reads)
+    for target in world.targets:
+        assert world.packet_system not in target
+        uuids = [part for part in target.split("/") if part.count("-") == 4]
+        assert uuids and all(f'"{uuid}"' in replies for uuid in uuids)
+
+
+def _twin(rows, uuid):
+    twin = copy.deepcopy(rows[0])
+    twin["Resource"].update(PartitionID="98", PartitionName="twin")
+    rows.append(dict(twin, UUID=uuid.swapcase()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target,fault",
+    [
+        *(
+            (t, f)
+            for t in ("system", "partitions")
+            for f in ("missing", "malformed", "other")
+        ),
+        ("partitions", "absent"),
+        ("partitions", "duplicate"),
+    ],
+)
+async def test_no_write_follows_an_unusable_inventory(
+    tmp_path, monkeypatch, target, fault
+):
+    reads, broken, before = 0, 0, None
+
+    def mutate(kind, reply):
+        nonlocal reads, before
+        if kind != target:
+            return reply
+        reads += 1
+        if reads != broken:
+            return reply
+        before = len(world.targets), len(world.ssh)
+        row = reply if kind == "system" else reply[-1]
+        if fault == "missing":
+            row["UUID"] = None
+        elif fault == "malformed":
+            row["UUID"] = row["UUID"][:-1]
+        elif fault == "other":
+            row["UUID"] = OTHER
+        elif fault == "absent":
+            reply.pop()
+        else:
+            _twin(reply, reply[0]["UUID"])
+        return reply
+
+    (tmp_path / "0").mkdir(mode=0o700)
+    config, hmc, world, flow = respelled(tmp_path / "0", monkeypatch, mutate=mutate)
+    await flow.preflight(hmc, config)
+    admitted = reads
+    await flow.execute(hmc, config)
+    total = reads
+    assert total - admitted >= 13
+    for broken in range(admitted + 1, total + 1):
+        reads, before = 0, None
+        directory = tmp_path / str(broken)
+        directory.mkdir(mode=0o700)
+        monkeypatch.undo()
+        config, hmc, world, flow = respelled(directory, monkeypatch, mutate=mutate)
+        await flow.preflight(hmc, config)
+        with pytest.raises((ValueError, TypeError)):
+            await flow.execute(hmc, config)
+        assert before == (len(world.targets), len(world.ssh))
+
+
+@pytest.mark.asyncio
+async def test_cleanup_and_recovery_refuse_a_real_difference(tmp_path, monkeypatch):
+    import json
+
+    reads, leftover = 0, None
+
+    def mutate(kind, reply):
+        nonlocal reads
+        reads += kind == "partitions"
+        if kind == "partitions" and leftover:
+            _twin(reply, leftover)
+        elif kind == "partitions" and reads == 13:  # the last one before the delete
+            reply[-1]["Resource"]["AvailabilityPriority"] = "1"
+        return reply
+
+    config, hmc, world, flow = respelled(tmp_path, monkeypatch, mutate=mutate)
+    await flow.preflight(hmc, config)
+    with pytest.raises(ValueError, match="full state changed"):
+        await flow.execute(hmc, config)
+    assert not world.deleted
+
+    journal = json.loads((tmp_path / "journal.json").read_text())
+    journal.update(deleted=True, pending=None)
+    world.created = False
+    leftover = journal["fixture_uuid"]
+    # The same leftover partition is refused under any case, before it is missed.
+    monkeypatch.setattr(flow, "observations_equal", lambda *_: True)
+    (tmp_path / "journal.json").write_text(json.dumps(journal))
+    with pytest.raises(ValueError, match="residue remains"):
+        await flow.recover(hmc, config)
+
+
+@pytest.mark.asyncio
+async def test_deletion_is_confirmed_by_uuid_in_any_case(tmp_path, monkeypatch):
+    fixture = None
+
+    def mutate(kind, reply):
+        nonlocal fixture
+        if kind == "partitions" and world.deleted:
+            _twin(reply, fixture)
+        elif kind == "partitions":
+            fixture = reply[-1]["UUID"]
+        return reply
+
+    config, hmc, world, flow = respelled(tmp_path, monkeypatch, mutate=mutate)
+    await flow.preflight(hmc, config)
+    monkeypatch.setattr(flow, "check_original", lambda *_: None)
+    with pytest.raises(ValueError, match="absence unverified"):
+        await flow.execute(hmc, config)
+
+
+@pytest.mark.asyncio
+async def test_record_checks_ignore_only_letter_case(tmp_path, monkeypatch):
+    import json
+
+    config, hmc, world, flow = respelled(tmp_path, monkeypatch)
+    await flow.preflight(hmc, config)
+    result = await flow.execute(hmc, config)
+    entry, api = result["latest_fixture"], world.instances[-1]
+    names, uuid = result["profile_memory"], entry["UUID"]
+
+    def respell(old, new):
+        return json.loads(json.dumps(entry).replace(old, new))
+
+    def check(row, expected=uuid):
+        return flow.fixture(
+            api, {"partitions": [row]}, names, owned=False, uuid=expected
+        )
+
+    swapped = respell(uuid, uuid.swapcase())
+    assert check(swapped) is swapped
+    for value in BAD:
+        with pytest.raises(ValueError, match="bound inactive"):
+            check(entry, value)
+    child = entry["profiles"][0]["UUID"]
+    for links in (
+        [
+            link["href"].replace(child, OTHER)
+            for link in entry["Resource"]["PartitionProfiles"]["link"]
+        ],
+        [None] * len(names),
+    ):
+        wrong = copy.deepcopy(entry)
+        for link, href in zip(
+            wrong["Resource"]["PartitionProfiles"]["link"], links, strict=True
+        ):
+            link["href"] = href
+        with pytest.raises((ValueError, TypeError)):
+            check(wrong)
+
+    before = {"partitions": [entry]}
+    assert flow.observations_equal(before, {"partitions": [swapped]})
+    for old in (uuid, child):
+        other = respell(old, OTHER)
+        assert not flow.observations_equal(before, {"partitions": [other]})
+    rest = {"namespace": [], "system_auto_off": "false"}
+    assert not flow.stable({**before, **rest}, uuid.swapcase())["partitions"]
+    assert flow.stable({**before, **rest})["partitions"] == [entry]
+
+
+def test_profile_checks_ignore_only_letter_case():
+    from live_test.arms import profile_contract_run as flow
+
+    letters = Respelled(("abcdef",)).reply(FIXTURE.read_text())
+    swapped = letters.replace("abcdef", "ABCDEF")
+    other = letters.replace("LogicalPartition/abcdef", "LogicalPartition/bbcdef")
+    assert letters != swapped and letters != other
+
+    def read(xml):
+        return {
+            "etag": "1",
+            "xml": f'<entry xmlns="{arm.ATOM[1:-1]}"><published/><content>'
+            + arm.serialize(arm.profile(xml))
+            + "</content></entry>",
+        }
+
+    assert flow.same_read(read(letters), read(swapped))
+    assert not flow.same_read(read(letters), read(other))
+    result = arm.compare_profiles(letters, swapped)
+    assert result["configuration_equal"] and not result["strict_equal"]
+    assert result["differences"] and "Metadata" in result["root_identity_deltas"]
+    assert not arm.compare_profiles(letters, other)["configuration_equal"]
+    assert arm.normalization_permitted(letters, swapped)
+    assert not arm.normalization_permitted(letters, other)

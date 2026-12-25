@@ -22,10 +22,13 @@ from xml.etree import ElementTree as ET
 
 from defusedxml.ElementTree import fromstring
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.systems import profiles as domain
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.transport import run_hmc_command
+
+from ..results import comparable_xml, same_resource
 
 SUBTASK = 45
 GROUP = "partition-profile-contract"
@@ -178,8 +181,8 @@ def compare_profiles(before, after):
             deltas[name] = {"before": old, "after": new}
     return {
         "strict_equal": canonical(left) == canonical(right),
-        "configuration_equal": canonical(left, configuration=True)
-        == canonical(right, configuration=True),
+        "configuration_equal": canonical(comparable_xml(left), configuration=True)
+        == canonical(comparable_xml(right), configuration=True),
         "root_identity_deltas": deltas,
         "recovery_admitted": False,
         "differences": differences(left, right),
@@ -239,7 +242,7 @@ def memory_payload(xml, old, new):
 
 def normalization_permitted(expected, actual):
     """Only newly present, previously observed optional values may seed the copy experiment."""
-    left, right = profile(expected), copy.deepcopy(profile(actual))
+    left, right = comparable_xml(profile(expected)), comparable_xml(profile(actual))
     for path, value in OPTIONAL.items():
         expanded = "/".join(UOM + part for part in path.split("/"))
         old, new = left.find(expanded), right.find(expanded)
@@ -458,6 +461,8 @@ class Native(HMCClient):
         super().__init__(pinned(config, packet))
         self.packet, self.budget, self.directory = packet, budget, directory
         self.deadline = float("inf")
+        # The packet's spelling until snapshot() reads the HMC's.
+        self.system_uuid = packet.get("system_uuid")
 
     async def _request(self, method, path, **kwargs):
         self.budget.take(logoff=method == "DELETE" and path == "/rest/api/web/Logon")
@@ -551,8 +556,11 @@ class Native(HMCClient):
 
     async def snapshot(self):
         system = await self.get_managed_system(self.packet["system_uuid"])
-        if system is None or system["UUID"] != self.packet["system_uuid"]:
+        if system is None or not same_resource(
+            system["UUID"], self.packet["system_uuid"]
+        ):
             raise ValueError("exact operating managed system required")
+        self.system_uuid = system["UUID"]
         resource = system["Resource"]
         if (
             resource.get("SystemName") != self.packet["system_name"]
@@ -563,20 +571,19 @@ class Native(HMCClient):
         # _observe's one SSH namespace read is reserved before dispatch. An early
         # failure can overcount, never undercount, this upper transport bound.
         self.budget.take()
-        phase = await domain._observe(self, self.packet["system_uuid"])
+        phase = await domain._observe(self, self.system_uuid)
         return {
-            "partitions": sorted(
-                [
-                    {
-                        "UUID": u,
-                        "kind": e["kind"],
-                        "Resource": e["entry"]["Resource"],
-                        "profiles": sorted(e["profiles"], key=lambda p: p["UUID"]),
-                    }
-                    for u, e in phase.entries.items()
-                ],
-                key=lambda e: e["UUID"],
-            ),
+            "partitions": [
+                {
+                    "UUID": e["entry"]["UUID"],
+                    "kind": e["kind"],
+                    "Resource": e["entry"]["Resource"],
+                    "profiles": sorted(
+                        e["profiles"], key=lambda p: resource_uuid_key(p["UUID"])
+                    ),
+                }
+                for _, e in sorted(phase.entries.items())
+            ],
             "namespace": list(phase.namespace),
             "system_auto_off": resource.get("AssociatedIPLConfiguration", {}).get(
                 "PowerOffWhenLastLogicalPartitionIsShutdown"
@@ -597,7 +604,7 @@ class Native(HMCClient):
             and not is_uuid(profile_uuid)
         ):
             raise ValueError("contained UUIDs required")
-        path = f"/rest/api/uom/ManagedSystem/{self.packet['system_uuid']}/LogicalPartition/{partition_uuid}/LogicalPartitionProfile"
+        path = f"/rest/api/uom/ManagedSystem/{self.system_uuid}/LogicalPartition/{partition_uuid}/LogicalPartitionProfile"
         return path if profile_uuid is None else path + "/" + profile_uuid
 
     async def read_profile(self, partition_uuid, profile_uuid):
@@ -627,7 +634,7 @@ class Native(HMCClient):
         )
         identities = root.findall(".//" + UOM + "AtomID")
         if not identities or any(
-            (n.text or "").lower() != profile_uuid.lower() for n in identities
+            not same_resource(n.text, profile_uuid) for n in identities
         ):
             raise ValueError("profile metadata UUID differs")
         scalar(root, "SettingID")

@@ -6,8 +6,13 @@ import asyncio
 import json
 import secrets
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any
+from xml.etree.ElementTree import tostring
 
+from defusedxml.ElementTree import fromstring
+
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_profiles import (
     NativeProfile,
     _profile_entry,
@@ -29,6 +34,7 @@ from hmcpctl.resource_identity import is_uuid
 
 from ..config import decode_saved_config, hmc_identity
 from ..observation import Assertion
+from ..results import comparable_xml, same_resource
 
 SUBTASK = 46
 GROUP = "partition-profiles"
@@ -80,7 +86,7 @@ def configured(config, *, core=False):
 
 def _matches(selector, uuid, name):
     if is_uuid(selector):
-        return selector.casefold() == uuid.casefold()
+        return same_resource(uuid, selector)
     return selector == name
 
 
@@ -175,29 +181,55 @@ def _native(row, source=None):
     )
 
 
+def _require_same_profile(before, after):
+    """Compare two saved rows, ignoring letter case in the UUIDs of their XML."""
+    left, right = (
+        replace(
+            _native(row),
+            raw=tostring(comparable_xml(fromstring(row["raw"])), encoding="unicode"),
+        )
+        for row in (before, after)
+    )
+    require_fresh_profile(left, right)
+
+
+def _same_copy(journal):
+    return compare_profiles(
+        comparable_xml(parse_profile(journal["copy_source"])),
+        comparable_xml(parse_profile(journal["copy_witness"])),
+        recovery=True,
+    )
+
+
+def _differs(found, expected):
+    """Whether any expected field differs; UUID fields ignore letter case."""
+    return any(
+        not same_resource(found.get(key), value)
+        if key.endswith("_uuid")
+        else found.get(key) != value
+        for key, value in expected.items()
+    )
+
+
 def _baseline(before, current, owned, default):
     expected = dict(before["resource"], DefaultProfileName=default)
     if (
-        any(
-            before[k] != current[k]
-            for k in ("system", "system_name", "partition", "kind")
-        )
+        any(not same_resource(current[k], before[k]) for k in ("system", "partition"))
+        or any(before[k] != current[k] for k in ("system_name", "kind"))
         or current["resource"] != expected
     ):
         raise ValueError(
             "partition original identity/current/default/sync baseline changed"
         )
-    old = {p["uuid"]: p for p in before["profiles"]}
-    new = {p["uuid"]: p for p in current["profiles"]}
+    old = {resource_uuid_key(p["uuid"]): p for p in before["profiles"]}
+    new = {resource_uuid_key(p["uuid"]): p for p in current["profiles"]}
     if len(old) != len(before["profiles"]) or len(new) != len(current["profiles"]):
         raise ValueError("ambiguous profile list")
-    for uuid, row in old.items():
-        if uuid not in new or any(
-            row[k] != new[uuid][k] for k in ("name", "setting_id")
-        ):
+    for key, row in old.items():
+        if key not in new or any(row[k] != new[key][k] for k in ("name", "setting_id")):
             raise ValueError("original profile missing or changed")
-        require_fresh_profile(_native(row), _native(new[uuid]))
-    if {p["name"] for p in current["profiles"] if p["uuid"] not in old} != set(owned):
+        _require_same_profile(row, new[key])
+    if {p["name"] for key, p in new.items() if key not in old} != set(owned):
         raise ValueError("unexpected or missing scratch profile")
 
 
@@ -222,7 +254,7 @@ def successful(outcome):
 def _delete_uuid(journal, current, name):
     saved = journal["created"]
     selected = next(p for p in current["profiles"] if p["name"] == name)
-    require_fresh_profile(_native(saved), _native(selected))
+    _require_same_profile(saved, selected)
     if selected["setting_id"] != saved["setting_id"]:
         raise ValueError("scratch profile setting changed")
     return saved["uuid"]
@@ -281,17 +313,20 @@ def _request(config, journal, current, stage):
 
 
 def _read_identity(row):
-    return row["uuid"], row["name"], row["setting_id"], row["etag"]
+    return resource_uuid_key(row["uuid"]), row["name"], row["setting_id"], row["etag"]
 
 
 def check_read(before, action, data):
     if not isinstance(data, dict):
         raise TypeError("profile read returned no structured identity")
     if action == "list":
+        expected = {
+            "system_uuid": before["system"],
+            "partition_uuid": before["partition"],
+            "partition_type": before["kind"],
+        }
         if (
-            data.get("system_uuid") != before["system"]
-            or data.get("partition_uuid") != before["partition"]
-            or data.get("partition_type") != before["kind"]
+            _differs(data, expected)
             or len(data.get("profiles", [])) != len(before["profiles"])
             or {_read_identity(p) for p in data["profiles"]}
             != {_read_identity(p) for p in before["profiles"]}
@@ -340,10 +375,10 @@ def _check_fresh_save(before, after, name, outcome):
     }
     fresh = [row["uuid"] for row in after["profiles"] if row["name"] == name]
     if (
-        any(outcome.get(key) != value for key, value in expected.items())
-        or not outcome.get("profile_uuid")
-        or fresh != [outcome["profile_uuid"]]
-        or fresh[0].casefold() in {row["uuid"].casefold() for row in before["profiles"]}
+        _differs(outcome, expected)
+        or len(fresh) != 1
+        or not same_resource(fresh[0], outcome.get("profile_uuid"))
+        or any(same_resource(fresh[0], row["uuid"]) for row in before["profiles"])
     ):
         raise ValueError("save did not identify one fresh scratch profile")
 
@@ -354,11 +389,7 @@ def _check_copy(journal, after, outcome, owned):
     journal["copy_witness"] = next(
         p["raw"] for p in after["profiles"] if p["name"] == journal["recovery"]["name"]
     )
-    if not compare_profiles(
-        parse_profile(journal["copy_source"]),
-        parse_profile(journal["copy_witness"]),
-        recovery=True,
-    ).equal:
+    if not _same_copy(journal).equal:
         raise ValueError("recovery witness equality failed")
 
 
@@ -473,9 +504,7 @@ def _check_profile_witness(hmc, before, row):
     _validate_parent(hmc, source, before["kind"], before["partition"], before["system"])
     uuid = _profile_entry(root, source)["UUID"]
     if (
-        not isinstance(uuid, str)
-        or not is_uuid(uuid)
-        or row["uuid"].casefold() != uuid.casefold()
+        not same_resource(row["uuid"], uuid)
         or not isinstance(row["etag"], str)
         or not row["etag"].strip()
         or _profile_fields(source) != (row["name"], row["setting_id"])
@@ -581,7 +610,7 @@ def _check_stage(journal, stage, outcome, jobs):
             "preservation": "verified",
             "recovery_profile": None,
         }
-        if any(outcome.get(k) != v for k, v in expected.items()):
+        if _differs(outcome, expected):
             raise ValueError("ST46 deletion does not match the saved profile")
 
 
@@ -661,11 +690,7 @@ def _check_recovery_inputs(hmc, config, journal, steps):
     if target.kind == "LogicalPartition":
         _check_create_witness(hmc, journal, steps[0]["outcome"])
     if journal["group"] == GROUP:
-        comparison = compare_profiles(
-            parse_profile(journal["copy_source"]),
-            parse_profile(journal["copy_witness"]),
-            recovery=True,
-        )
+        comparison = _same_copy(journal)
         if not comparison.equal or not comparison.complete:
             raise ValueError("retained recovery witness does not match original")
         if target.kind == "LogicalPartition":

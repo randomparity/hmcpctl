@@ -7,15 +7,22 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from xml.etree.ElementTree import Element, SubElement, tostring
 
 import pytest
+from defusedxml.ElementTree import fromstring
 from resource_uuid_cases import INVALID_UUIDS, MIXED, NIL, NON_STRING_UUIDS
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 
 from live_test import packets, runner
 from live_test.arms import bare_cec, connectivity, lpar_config, metrics
-from live_test.results import profile_link_uuid, same_resource
+from live_test.results import (
+    comparable_xml,
+    link_key,
+    profile_link_uuid,
+    same_resource,
+)
 
 UNREADABLE = (*INVALID_UUIDS, *NON_STRING_UUIDS)
 PROFILES = (
@@ -240,3 +247,37 @@ def test_packet_console_links_carry_one_uuid(console):
         return
     with pytest.raises(packets.Held):
         packets._collection_link(node, config, "", console=True)
+
+
+def test_link_key_changes_only_uuid_segments():
+    link = f"https://HMC.test/rest/api/uom/LogicalPartition/{MIXED}?group={MIXED}"
+    assert link_key(link) == link.replace(f"/{MIXED}", f"/{MIXED.lower()}"), (
+        "the query keeps its spelling"
+    )
+    for text in (f"/x-{MIXED}/Name", f"/{MIXED}0", "", "Name"):
+        assert link_key(text) == text
+
+
+def test_comparable_xml_changes_only_identity_uuids_in_a_copy():
+    def document(uuid, name=MIXED):
+        return fromstring(
+            '<entry xmlns="http://www.w3.org/2005/Atom" xmlns:u="urn:uom">'
+            f'<id>urn:uuid:{uuid}</id><link href="/rest/{uuid}" title="{name}"/>'
+            f"<content><u:AtomID>{uuid}</u:AtomID><u:Name>{name}</u:Name></content>"
+            "</entry>"
+        )
+
+    original = document(MIXED)
+    before = tostring(original)
+    assert tostring(comparable_xml(original)) == tostring(document(MIXED.lower()))
+    assert tostring(original) == before
+    assert tostring(comparable_xml(document(NIL))) == tostring(document(NIL))
+
+
+@pytest.mark.parametrize(
+    "value", [v for v in INVALID_UUIDS if not v.startswith("urn:uuid:")]
+)
+def test_comparable_xml_keeps_malformed_identities(value):
+    root = Element("{urn:uom}Atom")
+    SubElement(root, "{urn:uom}AtomID").text = value
+    assert tostring(comparable_xml(root)) == tostring(root)

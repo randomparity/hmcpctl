@@ -7,30 +7,10 @@
 #2382	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	client_uuid.lower()
 #2380	scripts/live_test/arms/netboot_jobs.py	_check_discovery	fold	1	fixture.profile_uuid.lower()
 #2380	scripts/live_test/arms/netboot_jobs.py	check_directed_echo	fold	1	fixture.profile_uuid.lower()
-#2380	scripts/live_test/arms/partition_profile_contract.py	Native.read_profile	fold	1	profile_uuid.lower()
-#2380	scripts/live_test/arms/partition_profile_contract.py	Native.snapshot	compare	1	system["UUID"] != self.packet["system_uuid"]
-#2380	scripts/live_test/arms/partition_profiles.py	_baseline	compare	1	p["uuid"] not in old
-#2380	scripts/live_test/arms/partition_profiles.py	_baseline	compare	1	uuid not in new
-#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	1	new[uuid]
-#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	1	p["uuid"]
-#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	2	new[uuid]
-#2380	scripts/live_test/arms/partition_profiles.py	_baseline	key	2	p["uuid"]
-#2380	scripts/live_test/arms/partition_profiles.py	_check_fresh_save	compare	1	fresh != [outcome["profile_uuid"]]
-#2380	scripts/live_test/arms/partition_profiles.py	_check_fresh_save	fold	1	row["uuid"].casefold()
-#2380	scripts/live_test/arms/partition_profiles.py	_check_profile_witness	fold	1	row["uuid"].casefold()
-#2380	scripts/live_test/arms/partition_profiles.py	_check_profile_witness	fold	1	uuid.casefold()
-#2380	scripts/live_test/arms/partition_profiles.py	_matches	fold	1	selector.casefold()
-#2380	scripts/live_test/arms/partition_profiles.py	_matches	fold	1	uuid.casefold()
-#2380	scripts/live_test/arms/partition_profiles.py	check_read	compare	1	data.get("partition_uuid") != before["partition"]
-#2380	scripts/live_test/arms/partition_profiles.py	check_read	compare	1	data.get("system_uuid") != before["system"]
 #2380	scripts/live_test/arms/product_netboot.py	<module>	pattern	1	r"^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
 #2380	scripts/live_test/arms/product_netboot.py	_check_profile	compare	1	row.get("UUID") == str(f.profile_uuid)
 #2380	scripts/live_test/arms/product_netboot.py	_inventory	compare	1	(\n        mapping["id"],\n        mapping["lpar_uuid"],\n        mapping["backing_kind"],\n        mapping["backing_name"],\n    ) != (f.mapping_id, str(f.partition), "VirtualDisk", f.disk)
 #2380	scripts/live_test/arms/product_netboot.py	_inventory	compare	1	peer[\n        "remote_vios_uuid"\n    ] != str(f.vios)
-#2380	scripts/live_test/arms/profile_contract_run.py	cleanup	compare	1	e["UUID"] == entry["UUID"]
-#2380	scripts/live_test/arms/profile_contract_run.py	fixture	compare	1	entry["UUID"] != uuid
-#2380	scripts/live_test/arms/profile_contract_run.py	recover	compare	1	e["UUID"] == journal.get("fixture_uuid")
-#2380	scripts/live_test/arms/profile_contract_run.py	stable	compare	1	e["UUID"] != fixture_uuid
 #2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	1	member["partition_uuid"].casefold()
 #2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	1	member["profile_uuid"].casefold()
 #2380	scripts/live_test/arms/system_profile_source.py	snapshot	fold	1	p["UUID"].casefold()
