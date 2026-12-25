@@ -9,11 +9,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from hmcpctl.operations.lpar.assignments import LparPcieWorkflowResult
 
 LIVE_TEST_ROOT = Path(__file__).parents[2] / "scripts"
 sys.path.insert(0, str(LIVE_TEST_ROOT))
+from live_test import runner  # noqa: E402
 from live_test.arms import dedicated_pcie  # noqa: E402
 from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
@@ -2056,7 +2058,6 @@ async def test_io_slots_scenario_skips_without_two_selectable_spares(
 # ---------------------------------------------------------------------------
 
 _SLOT_ETH = "21010030"
-_ARM = dedicated_pcie._DedicatedConfig("sys-one", "live-", "default_profile", None)
 
 
 def _dedicated_listing(owner: str = "") -> dict[str, Any]:
@@ -2156,7 +2157,7 @@ async def _read_inventory(
     state = ScenarioState(responses)
     data = _dedicated_listing() if listing is None else listing
     dedicated_pcie.record_dedicated_listing(state, "PASS", data)
-    await dedicated_pcie.record_inventory_reads(None, state, _ARM, data)
+    await dedicated_pcie.record_inventory_reads(None, state, "sys-one", data)
     return state
 
 
@@ -2733,3 +2734,141 @@ async def test_fixture_text_result_preserves_identity_and_ownership(monkeypatch)
     assert "parsed from response text" in stamp[3]
     assert baseline is not None and baseline[2] == "PASS"
     assert uuid in baseline[3]
+
+
+# ---------------------------------------------------------------------------
+# The release's read-only route — group `dedicated-core` (#2483)
+# ---------------------------------------------------------------------------
+
+
+class _ServedInventory:
+    """The served tools of `_inventory_world`, refusing any call that could write."""
+
+    def __init__(self, world: dict[str, Any], owner: str = "") -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._world = {
+            "hmc_list_dedicated_pcie_slots": lambda _k, _n: _dedicated_listing(owner),
+            **world,
+        }
+
+    async def call_tool(self, tool: str, arguments: dict[str, Any]) -> Any:
+        self.calls.append((tool, arguments))
+        answer = self._world[tool](arguments, 0)
+        if isinstance(answer, CallFailure):
+            raise ToolError(answer.message)
+        return SimpleNamespace(data=answer)
+
+
+async def _collect(
+    world: dict[str, Any], owner: str = ""
+) -> tuple[RunState, _ServedInventory]:
+    state = RunState(config=LiveTestConfig(**_CONFIG), group=dedicated_pcie.CORE_GROUP)
+    served = _ServedInventory(world, owner)
+    await dedicated_pcie.collect_adapter_inventory(served, state)  # type: ignore[arg-type]
+    return state, served
+
+
+@pytest.mark.asyncio
+async def test_core_inventory_reads_every_listing_with_no_spare_slot() -> None:
+    """Every slot is owned, so the slot-changing arm would have nothing to use."""
+    state, served = await _collect(_inventory_world(), owner="vios-1")
+
+    assert [(row["subtask"], row["status"]) for row in state.results] == [
+        (29, "PASS")
+    ] * 6
+    assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
+    assert [o["observation"]["result"] for o in state.observations] == ["passed"] * 6
+    assert served.calls[0] == (
+        "hmc_list_dedicated_pcie_slots",
+        {"system_name_or_uuid": "sys-one"},
+    )
+    assert [k["cmd"] for t, k in served.calls if t == "hmc_run_command"] == [
+        "lshwres -r virtualio --rsubtype vnic --level lpar -m sys-one -F lpar_name"
+    ]
+    artifacts = vars(state.artifacts)
+    assert not [
+        name for name in artifacts if name.startswith("pcie_") and artifacts[name]
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "fault"),
+    [
+        ("hmc_list_dedicated_pcie_slots", lambda _k, _n: _CONNECTION_LOST),
+        ("hmc_list_io_slots", lambda _k, _n: _CONNECTION_LOST),
+        ("hmc_list_sriov_adapters", lambda _k, _n: _CONNECTION_LOST),
+        ("hmc_list_sriov_physical_ports", lambda _k, _n: _CONNECTION_LOST),
+        ("hmc_list_sriov_logical_ports", lambda _k, _n: _CONNECTION_LOST),
+        ("hmc_run_command", lambda _k, _n: _CONNECTION_LOST),
+        ("hmc_list_vnics", lambda _k, _n: _CONNECTION_LOST),
+        (
+            "hmc_list_sriov_logical_ports",
+            lambda _k, _n: {
+                "capability": "available",
+                "items": [
+                    {
+                        "adapter_id": "1",
+                        "physical_port_id": "7",
+                        "capacity_percent": "2.0",
+                        "maximum_capacity_percent": "100.0",
+                    }
+                ],
+            },
+        ),
+    ],
+)
+async def test_core_inventory_fails_an_unreadable_or_misparented_listing(
+    tool: str, fault: Any
+) -> None:
+    state, _ = await _collect(_inventory_world() | {tool: fault})
+
+    assert "FAIL" in {row["status"] for row in state.results}
+    assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
+
+
+@pytest.mark.asyncio
+async def test_core_inventory_cannot_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later edit that adds a write to the shared reads fails before the server."""
+    outcomes = []
+
+    async def writes(client: Any, state: RunState, system_name: str, _data: object):
+        for tool, arguments in (
+            ("hmc_assign_dedicated_pcie_slot", {"system_name_or_uuid": system_name}),
+            ("hmc_run_command", {"cmd": "chhwres -r io -m sys-one -o a"}),
+        ):
+            outcomes.append(await state.call(client, tool, **arguments))
+
+    monkeypatch.setattr(dedicated_pcie, "record_inventory_reads", writes)
+    _, served = await _collect(_inventory_world())
+
+    assert [tool for tool, _ in served.calls] == ["hmc_list_dedicated_pcie_slots"]
+    assert [status for status, _ in outcomes] == ["FAIL", "FAIL"]
+    assert all("may not call" in failure.message for _, failure in outcomes)
+
+
+@pytest.mark.asyncio
+async def test_core_inventory_without_a_system_skips_and_reads_nothing() -> None:
+    state = RunState(config=LiveTestConfig(), group=dedicated_pcie.CORE_GROUP)
+    await dedicated_pcie.collect_adapter_inventory(None, state)  # type: ignore[arg-type]
+
+    assert [(row["subtask"], row["status"]) for row in state.results] == [(29, "SKIP")]
+    assert {row["tool"] for row in state.results} <= dedicated_pcie.INVENTORY_ROWS
+
+
+def test_core_inventory_requires_its_group_and_fresh_reserved_outputs(
+    tmp_path: Path,
+) -> None:
+    group, result = dedicated_pcie.CORE_GROUP, tmp_path / dedicated_pcie.CORE_RESULT
+    assert runner._prepare_selection(None, group, str(result)) == ([29], [])
+    for task, selected, path in (
+        (29, None, tmp_path / "other.json"),
+        (24, group, result),
+        (None, "dedicated", result),
+        (None, group, tmp_path / "other.json"),
+    ):
+        with pytest.raises(ValueError):
+            runner._prepare_selection(task, selected, str(path))
+    result.with_name("test-results-dedicated-core-observations.json").write_text("{}")
+    with pytest.raises(ValueError, match="fresh"):
+        runner._prepare_selection(None, group, str(result))

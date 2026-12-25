@@ -82,6 +82,7 @@ from live_test.arms import (
     vios_backup,
     vmedia,
 )
+from live_test.inventory import ReadOnlyClient
 from live_test.redaction import redact_failure_text
 
 from hmcpctl.client.core import HMCClient
@@ -1470,24 +1471,6 @@ async def _probe_provision_vlan(system_name: str, vlan_id: int) -> str:
     return f"{vlan_id} has a virtual network"
 
 
-class _TargetReads:
-    """The served client, limited to the reads of the approved-target check.
-
-    `network.read_target` makes only those reads. This keeps a later edit of that
-    shared function from writing to the HMC during preflight.
-    """
-
-    def __init__(self, client: Client, listing: str) -> None:
-        self._client = client
-        self._listing = listing
-
-    async def call_tool(self, tool: str, arguments: dict[str, Any]) -> Any:
-        listing = ("hmc_run_command", {"cmd": self._listing})
-        if runner.TOOL_SECURITY[tool].effect != "read" and (tool, arguments) != listing:
-            raise PermissionError(f"preflight may not call {tool}")
-        return await self._client.call_tool(tool, arguments)
-
-
 async def _target_refusal(
     config: live_config.LiveTestConfig, target: network_target.Target
 ) -> str:
@@ -1513,7 +1496,7 @@ async def _target_refusal(
     logging.disable(logging.CRITICAL)
     try:
         async with runner.served_client() as client:
-            reads = cast("Client", _TargetReads(client, listing))
+            reads = cast("Client", ReadOnlyClient(client, listing))
             seen = await network.read_target(reads, state, keep)
         network_target.check(target, seen)
     except network_target.Refused as error:

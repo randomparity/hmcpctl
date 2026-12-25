@@ -33,6 +33,7 @@ from test_live_network_arm import (
 import live_test_preflight as preflight
 from live_test import config as live_config
 from live_test import network_target, runner
+from live_test.inventory import ReadOnlyClient
 from live_test.recovery import network as recovery
 from live_test.recovery.common import StateUnreadable
 
@@ -618,12 +619,12 @@ async def test_st2_without_the_setting_makes_no_new_read(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_preflight_can_only_read():
+async def test_a_read_only_client_refuses_writes_and_other_commands():
     class Unreachable:
         async def call_tool(self, tool, arguments):
             pytest.fail(f"called {tool}")
 
-    reads = preflight._TargetReads(Unreachable(), "lssyscfg -r lpar")  # type: ignore[arg-type]
+    reads = ReadOnlyClient(Unreachable(), "lssyscfg -r lpar")  # type: ignore[arg-type]
     for tool, arguments in (
         ("hmc_create_virtual_network", {}),
         ("hmc_run_command", {"cmd": "chsyscfg -r lpar"}),
