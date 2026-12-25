@@ -7673,6 +7673,22 @@ async def test_st1_assertions_fail_on_violating_results(
     assert others == {operation}
 
 
+@pytest.mark.parametrize("value", [None, "unknown", f"urn:uuid:{_ST1_SYSTEM_UUID}"])
+@pytest.mark.asyncio
+async def test_st1_an_unread_health_identity_is_not_an_absent_flag(monkeypatch, value):
+    health = {"systems": [{"uuid": value}], "vios": [], "lpars": [], "warnings": []}
+    _, observed = await _run_st1(monkeypatch, {"hmc_fleet_health": ("PASS", health)})
+    assert observed["health.fleet"]["result"] == "failed"
+
+    listing = [{"UUID": value, "Resource": {"SystemName": _ST1_SYSTEM}}]
+    system = {"UUID": value, "Resource": {"State": "operating"}}
+    _, observed = await _run_st1(
+        monkeypatch,
+        {"hmc_list_systems": ("PASS", listing), "hmc_get_system": ("PASS", system)},
+    )
+    assert observed["health.fleet"]["result"] == "failed"
+
+
 @pytest.mark.asyncio
 async def test_st1_capacity_row_needs_the_exact_system_name(monkeypatch):
     row = _st1_capacity_row(system_name=_ST1_SYSTEM.upper())

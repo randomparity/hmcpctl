@@ -640,10 +640,12 @@ async def _read_fleet_health(
     system_uuid = state.artifacts.system_uuid
     st, data = await state.call(client, "hmc_fleet_health")
     answered = st == "PASS"
-    flagged = any(
-        same_resource(field(issue, "uuid"), system_uuid)
-        for issue in _items(field(data, "systems"))
+    listed = [field(issue, "uuid") for issue in _items(field(data, "systems"))]
+    # An unread UUID matches nothing, which must not read as "not flagged".
+    identified = all(
+        isinstance(value, str) and is_uuid(value) for value in (system_uuid, *listed)
     )
+    flagged = any(same_resource(value, system_uuid) for value in listed)
     state.record_verified(
         1,
         "hmc_fleet_health",
@@ -661,6 +663,7 @@ async def _read_fleet_health(
             Assertion(
                 "boundary-system-flag-matches-state",
                 answered
+                and identified
                 and isinstance(system_state, str)
                 and flagged != (system_state.lower() == "operating"),
             ),
