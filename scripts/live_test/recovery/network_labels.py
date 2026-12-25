@@ -480,7 +480,10 @@ def _unsafe(inputs, mapping, baseline, name):
 
 
 def _warned_name(row):
-    match = re.search(r"vFC group labels '(hmcl-[0-9a-f]{8})'", str(row.get("data")))
+    data = row.get("data")
+    if not isinstance(data, str):
+        return None
+    match = re.search(r"vFC group labels '(hmcl-[0-9a-f]{8})'", data)
     return match[1] if match else None
 
 
@@ -745,7 +748,11 @@ def _replay(inputs, saved, mapping, records):
     final = saved.get("final")
     if not _confirm_final(inputs, baseline, final, mapping, name, failed=failed):
         raise ValueError("the comparisons or the warning contradict the final reads")
-    return None if restored else steps[len(reached) - 1].phase
+    if restored:
+        return None
+    if {name, f"{name}-r"} & set(final.groups or ()):
+        raise ValueError("a group of this run after a port that was not restored")
+    return steps[len(reached) - 1].phase
 
 
 def _left(saved, phase, fresh):

@@ -4067,6 +4067,36 @@ def test_label_port_group_change_after_failed_cleanup(label_run):
     recover(2, "fcs0", "hmcl-independent")
 
 
+@pytest.mark.parametrize("suffix", ["", "-r"])
+def test_label_port_own_group_after_failed_cleanup(label_run, monkeypatch, suffix):
+    """The arm stops before its groups, so its own group cannot be there."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    _port_label_fault(hmc, 3, "refused")
+    inventory = network._Arm.label_inventory
+
+    async def late_group(arm, boundary, label):
+        if label == "final":
+            hmc.groups.add(f"{_LABEL_NAME}{suffix}")
+        return await inventory(arm, boundary, label)
+
+    monkeypatch.setattr(network._Arm, "label_inventory", late_group)
+    _, _, recover = label_run(hmc)
+    out = recover(2, "fcs0", f"{_LABEL_NAME}{suffix}")
+    assert "port label rows" in out
+
+
+def test_label_port_nested_warning_keeps_the_findings(label_run):
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    _port_label_fault(hmc, 3, "refused")
+    _, saved, recover = label_run(hmc)
+    data = []
+    for _ in range(950):
+        data = [data]
+    saved["network round trip"]["data"] = data
+    recover(2, "STRANDED", "fcs0")
+
+
 @pytest.mark.parametrize(
     "extra", ["step", "write", "read", "blank", "none", "no create"]
 )
