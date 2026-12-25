@@ -70,8 +70,8 @@ claims the route, by group or by subtasks, when:
   readable name. The runner's redaction can hide an ISO name in a FAIL row.
 
 A passing run records no medium, so an empty record alone cannot show damage. For a core file,
-recovery therefore also looks for every generated name in the rows of ST18 and ST19. A medium
-that is gone reads as clean, and one that is still listed or mapped is reported.
+recovery therefore also looks for the name in the run's own ST18 upload and ST19 create proofs,
+never for a name that only a media listing shows. A medium that is gone reads as clean, and one that is still listed or mapped is reported.
 
 A group that is a list or an object is refused for any file with a media subtask. A recorded
 media list that is not a list gives exit 2 for every group, where recovery now ends with a
@@ -84,8 +84,8 @@ The reserved name refuses the guide's `22 --results-file` command, and a new cor
 nothing. The operator runs recovery on the core file, runs the unmount and delete commands it
 prints, and runs recovery again on the same unchanged file. A partial file always exits 2, so
 that one needs a report without a STRANDED or NOT READ line. Before a window, and before the old
-file is moved aside, the guide asks for this check on the latest file of each group that makes
-media. When a run saved no file, it asks for a listing of the repository, with the two name
+file is moved aside, the guide asks for this check on the latest `vmedia-core`, `vmedia` and
+`vmedia-media-change` file, the groups whose media have these generated names. When a run saved no file, it asks for a listing of the repository, with the two name
 patterns to look for.
 
 ## Global Constraints
