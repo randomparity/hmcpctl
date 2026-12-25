@@ -2887,6 +2887,12 @@ def test_core_inventory_requires_its_group_and_fresh_reserved_outputs(
 _UNMARKED = dict.fromkeys(
     ("pcie_run_marker", "pcie_fixture_lpar", "pcie_drc_index", "pcie_baseline_io_slots")
 )
+_MARKED = {
+    "pcie_run_marker": "x",
+    "pcie_fixture_lpar": "live-x",
+    "pcie_drc_index": _DRC,
+    "pcie_baseline_io_slots": "none",
+}
 _INVENTORY_ROW = {"subtask": 29, "tool": "hmc_list_io_slots", "status": "PASS"}
 _STOPPED = {"subtask": 29, "tool": "dedicated slot selection", "status": "SKIP"}
 _SELECTED = _STOPPED | {"status": "PASS"}
@@ -2950,8 +2956,8 @@ async def test_a_core_inventory_run_recovers_clean_without_the_hmc(
         ("dedicated", [24], [_SELECTED], {}),
         ("dedicated", [24], [_STOPPED, _CREATED], {}),
         ("bare-cec", [25], [_SELECTED], {}),
-        ("dedicated", [24], [_INVENTORY_ROW], {"pcie_fixture_lpar": "live-x"}),
-        ("dedicated", [24], [_INVENTORY_ROW], {"pcie_run_marker": "x"}),
+        ("dedicated", [24], [_INVENTORY_ROW], _MARKED | {"pcie_run_marker": None}),
+        ("dedicated", [24], [_INVENTORY_ROW], _MARKED | {"pcie_fixture_lpar": None}),
         ("dedicated", [24], None, {}),
         ("dedicated", [24], ["row"], {}),
         ("dedicated", [], [_SELECTED], {}),
@@ -2989,16 +2995,13 @@ def test_a_slot_run_that_stopped_before_selection_is_still_clean(
     )
 
 
-def test_a_file_that_lost_only_its_slot_marker_is_never_clean() -> None:
-    artifacts = {"pcie_run_marker": "x", "pcie_fixture_lpar": "live-x"}
+@pytest.mark.parametrize("lost", ["pcie_drc_index", "pcie_baseline_io_slots"])
+def test_a_marked_file_without_a_slot_or_baseline_keeps_its_checks(lost: str) -> None:
     document = {
         "run": {"group": "dedicated", "subtasks": [24]},
         "config": {"dedicated_pcie_system_name": "sys-one"},
-        "artifacts": artifacts,
+        "artifacts": _MARKED | {lost: None},
         "results": [_SELECTED],
     }
-    assert pcie_recovery.custody_problem(document, [24])
-    artifacts["pcie_drc_index"] = ""
-    assert pcie_recovery.custody_problem(document, [24])
-    artifacts["pcie_drc_index"] = _DRC
     assert pcie_recovery.custody_problem(document, [24]) is None
+    assert pcie_recovery.inputs_from_document(document) is not None

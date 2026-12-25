@@ -65,8 +65,8 @@ For subtasks 24 and 25 and the two groups that run them, a document without usab
 selection", but only while the rest of the file agrees. Recovery exits 2 and says that the
 markers are missing when any `pcie_*` artifact is set, when the rows are not a list, or
 when a row shows that a slot was selected or a later phase ran (rows 30 to 34 and 36).
-A document with its run, partition and slot markers takes the existing checks unchanged.
-Without the slot marker those checks still run, but recovery exits 2.
+A document with its run and partition markers takes the existing checks unchanged, even
+when its slot or baseline is missing.
 
 ## Global Constraints
 
@@ -84,6 +84,8 @@ No packaged code changes.
   - a skipped, failed or missing required read never qualifies a release
   - a stranded slot or partition is never reported clean on the evidence of its own file
 - Accepted failure classes
+  - a damaged file that keeps its run and partition markers but lost its slot: the slot
+    check is skipped, as today
   - only the first SR-IOV-mode adapter's ports are read, as today; the plan's witnesses
     ask for no more
   - a file edited by hand to remove both the markers and every row that shows them: the

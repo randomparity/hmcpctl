@@ -90,7 +90,6 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
         if name.startswith("pcie_")
     )
     group = run.get("group") if isinstance(run, dict) else None
-    inputs = inputs_from_document(document)
     if group == CORE_GROUP or INVENTORY_SUBTASK in subtasks:
         read_only = (
             group == CORE_GROUP
@@ -112,7 +111,7 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
             )
     elif (
         ({24, 25} & set(subtasks) or group in {"dedicated", "bare-cec"})
-        and (inputs is None or not inputs.drc_index)
+        and inputs_from_document(document) is None
         and (marked or not isinstance(rows, list) or any(map(_selected_a_slot, rows)))
     ):
         return (
