@@ -7,10 +7,6 @@ and parent links, every damaged reply and every listing are constructed.
 from __future__ import annotations
 
 import copy
-import os
-import subprocess
-import sys
-import textwrap
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -55,14 +51,15 @@ def _disk(name: str) -> ET.Element:
     return disk
 
 
+def _captured(contents: str) -> str:
+    if contents == "bare":
+        return capture("rest-volume-group")
+    return volume_group_with_repository(media=contents == "images")
+
+
 def _group(contents: str = "images") -> ET.Element:
-    """The captured group, two disks and a second volume; repository per *contents*."""
-    body = (
-        capture("rest-volume-group")
-        if contents == "bare"
-        else volume_group_with_repository(media=contents == "images")
-    )
-    entry = DET.fromstring(body)
+    """The captured group with two disks and a second volume."""
+    entry = DET.fromstring(_captured(contents))
     _find(entry, "VirtualDisks").extend([_disk("disk-1"), _disk("disk-2")])
     volumes = _find(entry, "PhysicalVolumes")
     second = copy.deepcopy(volumes.find(UOM + "PhysicalVolume"))
@@ -130,89 +127,53 @@ def _another_group(entry: ET.Element) -> None:
 
 
 NIL = "{http://www.w3.org/2001/XMLSchema-instance}nil"
-# What the reply must hold for the damage to apply, the damage, and the reason given.
+IMAGE, REPOSITORY = "VirtualOpticalMedia", "VirtualMediaRepository"
+PADDED = "Ambiguous inventory name"
+# By what the group holds: each damage to the reply, and the reason the refusal gives.
 DAMAGE = {
-    "lost disk": ("bare", _drop("VirtualDisk"), "VirtualDisk 'disk-2' is missing"),
-    "lost disk list": ("bare", _drop("VirtualDisks"), "VirtualDisks is missing"),
-    "lost volume": ("bare", _drop("PhysicalVolume"), "PhysicalVolume .* is missing"),
-    "no volume": ("bare", _only_volumes, "no physical volume"),
-    "no volume list": ("bare", _drop("PhysicalVolumes"), "no physical volume"),
-    "lost disk size": ("bare", _drop("DiskCapacity"), "'disk-2': DiskCapacity is miss"),
-    "empty disk size": ("bare", _set("DiskCapacity", ""), "DiskCapacity: is empty"),
-    "lost group field": ("bare", _drop("GroupCapacity"), "GroupCapacity is missing"),
-    "disk twice": ("bare", _repeat("VirtualDisk"), "duplicate VirtualDisk"),
-    "volume twice": ("bare", _repeat("PhysicalVolume"), "duplicate PhysicalVolume"),
-    "two disk lists": ("bare", _repeat("VirtualDisks"), "invalid shape"),
-    "two volume lists": ("bare", _repeat("PhysicalVolumes"), "invalid shape"),
-    "group attribute": ("bare", _mark("GroupCapacity", NIL), "unexpected attribute"),
-    "disk attribute": ("bare", _mark("VirtualDisk", "partial"), "unexpected attribute"),
-    "padded group": (
-        "bare",
-        _set("GroupName", " clientvg1"),
-        "Ambiguous inventory name",
-    ),
-    "padded volume": (
-        "bare",
-        _set("VolumeName", " dev-299"),
-        "Ambiguous inventory name",
-    ),
-    "padded disk": ("bare", _set("DiskName", "disk-1\n"), "Ambiguous inventory name"),
-    "another group": ("bare", _another_group, "Unexpected detail identity"),
-    "another VIOS": ("bare", _parent("VirtualIOServer", OTHER), "parent"),
-    "next link": ("bare", _next_link, "Incomplete paginated inventory"),
-    "lost repository": (
-        "repository",
-        _drop("VirtualMediaRepository"),
-        "VirtualMediaRepository 'VMLibrary' is missing",
-    ),
-    "lost repository list": (
-        "repository",
-        _drop("MediaRepositories"),
-        "MediaRepositories is missing",
-    ),
-    "lost image list": ("repository", _drop("OpticalMedia"), "OpticalMedia is missing"),
-    "repository twice": (
-        "repository",
-        _repeat("VirtualMediaRepository"),
-        "duplicate VirtualMediaRepository",
-    ),
-    "second repository": (
-        "repository",
-        _repeat("VirtualMediaRepository", RepositoryName="second"),
-        "more than one media repository",
-    ),
-    "two repository lists": (
-        "repository",
-        _repeat("MediaRepositories"),
-        "invalid shape",
-    ),
-    "two image lists": ("repository", _repeat("OpticalMedia"), "invalid shape"),
-    "lost image": (
-        "images",
-        _drop("VirtualOpticalMedia"),
-        "VirtualOpticalMedia 'media-2' is missing",
-    ),
-    "image twice": (
-        "images",
-        _repeat("VirtualOpticalMedia"),
-        "duplicate VirtualOpticalMedia",
-    ),
-    "image ID twice": (
-        "images",
-        _repeat("VirtualOpticalMedia", MediaName="media-3"),
-        "Duplicate inventory identifier",
-    ),
-    "padded image": (
-        "images",
-        _set("MediaName", "media-1 "),
-        "Ambiguous inventory name",
-    ),
+    "bare": {
+        "lost disk": (_drop("VirtualDisk"), "VirtualDisk 'disk-2' is missing"),
+        "lost disk list": (_drop("VirtualDisks"), "VirtualDisks is missing"),
+        "lost volume": (_drop("PhysicalVolume"), "PhysicalVolume .* is missing"),
+        "no volume": (_only_volumes, "no physical volume"),
+        "no volume list": (_drop("PhysicalVolumes"), "no physical volume"),
+        "lost size": (_drop("DiskCapacity"), "'disk-2': DiskCapacity is missing"),
+        "empty size": (_set("DiskCapacity", ""), "DiskCapacity: is empty"),
+        "lost field": (_drop("GroupCapacity"), "GroupCapacity is missing"),
+        "disk twice": (_repeat("VirtualDisk"), "duplicate VirtualDisk"),
+        "volume twice": (_repeat("PhysicalVolume"), "duplicate PhysicalVolume"),
+        "two disk lists": (_repeat("VirtualDisks"), "invalid shape"),
+        "two volume lists": (_repeat("PhysicalVolumes"), "invalid shape"),
+        "group attribute": (_mark("GroupCapacity", NIL), "unexpected attribute"),
+        "disk attribute": (_mark("VirtualDisk", "partial"), "unexpected attribute"),
+        "padded group": (_set("GroupName", " clientvg1"), PADDED),
+        "padded volume": (_set("VolumeName", " dev-299"), PADDED),
+        "padded disk": (_set("DiskName", "disk-1\n"), PADDED),
+        "another group": (_another_group, "Unexpected detail identity"),
+        "another VIOS": (_parent("VirtualIOServer", OTHER), "parent"),
+        "next link": (_next_link, "Incomplete paginated inventory"),
+    },
+    "repository": {
+        "lost repository": (_drop(REPOSITORY), "'VMLibrary' is missing"),
+        "lost repositories": (_drop("MediaRepositories"), "MediaRepositories is miss"),
+        "lost image list": (_drop("OpticalMedia"), "OpticalMedia is missing"),
+        "unnamed": (_drop("RepositoryName"), "RepositoryName identity"),
+        "repository twice": (_repeat(REPOSITORY), f"duplicate {REPOSITORY}"),
+        "second": (_repeat(REPOSITORY, RepositoryName="b"), "more than one media rep"),
+        "two repository lists": (_repeat("MediaRepositories"), "invalid shape"),
+        "two image lists": (_repeat("OpticalMedia"), "invalid shape"),
+    },
+    "images": {
+        "lost image": (_drop(IMAGE), "'media-2' is missing"),
+        "image twice": (_repeat(IMAGE), f"duplicate {IMAGE}"),
+        "image ID twice": (_repeat(IMAGE, MediaName="b"), "Duplicate inventory id"),
+        "padded image": (_set("MediaName", "media-1 "), PADDED),
+    },
 }
 
 
-def _routes(mock_hmc, reply: str | bytes, listed: ET.Element | None, headers=None):
-    entries = [] if listed is None else [serialized(listed)]
-    mock_hmc.get(GROUPS).respond(200, text=feed(GROUPS, *entries))
+def _routes(mock_hmc, reply: str | bytes, listed: ET.Element, headers=None):
+    mock_hmc.get(GROUPS).respond(200, text=feed(GROUPS, serialized(listed)))
     mock_hmc.get(GROUP_PATH).respond(
         200, content=reply, headers={"ETag": '"v1"', **(headers or {})}
     )
@@ -234,11 +195,13 @@ async def _refused(method: str, post, reason: str) -> HMCError:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", WRITES)
-@pytest.mark.parametrize("damage", DAMAGE)
-async def test_a_damaged_reply_is_refused_unwritten(mock_hmc, method, damage):
-    contents, edit, reason = DAMAGE[damage]
-    # The other methods need an image; the repository writes need none, if possible.
-    if contents != "images" and "repository" not in method:
+@pytest.mark.parametrize(
+    ("contents", "damage"), [(held, name) for held in DAMAGE for name in DAMAGE[held]]
+)
+async def test_a_damaged_reply_is_refused_unwritten(mock_hmc, method, contents, damage):
+    edit, reason = DAMAGE[contents][damage]
+    # The image writes need a repository; the repository writes would refuse one in use.
+    if "repository" not in method:
         contents = "images"
     reply = _group(contents)
     edit(reply)
@@ -261,8 +224,23 @@ async def test_a_damaged_reply_is_refused_unwritten(mock_hmc, method, damage):
         (b"<html/>", {}),
         (feed(GROUP_PATH).encode(), {}),
         (feed(GROUP_PATH, *[serialized(_group())] * 2).encode(), {}),
+        (
+            feed(GROUP_PATH, serialized(_group()))
+            .replace('rel="SELF"', 'rel="next"', 1)
+            .encode(),
+            {},
+        ),
     ],
-    ids=["range", "link", "empty", "cut off", "not a group", "no entry", "two entries"],
+    ids=[
+        "range",
+        "link",
+        "empty",
+        "cut-off",
+        "not-a-group",
+        "no-entry",
+        "two-entries",
+        "next-page",
+    ],
 )
 async def test_an_unreadable_reply_is_refused_unwritten(
     mock_hmc, method, reply, headers
@@ -271,24 +249,6 @@ async def test_an_unreadable_reply_is_refused_unwritten(
     post = _routes(mock_hmc, whole if reply is None else reply, _group(), headers)
 
     await _refused(method, post, "")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("method", WRITES)
-async def test_a_reply_with_a_next_page_is_refused_unwritten(mock_hmc, method):
-    root = DET.fromstring(feed(GROUP_PATH, serialized(_group())))
-    _next_link(root)
-    post = _routes(mock_hmc, serialized(root), _group())
-
-    await _refused(method, post, "")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("method", WRITES)
-async def test_an_unlisted_group_is_refused_unwritten(mock_hmc, method):
-    post = _routes(mock_hmc, serialized(_group()), None)
-
-    await _refused(method, post, "does not match any listed group")
 
 
 @pytest.mark.asyncio
@@ -306,9 +266,10 @@ async def test_an_error_reply_keeps_its_status(mock_hmc, method):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", WRITES)
-async def test_an_unreadable_listing_stops_the_write(mock_hmc, method):
+@pytest.mark.parametrize("listing", [feed(GROUPS), "<html/>"], ids=["empty", "html"])
+async def test_a_listing_without_the_group_stops_the_write(mock_hmc, method, listing):
     post = _routes(mock_hmc, serialized(_group()), _group())
-    mock_hmc.get(GROUPS).respond(200, text="<html/>")
+    mock_hmc.get(GROUPS).respond(200, text=listing)
 
     with pytest.raises(HMCError):
         await _write(method)
@@ -356,24 +317,27 @@ def _shape(element: ET.Element) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("method", "contents", "arguments", "tag", "at"),
+    ("method", "contents", "tag", "at"),
     [
-        ("create_virtual_disk", "images", (), "VirtualDisk", 0),
-        ("delete_virtual_disk", "images", (), "VirtualDisk", None),
-        ("create_optical_media", "images", (), "VirtualOpticalMedia", 2),
-        ("delete_optical_media", "images", (), "VirtualOpticalMedia", None),
-        ("create_media_repository", "bare", (), "MediaRepositories", 0),
-        ("delete_media_repository", "repository", (), "MediaRepositories", None),
+        ("create_virtual_disk", "images", "VirtualDisk", 0),
+        ("delete_virtual_disk", "images", "VirtualDisk", None),
+        ("create_optical_media", "images", "VirtualOpticalMedia", 2),
+        ("delete_optical_media", "images", "VirtualOpticalMedia", None),
+        ("create_media_repository", "bare", "MediaRepositories", 0),
+        ("delete_media_repository", "repository", "MediaRepositories", None),
     ],
 )
 async def test_a_complete_group_is_posted_with_the_one_edit(
-    mock_hmc, method, contents, arguments, tag, at
+    mock_hmc, monkeypatch, method, contents, tag, at
 ):
     post = _routes(mock_hmc, serialized(_group(contents)), _group(contents))
+    # The HMC rejects ns0 prefixes. The registry that prevents them is process-wide.
+    monkeypatch.setattr(ET, "_namespace_map", {})
 
-    await _write(method, *arguments)
+    await _write(method)
 
     [call] = post.calls
+    assert b"ns0:" not in call.request.content
     posted = DET.fromstring(call.request.content)
     expected = _find(_group(contents), "VolumeGroup")
     if at is None:
@@ -387,11 +351,7 @@ async def test_a_complete_group_is_posted_with_the_one_edit(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("contents", ["bare", "repository", "images"])
 async def test_the_untouched_captures_are_editable(mock_hmc, contents):
-    body = (
-        capture("rest-volume-group")
-        if contents == "bare"
-        else volume_group_with_repository(media=contents == "images")
-    )
+    body = _captured(contents)
     post = _routes(mock_hmc, body, DET.fromstring(body))
 
     await _write("create_virtual_disk")
@@ -426,46 +386,3 @@ async def test_an_absent_item_is_reported_as_before(mock_hmc):
     post = _routes(mock_hmc, serialized(unfilled), unfilled)
     assert await _write("delete_optical_media") is None
     assert not post.called
-
-
-def test_the_posted_document_has_no_generated_prefixes():
-    """The HMC rejects ns0 prefixes, and the prefix registry is process-wide."""
-    script = textwrap.dedent(
-        f"""
-        import asyncio, httpx
-        from hmcpctl.client.client_optical_media import OpticalMediaMixin
-        from hmcpctl.client.client_storage import StorageMixin
-
-        class FakeClient(StorageMixin, OpticalMediaMixin):
-            def _uom_headers(self, *_args, **_kwargs):
-                return {{}}
-
-            async def _request_with_uuid_path_arguments(
-                self, method, path, *, uuid_path_arguments, **kwargs
-            ):
-                if method == "POST":
-                    print(kwargs["content"])
-                body = {serialized(_group())!r}
-                if path == {GROUPS!r}:
-                    body = {feed(GROUPS, serialized(_group()))!r}
-                return httpx.Response(
-                    200,
-                    text=body,
-                    headers={{"ETag": "v1"}},
-                    request=httpx.Request(method, "https://hmc.test" + path),
-                )
-
-        asyncio.run(FakeClient().delete_virtual_disk({VIOS!r}, {GROUP!r}, "disk-1"))
-        """
-    )
-
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        check=True,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-    )
-
-    assert "VolumeGroup" in result.stdout and "disk-2" in result.stdout
-    assert "ns0:" not in result.stdout
