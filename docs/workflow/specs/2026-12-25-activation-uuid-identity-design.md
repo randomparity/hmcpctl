@@ -225,13 +225,17 @@ leave it running. Each has a recovery that writes nothing to the HMC.
 | Request | How it names the target |
 |---|---|
 | Source: create, read and delete jobs | The packet's system UUID in the path; the scratch name, and the members' partition and profile names, in the body |
-| 44: create, update | The system UUID from the first snapshot, the scratch name, and the member selectors as configured |
-| 44: validate, activate, delete | The same system UUID and the scratch name |
+| 44: create, update, activate without validation (REST job) | The system UUID from the first snapshot in the path; the scratch name and, for create and update, the members' names in the body |
+| 44: delete, validate, validate and activate (SSH) | The system's type, model and serial number, and the scratch name |
 | 77: discovery job, boot job | The fixture's partition UUID in the path, and the selected profile's UUID in the body, as the product reads it from the HMC just before |
 
-Two of these are exceptions to rule 2. The source packet's system UUID and the
-fixture's partition UUID are sent as the operator wrote them. Each run first reads the
-resource by that same spelling. If the HMC does not accept it, the read fails before
+For subtask 44 the product builds these requests. The arm gives its tools the system
+UUID, the scratch name and the member selectors as configured.
+
+Three of these are exceptions to rule 2. The source packet's system UUID, the fixture's
+partition UUID and, if `system_name` is configured as a UUID, the system UUID of subtask
+44 are sent as the operator wrote them. Each run first reads the resource by that same
+spelling. If the HMC does not accept it, the read fails before
 the first job.
 
 **Source arm.** The packet and the HMC's lists were already compared without case. Two
@@ -251,10 +255,12 @@ the order of the spelled UUIDs, so the comparison sorts them again.
 same fields and in the system, partition and profile UUIDs of the records. The two
 checks of the system UUID in tool results use `same_resource`.
 
-Results files from before 2026-12-22 hold the member records under the spelled UUIDs.
-The comparison therefore also ignores case in the keys of these records and in the
-profile UUIDs that start their entries. It compares them as sorted lists. Two saved
-records that share a key stay two and are refused.
+Results files from before 2026-12-22 hold spelled UUIDs in the `stable` part of the
+snapshot, where the product now puts keys: the system UUID that comes first, the names
+under which the member records are kept, and the profile UUID that starts each profile
+entry. The comparison ignores case there too. It compares the member records as a list
+sorted only by key, so two saved records that share a key stay two and are refused. A
+damaged record compares as different and does not raise another exception type.
 
 **Subtask 77.** `Fixture` had its own UUID pattern. For text it accepts exactly what
 `ResourceUUID` accepts. It also accepted `bytes`, which JSON cannot hold, and
@@ -339,8 +345,10 @@ part of this piece.
    UUIDs are uppercase.
 2. Subtask 77 completes and recovers with a fixture whose UUIDs differ in case from the
    HMC's, and when the case of the adapter UUIDs changes between inventories.
-3. Before its first job, each arm refuses a system, partition or profile that is missing,
-   malformed, duplicated or different. After it, the source arm and subtask 44 make no
+3. Before its first job, each arm refuses a selected system, partition or profile that is
+   missing, malformed or different. It also refuses two that share a key: for the source
+   arm among the selected partitions and all their profiles, for subtask 44 among all
+   partitions and the profiles of each, and for subtask 77 for the selected profile. After it, the source arm and subtask 44 make no
    later write if a snapshot shows this. Subtask 77 sends no boot job if the baseline it
    reads after discovery shows this, or if the job names another partition or profile.
 4. Recovery accepts the contents of a file from an earlier run. It refuses one in which a
