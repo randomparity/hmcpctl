@@ -1,26 +1,10 @@
-#2380	scripts/live_test/arms/lpar_boot_start.py	admit	key	1	baseline["partitions"].get(c["uuid"])
-#2380	scripts/live_test/arms/lpar_boot_start.py	admit	key	1	baseline["partitions"].get(target["uuid"])
-#2380	scripts/live_test/arms/lpar_boot_start.py	identity	compare	1	str(uuid.UUID(c["uuid"])) != c["uuid"]
-#2380	scripts/live_test/arms/lpar_boot_start.py	identity	parse	1	uuid.UUID(c["uuid"])
-#2380	scripts/live_test/arms/lpar_boot_start.py	protected_boot	key	1	result["partitions"][p["boot_target"]["uuid"]]
-#2380	scripts/live_test/arms/lpar_boot_start.py	protected_boot	key	2	result["partitions"][p["boot_target"]["uuid"]]
-#2380	scripts/live_test/arms/lpar_boot_start.py	recover	compare	1	target["uuid"] in document["baseline"]["partitions"]
-#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	compare	1	(system or {}).get("UUID", "").lower() != p["system_uuid"]
-#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	fold	1	(system or {}).get("UUID", "").lower()
-#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	key	1	partitions[target["uuid"]]
-#2380	scripts/live_test/arms/lpar_boot_start.py	snapshot	parse	1	uuid.UUID(raw_uid)
-#2380	scripts/live_test/arms/lpar_boot_start.py	stamp_fixture	compare	1	str((fresh or {}).get("UUID", "")).lower() != entry["identity"]["uuid"]
-#2380	scripts/live_test/arms/lpar_boot_start.py	stamp_fixture	fold	1	str((fresh or {}).get("UUID", "")).lower()
-#2380	scripts/live_test/arms/lpar_boot_start.py	validate_packet	compare	1	str(uuid.UUID(p["system_uuid"])) != p["system_uuid"]
-#2380	scripts/live_test/arms/lpar_boot_start.py	validate_packet	parse	1	uuid.UUID(p["system_uuid"])
-#2380	scripts/live_test/arms/lpar_power.py	_complete_mapping_proof	fold	1	(decoded.lpar_uuid or "").casefold()
-#2380	scripts/live_test/arms/lpar_power.py	_complete_mapping_proof	fold	1	(run.p_uuid or "").casefold()
-#2380	scripts/live_test/arms/lpar_power.py	_create_cases	compare	1	lpar_config._uuid_of(again) == run.a_uuid
-#2380	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	1	client_uuid.casefold()
-#2380	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	1	run.vios.uuid.casefold()
-#2380	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	2	client_uuid.casefold()
-#2380	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	(run.p_uuid or "").lower()
-#2380	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	client_uuid.lower()
+#2382	scripts/live_test/arms/lpar_power.py	_complete_mapping_proof	fold	1	(decoded.lpar_uuid or "").casefold()
+#2382	scripts/live_test/arms/lpar_power.py	_complete_mapping_proof	fold	1	(run.p_uuid or "").casefold()
+#2382	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	1	client_uuid.casefold()
+#2382	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	1	run.vios.uuid.casefold()
+#2382	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	2	client_uuid.casefold()
+#2382	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	(run.p_uuid or "").lower()
+#2382	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	client_uuid.lower()
 #2380	scripts/live_test/arms/netboot_jobs.py	_check_discovery	fold	1	fixture.profile_uuid.lower()
 #2380	scripts/live_test/arms/netboot_jobs.py	check_directed_echo	fold	1	fixture.profile_uuid.lower()
 #2380	scripts/live_test/arms/partition_profile_contract.py	Native.read_profile	fold	1	profile_uuid.lower()

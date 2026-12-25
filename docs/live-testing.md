@@ -3783,7 +3783,7 @@ durable intent and stop without dropping data or claiming success. Exact packet 
 | --- | --- |
 | candidate | Exact commit/tree (40 lowercase hex each) and hmc_identity with only host, port, user, verify_ssl, agent_id; no credential values |
 | expires_utc | Aware UTC expiry, at most1200s ahead; never reset it between phases |
-| system_uuid | Canonical selected-system UUID |
+| system_uuid | Selected-system UUID, in any letter case as for every UUID in this packet |
 | partition_type | AIX/Linux, OS400 or Virtual IO Server; source restrictions apply |
 | name | Fresh absent hmcpctl-live-boot- followed by8 lowercase hex |
 | caller_token | q1770- followed by8 lowercase hex, bound to this invocation |

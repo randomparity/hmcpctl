@@ -40,7 +40,7 @@ from hmcpctl.ssh.profiles import (
 from hmcpctl.ssh.transport import HMCCLIError
 
 from ..observation import Assertion, CallFailure, judge_create_result
-from ..results import entries, resource
+from ..results import entries, resource, same_resource
 from ..results import field as result_field
 from . import dedicated_pcie, lpar_config, storage_lifecycle
 from .bare_cec import _power_operations_authorized
@@ -574,8 +574,7 @@ async def _create_cases(client: Client, state: RunState, run: Run) -> bool:
         op,
         "duplicate-name-refused",
         _failed_with(st, data, "already exists")
-        and again is not None
-        and lpar_config._uuid_of(again) == run.a_uuid,
+        and same_resource(lpar_config._uuid_of(again), run.a_uuid),
     )
     duplicate = run.holds(op, "duplicate-name-refused")
     state.record(
