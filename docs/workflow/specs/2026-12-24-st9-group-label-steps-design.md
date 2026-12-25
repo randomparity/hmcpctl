@@ -87,9 +87,9 @@ The run's own targets are:
 - **Port:** the first port of the verified baseline, if any row of a port write survives.
   Without that baseline it is the port in the run's warning, if the warning is exactly the one
   the arm prints for this VIOS. A port that shows `N` in a verified read is a target too, and so
-  is `fcs9999` if its call or readback survives without the verified refusal. If `N` is not
-  known, a port whose label has the form of a run's label counts as showing it. If there is
-  one such label, it is taken for `N`.
+  is `fcs9999` if its call or readback survives without the verified refusal. If neither
+  `N` nor the port is known, a port whose label has the form of a run's label counts as showing
+  it. If there is one such label, it is taken for `N`.
 - **Groups:** `N` and `R`, if any row of a group write survives. After a port stop, only those
   of the two that a verified read shows.
 
@@ -98,7 +98,8 @@ Rows of a disputed stage are not used. `N` comes from the network rows, the warn
 readback, as in the replay. `N` and `R` carry the run's random tag, so they never name another
 run's label. If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if
 its probe was sent and, after a group write, `R`. It says that the VIOS is not verified. That
-includes a file without a usable system or partition name.
+includes a file without a usable system or partition name, for which `N` comes only from the
+warning.
 
 - **Exit 0** names nothing.
 - **Exit 1** names what the current read shows, as before. If the `fcs9999` probe was not
@@ -141,7 +142,9 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
   - A file with several consistent edits can pass.
   - After exit 2, a target may turn out to be unchanged: the write was refused or never sent, or
     its restoration was proven before another check failed.
-  - If no verified read, network row or warning gives `N` or the port, that name is missing.
+  - A file that lost or changed saved rows can leave a name out, even if another row, read or
+    warning still holds it. The operator then compares the baseline, the saved port and group
+    reads and the final rows by hand.
 - **Covered elsewhere:** interrupted runs without a surviving record (#2394).
 
 ## Threat model
@@ -174,6 +177,6 @@ Each history is made by the scripted arm, alone and after ST2, and judged by the
 - C6: a group of this run after a port stop gives 2 and is named, whether the last, the final
   or the current read shows it. A list or an object as a row's subtask gives 2 with a report.
 - C7: a set or create that is lost, followed by a failed final read, a failed current read or
-  both, gives 2 and names the port, or `N` and `R`. The same holds when the baseline read, the
-  warning or a call row is lost, and when the owners are disputed. A lost label read of a
-  clean run gives 2 and names both. Clean runs name nothing.
+  both, gives 2 and names the port, or `N` and `R`. The same holds when one of the
+  baseline read, the warning or a call row is lost, or when the owners are disputed. A lost
+  label read of a clean run gives 2 and names both. Clean runs name nothing.
