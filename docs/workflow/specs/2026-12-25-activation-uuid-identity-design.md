@@ -29,7 +29,8 @@ fixtures #2381, other writes #2383, hardware runs #2279.
    dictionary keys, after the value has been checked.
 2. Send and save the spelling the HMC gave. A key is never sent or saved.
 3. Compare names exactly.
-4. Keep each check's exception type. Add no new skip.
+4. Keep each check's exception type unless this design names a change. Add no new
+   skip.
 
 ## #2518: system profile activation
 
@@ -53,10 +54,13 @@ writing.
   and a saved partition that was present before the run. Saved effect targets
   still compare as text, because one run writes them all from one saved value.
 
-Two checks stay as text on purpose. `_baseline_digest` hashes the original
-spelling, and a difference there refuses the run before its first write.
-`calibrated` compares the end of a profile link, which the approved exclusions
-leave out.
+Some checks stay as text on purpose. `_baseline_digest` hashes the original
+spelling, and `capture` compares its two preflight reads exactly. A difference in
+either refuses the run before its first write. `calibrated` compares the end of a
+profile link, which the approved exclusions leave out.
+
+One exception type changes. If both saved partition UUIDs are null, recovery now
+raises `TypeError`, as it already did for one, instead of `ValueError`.
 
 ## Later pieces
 
@@ -96,8 +100,8 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     the packet's commit, and offline CI.
 - Invariants and assets at stake
   - The arm powers off and deletes only partitions this run created.
-  - A case difference alone does not strand those partitions, except in the two
-    checks named above.
+  - A case difference alone does not strand those partitions, except in the
+    profile link check named above.
 - Accepted failure classes
   - A case change between preparing the baseline digest and the first write
     refuses the run. Nothing exists yet to clean up.
