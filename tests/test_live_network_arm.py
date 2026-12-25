@@ -4016,6 +4016,22 @@ def test_label_port_stop(label_run, at, fault, left):
     assert "STRANDED" not in recover(2, VIOS, "fcs0")
 
 
+@pytest.mark.parametrize("fault, code", [(None, 0), ("refused", 1), ("rejected", 2)])
+def test_label_port_with_an_approved_target(label_run, monkeypatch, fault, code):
+    """The rows of the approved target check change no exit code."""
+    import sys
+
+    import test_live_network_target as approved
+
+    monkeypatch.setattr(sys.modules[__name__], "_state", approved._approved_state)
+    hmc = approved.ApprovedHMC(fc_labels={"fcs0": "prod A"})
+    if fault:
+        _port_label_fault(hmc, 3, fault)
+    _, saved, recover = label_run(hmc)
+    assert "hmc_get_console_info (approved target)" in saved
+    recover(code)
+
+
 def test_label_port_lost_removal_of_an_empty_original(label_run):
     """Nothing is left, but the arm did not prove the restoration."""
     hmc = FakeHMC()
