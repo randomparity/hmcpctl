@@ -5,14 +5,26 @@ from __future__ import annotations
 import json
 import sys
 from copy import deepcopy
+from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS
+from respelled_uuids import Respelled
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test import runner
 from live_test.arms import system_profiles as arm
+
+from hmcpctl.config import HMCConfig
+from hmcpctl.operations.systems import profiles as domain
+
+SYSTEM = "00000001-0000-4000-8000-000000000001"
+PARTITIONS = [f"0000000{i}-0000-4000-8000-00000000000{i}" for i in (2, 3)]
+PROFILES = [f"0000000{i}-0000-4000-8000-00000000000{i}" for i in (4, 5)]
+FOREIGN = "00000009-0000-4000-8000-000000000009"
 
 
 def config():
@@ -29,16 +41,14 @@ def config():
 
 def snapshot():
     return {
-        "system_uuid": "system",
-        "stable": ["system", "mtms", [], {}],
+        "system_uuid": SYSTEM,
+        "stable": [SYSTEM, "mtms", [], {}],
         "records": [],
-        "selected": [{"partition_uuid": "a"}, {"partition_uuid": "b"}],
+        "selected": [{"partition_uuid": uuid} for uuid in PARTITIONS],
     }
 
 
 def outcome(action, name, number):
-    from dataclasses import asdict
-
     from hmcpctl.jobs import JobOutcome
     from hmcpctl.operations.systems.profiles import SystemProfileOutcome
 
@@ -57,7 +67,7 @@ def outcome(action, name, number):
         )
     )
     result = SystemProfileOutcome(
-        "system",
+        SYSTEM,
         name,
         action,
         "ssh-command" if cli else "rest-job",
@@ -95,7 +105,7 @@ async def test_system_profiles_arm(monkeypatch, fault):
     async def call(_client, tool, **args):
         if tool == "hmc_list_system_profiles":
             return "PASS", {
-                "system_uuid": "system",
+                "system_uuid": SYSTEM,
                 "source": "ssh-command",
                 "job": None,
                 "command_status": "completed",
@@ -224,11 +234,6 @@ def test_system_profiles_configuration_and_dispatch():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("foreign", [False, True])
 async def test_system_profiles_snapshot_normal_policy(monkeypatch, foreign):
-    from types import SimpleNamespace
-
-    from hmcpctl.config import HMCConfig
-    from hmcpctl.operations.systems import profiles as domain
-
     system = "11111111-1111-4111-8111-111111111111"
     ids = [
         "22222222-2222-4222-8222-222222222222",
@@ -314,3 +319,209 @@ async def test_system_profiles_snapshot_normal_policy(monkeypatch, foreign):
         actual = await arm.snapshot(hmc_config, config())
         assert [m["partition_uuid"] for m in actual["selected"]] == ids
         assert hmc.list_logical_partitions.await_count == 2
+
+
+class FakeHmc:
+    """An HMC whose replies change the case of UUIDs and links from read to read."""
+
+    def __init__(self, monkeypatch):
+        self.config = HMCConfig.from_mapping(
+            {"host": "hmc.test", "user": "test", "agent_id": "test"}
+        )
+        self.spelling, self.state = Respelled(), "not activated"
+        self.profiles, self.damage = {"keep": [0]}, {}
+        self.effects, self.reads, self.plan = [], 0, (99, {})
+        monkeypatch.setattr(arm, "HMCClient", lambda _config: self)
+        for module in (arm, domain):
+            monkeypatch.setattr(module, "resolve_system_uuid", self.resolve)
+        for module in ("hmcpctl.ssh.profiles", domain.__name__):
+            monkeypatch.setattr(f"{module}.run_hmc_command", self.command)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+    def reply(self, value):
+        self.spelling.turn += 1
+        return self.spelling.reply(value)
+
+    def uuid(self, value):
+        return self.damage.get(value, value)
+
+    async def resolve(self, *_):
+        # Every inventory starts here; the run's first one is never damaged.
+        self.reads += 1
+        if self.reads > 1 and len(self.effects) >= self.plan[0]:
+            self.damage = self.plan[1]
+        return self.reply(self.uuid(SYSTEM))
+
+    async def get_managed_system(self, _uuid):
+        mtms = {"MachineType": "9009", "Model": "42A", "SerialNumber": "TEST"}
+        resource = {"MachineTypeModelAndSerialNumber": mtms}
+        return self.reply({"UUID": self.uuid(SYSTEM), "Resource": resource})
+
+    async def list_vios(self, _uuid):
+        return []
+
+    async def list_logical_partitions(self, _uuid):
+        base = "https://hmc.test/rest/api/uom/LogicalPartition"
+        return self.reply(
+            [
+                {
+                    "UUID": self.uuid(uuid),
+                    "Resource": {
+                        "PartitionID": str(i + 1),
+                        "PartitionName": "ab"[i],
+                        "PartitionState": self.state,
+                        "Description": "",
+                        "AssociatedPartitionProfile": {
+                            "href": f"{base}/{uuid}/LogicalPartitionProfile/{PROFILES[i]}"
+                        },
+                    },
+                }
+                for i, uuid in enumerate(PARTITIONS)
+            ]
+        )
+
+    async def list_child(self, _kind, uuid, _child):
+        uuid = self.spelling.request(uuid)
+        i = [self.uuid(p) for p in PARTITIONS].index(uuid)
+        link = {"href": f"https://hmc.test/rest/api/uom/LogicalPartition/{uuid}"}
+        resource = {"ProfileName": "base", "AssociatedPartition": link}
+        extra = {"UUID": PROFILES[i][:-1] + "6", "Resource": resource}
+        extra = {**extra, "Resource": {**resource, "ProfileName": "extra"}}
+        return self.reply(
+            [{"UUID": self.uuid(PROFILES[i]), "Resource": resource}, extra]
+        )
+
+    async def command(self, _config, command, **_):
+        rows = [
+            [name, ",".join(str(i + 1) for i in ids), ",".join(["base"] * len(ids))]
+            for name, ids in self.profiles.items()
+        ]
+        if "name:lpar_ids" in command:
+            return "\n".join(
+                ["name:lpar_ids:profile_names", *(":".join(r) for r in rows)]
+            )
+        return "\n".join(["name", *self.profiles])
+
+    async def call(self, _client, tool, **args):
+        if tool == "hmc_list_system_profiles":
+            listing = await domain.list_system_profiles(self, SYSTEM)
+            return "PASS", json.loads(json.dumps(asdict(listing)))
+        self.effects.append(tool)
+        action = tool.removeprefix("hmc_").split("_system_profile")[0]
+        name = args["name"]
+        members = ["ab".index(m["partition"]) for m in args.get("members") or []]
+        if action == "create":
+            self.profiles[name] = members
+        elif action == "update":
+            members = members or self.profiles[name]
+            del self.profiles[name]
+            name = args["new_name"] or name
+            self.profiles[name] = members
+        elif action == "delete":
+            del self.profiles[name]
+        else:
+            action, self.state = args["action"], "running"
+        return "PASS", self.reply(outcome(action, name, len(self.effects)))
+
+
+def respelled_run(hmc, action="none"):
+    configuration = replace(config(), system_profile_activation_action=action)
+    state = runner.RunState(
+        config=configuration, group=arm.GROUP, hmc_config=hmc.config
+    )
+    state.checkpoint, state.call = lambda: None, hmc.call
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["none", "validate-and-activate"])
+async def test_system_profiles_survive_replies_that_change_uuid_case(
+    monkeypatch, action
+):
+    hmc = FakeHmc(monkeypatch)
+    state = respelled_run(hmc, action)
+    await arm.exercise_system_profiles(None, state)
+    assert len(hmc.effects) == (7 if action == "none" else 8)
+    assert hmc.profiles == {"keep": [0]}
+    saved = json.loads(json.dumps(state.artifacts.system_profile_baseline))
+    for _ in range(3):
+        hmc.spelling.turn += 1
+        if action == "none":
+            assert await arm.reconcile(hmc.config, state.config, state.artifacts)
+        else:
+            with pytest.raises(ValueError, match="known activation observations"):
+                await arm.reconcile(hmc.config, state.config, state.artifacts)
+    assert state.artifacts.system_profile_baseline == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", [0, 1, 6])
+@pytest.mark.parametrize("damaged", [SYSTEM, PARTITIONS[0], PROFILES[1]])
+@pytest.mark.parametrize("value", [FOREIGN, None, *INVALID_UUIDS[1:3]])
+async def test_system_profiles_stop_when_a_reply_names_another_resource(
+    monkeypatch, damaged, value, after
+):
+    hmc = FakeHmc(monkeypatch)
+    state = respelled_run(hmc)
+    hmc.plan = (after, {damaged: value})
+    with pytest.raises((ValueError, TypeError)):
+        await arm.exercise_system_profiles(None, state)
+    assert len(hmc.effects) == after
+
+
+@pytest.mark.asyncio
+async def test_system_profiles_recovery_reads_older_and_refuses_damaged_files(
+    monkeypatch,
+):
+    hmc = FakeHmc(monkeypatch)
+    state = respelled_run(hmc)
+    await arm.exercise_system_profiles(None, state)
+    baseline = state.artifacts.system_profile_baseline
+
+    async def recovered(change):
+        saved = deepcopy(state.artifacts)
+        change(saved.system_profile_baseline["before"])
+        saved.system_profile_baseline = json.loads(
+            json.dumps(saved.system_profile_baseline)
+        )
+        return await arm.reconcile(hmc.config, state.config, saved)
+
+    def spelled(before):
+        before["stable"][0] = before["stable"][0].upper()
+        members = {k.upper(): v for k, v in before["stable"][3].items()}
+        for _kind, _resource, profiles in members.values():
+            for profile in profiles:
+                profile[0] = profile[0].upper()
+        before["stable"][3] = members
+
+    assert await recovered(spelled)
+    key = next(iter(baseline["before"]["stable"][3]))
+    for value in (FOREIGN, INVALID_UUIDS[1], None, 5):
+
+        def partition(before, value=value):
+            members = before["stable"][3]
+            members[value] = members.pop(key)
+
+        def profile(before, value=value):
+            before["stable"][3][key][2][0][0] = value
+
+        def record(before, value=value):
+            before["records"][0]["members"][0]["profile_uuid"] = value
+
+        def system(before, value=value):
+            before["stable"][0] = value
+
+        for change in (partition, profile, record, system):
+            with pytest.raises(ValueError, match="baseline differs"):
+                await recovered(change)
+
+    def duplicate(before):
+        before["stable"][3][key.upper()] = before["stable"][3][key]
+
+    with pytest.raises(ValueError, match="baseline differs"):
+        await recovered(duplicate)

@@ -20,17 +20,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES, build_job_request, canonical_job_path
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.transport import run_hmc_command
 from live_test.config import LiveInputError
 from live_test.packet_profile import load_profile
+from live_test.results import comparable_record, same_resource
 
 GROUP = "system-profile-source"
 LIMIT = 5 * 1024 * 1024
 OPERATIONS = ("CreateSystemProfile", "GetSystemProfiles", "DeleteSystemProfile")
 JOBS = frozenset(OPERATIONS)
+IDENTITY_FIELDS = {"UUID", "PartitionUUID", "AtomID", "href"}
 
 
 def digest(value: Any) -> str:
@@ -65,7 +68,7 @@ def validate_packet(packet: dict) -> None:
         if member.get("partition_type") != "AIX/Linux":
             raise ValueError("source reference must be a regular AIX/Linux partition")
     if (
-        len({m["partition_uuid"].casefold() for m in members}) != 2
+        len({resource_uuid_key(m["partition_uuid"]) for m in members}) != 2
         or len({m["profile_name"] for m in members}) != 2
         or len({m["partition_name"] for m in members}) != 2
     ):
@@ -132,8 +135,10 @@ async def snapshot(hmc: HMCClient, packet: dict) -> dict:
     _require_context(hmc.config, packet)
     system_uuid = packet["system"]["system_uuid"]
     system = await hmc.get_managed_system(system_uuid)
-    if not system or system.get("Resource", {}).get("SystemName") != _system_name(
-        packet
+    if (
+        not system
+        or not same_resource(system.get("UUID"), system_uuid)
+        or system.get("Resource", {}).get("SystemName") != _system_name(packet)
     ):
         raise ValueError("source managed-system binding changed")
     partitions = await hmc.list_logical_partitions(system_uuid)
@@ -142,7 +147,7 @@ async def snapshot(hmc: HMCClient, packet: dict) -> dict:
         matches = [
             p
             for p in partitions
-            if str(p.get("UUID", "")).casefold() == member["partition_uuid"].casefold()
+            if same_resource(p.get("UUID"), member["partition_uuid"])
         ]
         named = [
             p
@@ -172,14 +177,14 @@ async def snapshot(hmc: HMCClient, packet: dict) -> dict:
                 or not p["Resource"]["ProfileName"]
                 for p in profiles
             )
-            or len({p["UUID"].casefold() for p in profiles}) != len(profiles)
+            or len({resource_uuid_key(p["UUID"]) for p in profiles}) != len(profiles)
             or len({p["Resource"]["ProfileName"] for p in profiles}) != len(profiles)
         ):
             raise ValueError("complete unambiguous member profile baseline is required")
         contained = [
             p
             for p in profiles
-            if str(p.get("UUID", "")).casefold() == member["profile_uuid"].casefold()
+            if same_resource(p.get("UUID"), member["profile_uuid"])
             and (p.get("Resource") or {}).get("ProfileName") == member["profile_name"]
         ]
         if len(contained) != 1:
@@ -205,6 +210,17 @@ async def snapshot(hmc: HMCClient, packet: dict) -> dict:
             }
         )
     return {"members": observed, "namespace": await namespace(hmc, packet)}
+
+
+def _comparable(baseline: dict) -> dict:
+    """Copy a baseline for comparison only, ignoring letter case in its UUIDs."""
+    record = comparable_record(baseline, IDENTITY_FIELDS)
+    members = record["members"] if isinstance(record["members"], list) else []
+    for member in members:
+        if isinstance(member, dict) and isinstance(member.get("profiles"), list):
+            # The saved order follows the spelled UUIDs.
+            member["profiles"].sort(key=digest)
+    return record
 
 
 def save(directory: Path, document: dict) -> None:
@@ -407,10 +423,9 @@ async def capture(
         document["before"] = before
         save(directory, document)
         scratch = packet["scratch_system_profile"]
-        if (
-            scratch.casefold() in {name.casefold() for name in before["namespace"]}
-            or await snapshot(hmc, packet) != before
-        ):
+        if scratch.casefold() in {
+            name.casefold() for name in before["namespace"]
+        } or _comparable(await snapshot(hmc, packet)) != _comparable(before):
             raise ValueError("source scratch collision or baseline drift; no create")
         await _job(
             hmc,
@@ -430,7 +445,8 @@ async def capture(
         )
         await _job(hmc, packet, "GetSystemProfiles", {}, document, directory)
         current = await snapshot(hmc, packet)
-        if current != {**before, "namespace": sorted(before["namespace"] + [scratch])}:
+        expected = {**before, "namespace": sorted(before["namespace"] + [scratch])}
+        if _comparable(current) != _comparable(expected):
             raise ValueError(
                 "source scratch identity, namespace or member drift; no delete"
             )
@@ -442,7 +458,7 @@ async def capture(
             document,
             directory,
         )
-        if await snapshot(hmc, packet) != before:
+        if _comparable(await snapshot(hmc, packet)) != _comparable(before):
             raise ValueError(
                 "source cleanup or member baseline differs; manual reconciliation required"
             )
@@ -510,11 +526,9 @@ async def recover(hmc: HMCClient, packet: dict, document: dict) -> str:
     """Independent observational witness: no submission or job deletion is reachable."""
     _require_completed_journal(packet, document)
     current = await snapshot(hmc, packet)
-    if (
-        packet["scratch_system_profile"].casefold()
-        in {n.casefold() for n in current["namespace"]}
-        or current != document["before"]
-    ):
+    if packet["scratch_system_profile"].casefold() in {
+        n.casefold() for n in current["namespace"]
+    } or _comparable(current) != _comparable(document["before"]):
         raise ValueError("source namespace/member baseline is unreadable or differs")
     return "clean"
 
