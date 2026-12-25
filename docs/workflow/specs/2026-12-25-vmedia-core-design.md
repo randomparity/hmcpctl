@@ -67,7 +67,8 @@ claims the route, by group or by subtasks, when:
 - the system name, partition name or ISO media name is missing, blank or not text;
 - the record of the run's media is missing, or holds a name that this arm does not generate;
 - no medium is recorded, and an upload or create row reports a failed cleanup without a
-  readable name. The runner's redaction can hide an ISO name in a FAIL row.
+  readable name. The runner's redaction can hide an ISO name in a FAIL row;
+- the run finished, and subtask 16, 18 or 19 has no row.
 
 A passing run records no medium, so an empty record alone cannot show damage. For a core file,
 recovery therefore also looks for the name in the run's own ST18 upload and ST19 create proofs,
@@ -110,6 +111,9 @@ code changes.
   - a killed process that saves no file leaves a medium the guide tells the operator to look for
   - a refusal before the VIOS is confirmed leaves a file without a VIOS, for which recovery exits
     2 although nothing was written
+  - a failed run that then deleted an ISO whose name redaction hides: recovery exits 2 for its
+    file, and the guide lets the operator record a look by hand instead
+  - a finished file that lost single rows of a subtask but kept others
   - a file edited by hand to remove both the group and the subtasks: the runbook's custody rule
 - Covered elsewhere
   - target checks: #2525; repository and boot tests and the full group's open notes: #2527

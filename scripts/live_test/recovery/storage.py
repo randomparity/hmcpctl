@@ -231,14 +231,24 @@ def _is_core_media(document: dict[str, Any], subtasks: list[int]) -> bool:
     return group == CORE_GROUP or tuple(subtasks) == CORE_TASKS
 
 
-def _media_proofs(document: dict[str, Any]) -> list[dict[str, Any]]:
+def _media_rows(document: dict[str, Any]) -> list[dict[str, Any]]:
     rows = without_damaged_rows(document).get("results")
     return [
-        row
-        for row in (rows if isinstance(rows, list) else [])
-        if isinstance(row, dict)
-        and (row.get("subtask"), row.get("tool")) in _MEDIA_PROOF_ROWS
-        and isinstance(row.get("data"), dict)
+        row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)
+    ]
+
+
+def _made_media(rows: list[dict[str, Any]]) -> list[tuple[Any, str]]:
+    """The medium each upload or create row names, None when unreadable, and its note."""
+    return [
+        (
+            data.get("media_name")
+            if isinstance(data := row.get("data"), dict)
+            else None,
+            str(row.get("note")),
+        )
+        for row in rows
+        if (row.get("subtask"), row.get("tool")) in _MEDIA_PROOF_ROWS
     ]
 
 
@@ -260,7 +270,9 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
         for key in ("system_name", "lp3_name", "iso_media_name")
         if not isinstance(value := settings.get(key), str) or not value.strip()
     ]
+    rows = _media_rows(document)
     names = record.get("vmedia_change_names")
+    # 0 stands for an entry that is absent, which no run leaves; None is a cleared name.
     single = [record.get(key, 0) for key in ("vmedia_iso_name", "vmedia_blank_name")]
     recorded = [name for name in single if name is not None]
     recorded += names if isinstance(names, list) else [0]
@@ -279,11 +291,16 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
     elif not all(is_run_media_name(name, cast(str, iso)) for name in recorded):
         problem = "its record of the run's media is missing or unreadable"
     elif not recorded and any(
-        "cleanup failed" in str(row.get("note"))
-        and not is_run_media_name(row["data"].get("media_name"), cast(str, iso))
-        for row in _media_proofs(document)
+        "cleanup failed" in note and not is_run_media_name(name, cast(str, iso))
+        for name, note in _made_media(rows)
     ):
-        problem = "a failed step left a medium that it does not name"
+        problem = "a step that failed to clean up does not name its medium"
+    elif cast(dict, run)["partial"] is False and not {16, 18, 19} <= {
+        row.get("subtask") for row in rows
+    }:
+        problem = (
+            "a finished run has rows of subtasks 16, 18 and 19, and one is missing"
+        )
     else:
         return None
     return (
@@ -314,7 +331,9 @@ def lpar_inputs_from_document(
             "artifacts.vmedia_change_names is not a list; look for run media by hand"
         )
         changes = []
-    proofs = _media_proofs(document) if _is_core_media(document, subtasks) else []
+    made = (
+        _made_media(_media_rows(document)) if _is_core_media(document, subtasks) else []
+    )
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     saved_boot = saved_boot if isinstance(saved_boot, list) else []
     inputs = LparResidueInputs(
@@ -333,7 +352,7 @@ def lpar_inputs_from_document(
                 artifacts.get("vmedia_blank_name"),
                 *(changes or []),
                 # A finished release run clears its record, and so does a damaged one.
-                *(row["data"].get("media_name") for row in proofs),
+                *(name for name, _ in made),
             )
             if is_run_media_name(name, str(config.get("iso_media_name") or ""))
         ),

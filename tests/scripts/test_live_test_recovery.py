@@ -2175,6 +2175,7 @@ _MEDIA_CONFIG = {
     "iso_media_name": _ISO,
 }
 _MEDIA_ROWS = (
+    _row(16, "hmc_get_media_repository"),
     _row(18, "hmc_upload_iso (round trip)", data={"media_name": "lt_0a1b2c3d.iso"}),
     # An earlier run's medium: seen in a listing, but not made by this run.
     _row(19, "hmc_list_optical_media (baseline)", data=[{"name": _OLD_BLANK}]),
@@ -2201,6 +2202,14 @@ def test_a_release_media_file_is_checked_for_what_its_rows_made(
     assert (0 < unmount < delete) if code else (unmount == delete == -1)
 
 
+def test_a_full_media_file_is_still_read_by_its_record_alone(
+    tmp_path, monkeypatch, capsys
+):
+    run = {"subtasks": list(range(16, 23)), "group": "vmedia"}
+    assert _recover_media_file(tmp_path, monkeypatch, left=_BLANK, run=run) == 0
+    assert "delete-media" not in capsys.readouterr().out
+
+
 def test_an_interrupted_release_media_run_names_its_medium(
     tmp_path, monkeypatch, capsys
 ):
@@ -2219,9 +2228,9 @@ def test_an_interrupted_release_media_run_names_its_medium(
     assert "STRANDED" not in out and "NOT READ" not in out and "PARTIAL" in out
 
 
-_REDACTED_UPLOAD = _row(
-    18, "hmc_upload_iso (round trip)", "FAIL", {"media_name": "<REDACTED-HOST>"}
-) | {"note": "cleanup failed"}
+_FAILED_UPLOAD = _row(18, "hmc_upload_iso (round trip)", "FAIL") | {
+    "note": "unmet: media-listed, cleanup failed"
+}
 
 
 @pytest.mark.parametrize(
@@ -2236,7 +2245,17 @@ _REDACTED_UPLOAD = _row(
         {"results": {}},
         {"results": [_row(19, "x") | {"tool": ["hmc_create_optical_media"]}]},
         {"results": [_row(19, "x") | {"subtask": {}}]},
-        {"results": [_REDACTED_UPLOAD]},
+        # Each lost name, beside the rows that a finished run always has.
+        *(
+            {"results": [_row(16, "x"), _row(19, "x"), _FAILED_UPLOAD | {"data": data}]}
+            for data in ({"media_name": "<REDACTED-HOST>"}, {}, [], "None", None)
+        ),
+        {"results": []},
+        {"results": [None, "x"]},
+        *(
+            {"results": [row for row in _MEDIA_ROWS if row["subtask"] != subtask]}
+            for subtask in (16, 18, 19)
+        ),
         {"config": None},
         *(
             {"config": _MEDIA_CONFIG | {key: value}}

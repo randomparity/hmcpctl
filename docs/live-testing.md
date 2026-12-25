@@ -353,7 +353,7 @@ Before the window, and before you move an old results file aside, check that no 
 from an earlier run. Run `scripts/live_test_recovery.py` on the latest saved file of each of the
 `vmedia-core`, `vmedia` and `vmedia-media-change` arms and require exit 0. The file of an
 interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
-line. If a run ended without saving a file, list the repository with
+line. The [vmedia arm](#the-vmedia-arm) section names the files that keep a NOT READ line. If a run ended without saving a file, list the repository with
 `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
 `hmcpctl_live_<8 hex>` and `<ISO name stem>_<8 hex><suffix>`. The core route neither looks for
 such a medium nor removes it, and its own recovery does not report it.
@@ -1029,8 +1029,10 @@ name, and a new core run would not know the medium. Work on the same unchanged f
 1. Run `scripts/live_test_recovery.py --results test-results-vmedia-core.json`.
 2. For each STRANDED line, check who made what it names, then run its command. Unmount before you
    delete. For a NOT READ line that says the file is damaged, look for the media by hand.
-3. Run recovery again. Require exit 0, or for an interrupted run a report without a STRANDED or
-   NOT READ line. A run refused before its VIOS was confirmed wrote nothing and still exits 2.
+3. Run recovery again. Require a report without a STRANDED or NOT READ line, and exit 0 unless
+   the run was interrupted. Two files keep a NOT READ line, so record what you checked instead:
+   a file still called damaged after your look by hand found no medium of the run, and the file
+   of a run refused before its VIOS was confirmed, which wrote nothing.
 4. Only then move the file and its `-observations.json` file aside, and keep them.
 
 After an interrupted `vmedia` run, work in this order, with recovery's findings acted on each time:
