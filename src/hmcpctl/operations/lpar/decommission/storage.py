@@ -404,9 +404,7 @@ def _delete_write(
                     if item.kind == DISK_LEDGER
                     else hmc.delete_optical_media
                 )
-                await remove(
-                    item.vios_uuid, plan.vg_uuid, item.name, require_complete=True
-                )
+                await remove(item.vios_uuid, plan.vg_uuid, item.name)
         except HMCError as exc:
             if exc.status_code == 412:
                 raise EffectNotApplied(

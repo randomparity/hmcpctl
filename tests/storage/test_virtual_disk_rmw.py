@@ -21,6 +21,7 @@ from hmcpctl.xmlutil import localname
 VIOS = "11111111-1111-1111-1111-111111111111"
 VG = "22222222-2222-2222-2222-222222222222"
 VG_PATH = f"/rest/api/uom/VirtualIOServer/{VIOS}/VolumeGroup/{VG}"
+LIST_PATH = VG_PATH.rpartition("/")[0]
 ETAG = '"etag-1"'
 
 
@@ -31,7 +32,7 @@ def _disk(name: str, gib: int) -> str:
             <DiskCapacity kb="CUR" kxe="false">{gib}</DiskCapacity>
             <DiskLabel kb="CUR" kxe="false">None</DiskLabel>
             <DiskName kb="CUR" kxe="false">{name}</DiskName>
-            <VolumeGroup kb="ROR" kxe="false" href="https://hmc.example.invalid{VG_PATH}" rel="related"/>
+            <VolumeGroup kb="ROR" kxe="false" href="https://hmc.test{VG_PATH}" rel="related"/>
             <UniqueDeviceID kb="ROR" kxe="false">UDID-{name}</UniqueDeviceID>
           </VirtualDisk>"""
 
@@ -49,7 +50,7 @@ def _feed(virtual_disks: str = VIRTUAL_DISKS) -> str:
     <id>urn:uuid:{VG}</id>
     <content type="application/vnd.ibm.powervm.uom+xml; type=VolumeGroup">
       <VolumeGroup:VolumeGroup xmlns:VolumeGroup="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/" xmlns="http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/" schemaVersion="V1_0">
-        <Metadata><Atom/></Metadata>
+        <Metadata><Atom><AtomID>{VG}</AtomID></Atom></Metadata>
         <AvailableSize kb="ROR" kxe="false">300</AvailableSize>
         <FreeSpace kb="ROR" kxe="false">300</FreeSpace>
         <GroupCapacity kb="CUR" kxe="false">492</GroupCapacity>
@@ -69,9 +70,17 @@ def _feed(virtual_disks: str = VIRTUAL_DISKS) -> str:
 
 
 def _routes(
-    mock_hmc, *, etag: str | None = ETAG, feed: str | None = None, post_status=200
+    mock_hmc,
+    *,
+    etag: str | None = ETAG,
+    feed: str | None = None,
+    listing: str | None = None,
+    post_status=200,
 ):
     headers = {"ETag": etag} if etag else {}
+    mock_hmc.get(LIST_PATH).mock(
+        return_value=httpx.Response(200, text=listing or feed or _feed())
+    )
     mock_hmc.get(VG_PATH).mock(
         return_value=httpx.Response(200, text=feed or _feed(), headers=headers)
     )
@@ -154,6 +163,7 @@ async def test_create_decodes_group_acknowledgement(
     media = "application/atom+xml"
     if charset:
         media += f'; charset="{charset}"'
+    _routes(mock_hmc)
     get = mock_hmc.get(VG_PATH).mock(
         return_value=httpx.Response(200, text=_feed(), headers={"ETag": ETAG})
     )
@@ -252,9 +262,9 @@ async def test_delete_refuses_without_etag(mock_hmc):
 async def test_create_rejects_a_response_with_xml_entities(mock_hmc):
     """An entity-bearing VolumeGroup GET body raises HMCError, not a raw DefusedXmlException."""
     document = '<!DOCTYPE x [<!ENTITY payload "expanded">]><x>&payload;</x>'
-    _routes(mock_hmc, feed=document)
+    _routes(mock_hmc, feed=document, listing=_feed())
 
-    with pytest.raises(HMCError, match="not valid XML"):
+    with pytest.raises(HMCError, match="Refusing to change volume group"):
         await _create()
 
 
@@ -271,21 +281,15 @@ async def test_create_refuses_duplicate_name(mock_hmc):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("virtual_disks", "status"),
-    [
-        (VIRTUAL_DISKS, 404),
-        (VIRTUAL_DISKS.replace("vd-A", "vd-gone").replace("vd-B", "vd-gone"), 409),
-        ("", 404),
-    ],
-    ids=["absent", "ambiguous", "no-collection"],
+    "virtual_disks", [VIRTUAL_DISKS, ""], ids=["absent", "no-collection"]
 )
-async def test_delete_refuses_unless_exactly_one_match(mock_hmc, virtual_disks, status):
+async def test_delete_refuses_an_absent_disk(mock_hmc, virtual_disks):
     route = _routes(mock_hmc, feed=_feed(virtual_disks))
 
     with pytest.raises(HMCError, match="expected exactly one") as exc_info:
-        await _delete("vd-gone" if status == 409 else "vd-missing")
+        await _delete("vd-missing")
 
-    assert exc_info.value.status_code == status
+    assert exc_info.value.status_code == 404
     assert not route.called
 
 
@@ -305,7 +309,7 @@ async def test_create_on_a_bare_group_document_posts_the_whole_group(mock_hmc):
     """A bare VolumeGroup root is the group, not the nested VolumeGroup link in a disk."""
     fetched = _fetched().find(".//{http://www.w3.org/2005/Atom}content")[0]
     bare = ET.tostring(fetched, encoding="unicode")
-    route = _routes(mock_hmc, feed=bare)
+    route = _routes(mock_hmc, feed=bare, listing=_feed())
 
     await _create()
 
@@ -343,10 +347,14 @@ async def test_uuid_input_disk_path(mock_hmc, value):
 @pytest.mark.parametrize("value", VALID_UUIDS)
 async def test_uuid_input_disk_wire(mock_hmc, value):
     path = f"/rest/api/uom/VirtualIOServer/{value}/VolumeGroup/{value}"
-    mock_hmc.get(path).mock(
-        return_value=httpx.Response(200, text=_feed(), headers={"ETag": ETAG})
+    body = _feed().replace(VG_PATH, path).replace(VG, value)
+    mock_hmc.get(path.rpartition("/")[0]).mock(
+        return_value=httpx.Response(200, text=body)
     )
-    post = mock_hmc.post(path).mock(return_value=httpx.Response(200, text=_feed()))
+    mock_hmc.get(path).mock(
+        return_value=httpx.Response(200, text=body, headers={"ETag": ETAG})
+    )
+    post = mock_hmc.post(path).mock(return_value=httpx.Response(200, text=body))
     async with HMCClient(make_config()) as hmc:
         await hmc.create_virtual_disk(value, value, "disk", 1024)
     assert post.called

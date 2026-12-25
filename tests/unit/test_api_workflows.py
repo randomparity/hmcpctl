@@ -42,6 +42,7 @@ from lpar.test_provision_install import BUILT_REQUEST
 from lpar.test_provision_install import REQUEST as INSTALL
 from lpar.test_provision_tool import CONSOLE_FEED, VLAN_FEED
 from resource_uuid_cases import MIXED, NIL
+from storage.volume_group_fixtures import PHYSICAL_VOLUMES
 from unit import test_api_media as iso
 from unit.test_api_media import IMAGE, MOUNT, repository
 
@@ -2514,7 +2515,7 @@ async def test_delete_owned_proof(mock_hmc, media, case):
     [
         *((True, m) for m in ("partial", "different", "changed", "newline", "success")),
         *((False, m) for m in ("partial", "different", "newline", "success")),
-        *((False, m) for m in ("already gone", "partial without item")),
+        *((False, m) for m in ("already gone", "still listed", "partial without item")),
         *((False, m) for m in ("no disks", "no volumes", "listed twice")),
     ],
 )
@@ -2541,12 +2542,17 @@ async def test_cleanup_checks_actual_group_document(
     source = repository("seed.iso") if media else group(("work", "disk-one"), keep)
     after = repository() if media else group(keep)
     source, after = (
-        body.replace("<VirtualDisks>", "<PhysicalVolumes/><VirtualDisks>")
+        body.replace("<VirtualDisks>", PHYSICAL_VOLUMES + "<VirtualDisks>")
         for body in (source, after)
     )
-    mock_hmc.get(GROUPS).respond(200, text=feed(source))
     post = mock_hmc.post(VG).respond(200)
     reads = 0
+
+    def listing(_request):
+        gone = reads and mutation == "already gone"
+        return httpx.Response(200, text=feed(after if gone else source))
+
+    mock_hmc.get(GROUPS).mock(side_effect=listing)
 
     def detail(_request):
         nonlocal reads
@@ -2567,13 +2573,13 @@ async def test_cleanup_checks_actual_group_document(
             elif mutation == "no disks":
                 body = source.replace("VirtualDisks>", "Other>")
             elif mutation == "no volumes":
-                body = source.replace("<PhysicalVolumes/>", "")
+                body = source.replace(PHYSICAL_VOLUMES, "")
             elif mutation == "listed twice":
                 tag = "VirtualOpticalMedia" if media else "VirtualDisk"
                 row = re.search(f"<{tag}>.*?</{tag}>", source)
                 assert row
                 body = source.replace(row[0], row[0] * 2)
-            elif mutation in {"already gone", "partial without item"}:
+            elif mutation in {"already gone", "still listed", "partial without item"}:
                 body = after
                 if reads == 2 and mutation == "partial without item":
                     headers["Content-Range"] = "items 0-0/2"
