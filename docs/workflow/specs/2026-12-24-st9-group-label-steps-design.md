@@ -84,7 +84,7 @@ final read therefore gave exit 2 without the names. Now one place collects them.
 
 The run's own targets are:
 
-- **Port:** the first port of the verified baseline, if any row of a port write survives.
+- **Port:** the first port of the verified baseline, if any row of a label write survives.
   Without that baseline it is the port in the run's warning, if the warning is exactly the one
   the arm prints for this VIOS. A port that shows `N` in a verified read is a target too, and so
   is `fcs9999` if its call or readback survives without the verified refusal. If neither
@@ -97,9 +97,9 @@ A verified read is a saved stage or the current read whose owners and slots are 
 Rows of a disputed stage are not used. `N` comes from the network rows, the warning or the first
 readback, as in the replay. `N` and `R` carry the run's random tag, so they never name another
 run's label. If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if
-its probe was sent and, after a group write, `R`. It says that the VIOS is not verified. That
-includes a file without a usable system or partition name, for which `N` comes only from the
-warning.
+its probe was sent and, after a group write, `R`. It says that the VIOS is not verified. `N`
+then comes only from the network rows or the warning. For a file without a usable system or
+partition name, it comes only from the warning.
 
 - **Exit 0** names nothing.
 - **Exit 1** names what the current read shows, as before. If the `fcs9999` probe was not
@@ -107,9 +107,9 @@ warning.
 - **Exit 2 from a label check** names every target that no finding names, in one line. It also
   names any other port or group that differs between two verified reads, middle stages included.
 
-The names are added only when another message already gives exit 2, so they cannot change the
-exit code. They ask for inspection and suggest no repair. The messages about a failed step no
-longer repeat them.
+The names are added only when another message or a saved difference already gives exit 2, so
+they cannot change the exit code. They ask for inspection and suggest no repair. The messages
+about a failed step no longer repeat them.
 
 ## Damaged subtask values
 
@@ -144,7 +144,7 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
     its restoration was proven before another check failed.
   - A file that lost or changed saved rows can leave a name out, even if another row, read or
     warning still holds it. The operator then compares the baseline, the saved port and group
-    reads and the final rows by hand.
+    reads, the final rows and the warning, if there is one, by hand.
 - **Covered elsewhere:** interrupted runs without a surviving record (#2394).
 
 ## Threat model
