@@ -331,8 +331,17 @@ Before the window, check that no `hmcpctl-live-pwr-*` partition or `lppwr*` volu
 from an earlier run. Run `scripts/live_test_recovery.py` on the latest saved results file
 of the `lpar-power-core`, `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`,
 `native-rocky-boot-started` or `logical-workflow` arm and require exit 0. The file of an
-interrupted run always exits 2; for that one, require a report without a STRANDED or NOT READ
-line. When none of these arms has run on this system there is nothing to check. The core route stops on a leftover partition,
+interrupted run always exits 2; for that one, require a report without a STRANDED, NOT READ or
+NOT CHECKED line. For a file without a `partial` marker, follow
+[step 4](#4-confirm-the-system-is-clean).
+
+Exit 0 is proof about volumes only when the file names the volume group that holds them. The core
+route needs no group, so its file can name one that no VIOS lists. The report then has a
+`NOT CHECKED  volumes` line and can still exit 0. In that case also run recovery on the latest file
+that names the real group, or read each group that an earlier run used, on each VIOS, and require no
+`lppwr*` volume: `viosvrcmd -m <system> --id <VIOS id> -c 'lsvg -lv <group>'`.
+
+When none of these arms has run on this system there is nothing to check. The core route stops on a leftover partition,
 but it does not look for a volume, and its recovery would report the old one.
 The [provisioned cycle](#the-lpar-power-arm) is a separate integration test and cannot
 qualify the release.
@@ -349,6 +358,7 @@ Run `scripts/live_test_recovery.py` on the latest saved file of each of the
 former `vmedia` arm, and require exit 0, with these exceptions:
 
 - The file of an interrupted run always exits 2. Require a report without a STRANDED or NOT READ line.
+- A file without a `partial` marker also exits 2. Follow [step 4](#4-confirm-the-system-is-clean).
 - The [vmedia arm](#the-vmedia-arm) section names the files that keep a NOT READ line.
 - Recovery cannot list the media of a volume group whose repository is gone, and reports NOT READ.
   Read the group with `hmcpctl storage get-media-repo <VIOS> --vg <group> --system <system>`. Accept
@@ -2083,9 +2093,10 @@ candidate evidence. Recover first; a replacement run needs a clean committed can
 and explicit operator authorization.
 
 If the matrix opens with **PARTIAL run**, an exception or interrupt stopped the
-run. The script still renders it, because the rows it recorded are attributable
+run, or the file does not confirm that it completed. The script still renders it, because the rows it recorded are attributable
 to the commit, but the selection line reads `Subtasks selected (not all ran)`
-and the time reads `Interrupted`. Cite it as an interrupted run, never as a
+and the time reads `Interrupted`. When completion is unconfirmed, they read
+`Subtasks selected` and `Recorded`. Cite it as an interrupted run, never as a
 complete one, and keep the PARTIAL line when you paste it.
 
 The matrix deliberately omits each row's `data` and `note` and the document's
@@ -2130,15 +2141,15 @@ these sets of them:
 | 71 (vmedia-media-change) | everything 16–22 reads, for its own two media and its power-on, and a virtual optical device toward the test partition mapped with no medium |
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
 | 23 (sriov) | the configured logical port and its physical parent, plus the partition profile’s `sriov_eth_logical_ports` |
-| 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline. Recovery exits 2 for a file that shows a selected slot but lost its run marker, partition name or slot, and for one whose group or row label is a list or an object. It still runs every check the file allows |
+| 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline. Recovery exits 2 for a file that shows a selected slot but lost its run marker, partition name or slot, even when its group and dispatch list are lost too, for one that holds such a value in a form other than text, and for one whose group or row label is a list or an object. It still runs every check the file allows |
 | 29 (dedicated-core) | nothing on the HMC: the run only read. A completed file is clean when its group, subtask and rows are the read-only route's and it records no fixture; otherwise recovery exits 2 |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
 | 0, 3, 40 (storage-core) or 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
 | 78 (vdisk-resize) | everything 40 reads: an `hpctl<8 hex>` volume left in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` or mapped. The repository growth is permanent and has nothing to witness |
-| 41 (lpar-power-core, lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command). Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, or that lost its system name or volume group. It still runs every check the file allows |
-| 72 (provision-boot and the native boot-started groups) | everything 41 reads, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
-| 73 (logical-workflow) | everything 41 reads |
+| 41 (lpar-power-core, lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command). Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, or that lost its system name or volume group. It still runs every check the file allows. A volume group that no VIOS lists gives a `NOT CHECKED` line |
+| 72 (provision-boot and the native boot-started groups) | everything 41 reads, with the same exit 2 for a damaged label or a lost system name or volume group, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
+| 73 (logical-workflow) | everything 41 reads, with the same exit 2 for a damaged label or a lost system name or volume group |
 | 2, 9 (network) | a network on the run's test VLAN, the test partition's client adapters off the run's baseline, the serving VIOS's FC-port labels off their originals, and a vFC group label named `hmcl-*` |
 
 A complete current round2 run carries a fresh producer baseline. Recovery validates
@@ -2151,9 +2162,9 @@ witnesses are unreadable, never clean. Other unsupported dispatched subtasks pri
 
 | Exit | Meaning |
 |---|---|
-| 0 | every dispatched subtask is witnessed and nothing is left behind |
+| 0 | every dispatched subtask is witnessed and nothing is left behind in what was checked. A `NOT CHECKED` line names what was not |
 | 1 | something is stranded. Follow the reported recovery guidance after checking ownership |
-| 2 | some state could not be read, the run dispatched subtasks the check does not witness, or the run was interrupted (`run.partial`), even when something is also stranded — **this is not clean** |
+| 2 | some state could not be read, the run dispatched subtasks the check does not witness, or the file does not confirm that the run completed (`run.partial` is not `false`), even when something is also stranded — **this is not clean** |
 
 For **SR-IOV**, use the original connection and live settings. Recovery
 matches the saved HMC identity and target before reading the logical port
@@ -2217,6 +2228,16 @@ run stopped, so a call cut off mid-flight has no row. On such a document the
 header starts with PARTIAL and says when the run was interrupted, the check
 never prints CLEAN, and it exits 2 whatever it found. Check an interrupted run
 by hand as well.
+
+A file saved before #1336 has no `partial` marker, so it cannot show that its run
+finished. Recovery then says `completion unconfirmed` and exits 2, for every group.
+To settle such a file by hand:
+
+1. Require a report without a STRANDED, NOT READ, NOT WITNESSED or NOT CHECKED line.
+2. In the file's `results`, look for the rows of the arm's last step, such as its
+   deletes and its final comparison. If they are missing, treat the run as interrupted.
+3. Look on the system for what the table above lists for the file's subtasks, and
+   record what you read. Do not add the marker to the file.
 
 It identifies the PCIe arms' leftovers by the run marker recorded in the results
 document. A partition sharing the fixture's name but carrying a different
