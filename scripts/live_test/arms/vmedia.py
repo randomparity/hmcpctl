@@ -96,8 +96,8 @@ _REPOSITORY_EXISTS = (
 )
 _NO_REPOSITORY = "no media repository resolved in ST16"
 _EARLIER_MEDIUM = (
-    "a medium from an earlier invocation is still recorded; run the recovery check on "
-    "that run's results file, keep a copy as the run's record, then run subtask 22 on "
+    "a medium or boot order of an earlier invocation is still recorded; run the recovery "
+    "check on that run's results file, keep a copy as the run's record, then run subtask 22 on "
     "the file (live_test_runner.py 22 --results-file <file>) and the recovery check again"
 )
 _UNCONFIRMED = "ST16 did not confirm the VIOS, the test partition and the repository"
@@ -130,16 +130,87 @@ def _owns_repository(state: RunState) -> bool:
 def _pending_note(state: RunState, why: str) -> str:
     """What to do about a repository that may be the run's; never how to delete it."""
     artifacts = state.artifacts
+    group = artifacts.vmedia_repo_pending or "<each volume group of the VIOS>"
     return (
         f"MANUAL RECOVERY REQUIRED: {why}. A repository in volume group "
-        f"{artifacts.vmedia_repo_pending} may be the run's, and subtask 22 does not delete "
+        f"{group} may be the run's, and subtask 22 does not delete "
         "it. Find out who made it. If a run of this arm did, delete its media and then the "
         "repository by hand (storage delete-media, storage delete-media-repo). Then "
         f"{_MOVE_ASIDE}. List its media first "
         f"(hmcpctl storage list-optical-media {shlex.quote(str(artifacts.vios_uuid))} --vg "
-        f"{shlex.quote(str(artifacts.vmedia_repo_pending))} --system "
+        f"{shlex.quote(group)} --system "
         f"{shlex.quote(state.config.system_name)})"
     )
+
+
+#: What an ST16 from before #2527 wrote when it dropped the claim of an earlier file: a row
+#: of its own, or in some versions only this note on the create that it skipped.
+_DROPPED_CLAIM_ROW = "hmc_get_media_repository (restored ownership)"
+_DROPPED_CLAIM_NOTE = "a repository read failed"
+
+
+def _older_repository_state(rows: list[tuple[Any, str, dict[str, Any]]]) -> str:
+    """What the rows of an older file show: none, made, gone or unclear.
+
+    A create also passes when the repository was already there, so it proves nothing after
+    an unclear step, or in the first arm, which read nothing before it (#967).
+    """
+    state, read = "none", False
+    for subtask, tool, row in rows:
+        passed, note = row.get("status") == "PASS", row.get("note")
+        gone = passed or note == _REPOSITORY_ALREADY_GONE.reason
+        if tool == "hmc_get_media_repository":
+            read = read or (passed and subtask == 16)
+            if row["tool"] == _DROPPED_CLAIM_ROW:
+                state = "unclear"
+        elif note == _DROPPED_CLAIM_NOTE:
+            state = "unclear"
+        elif tool == "hmc_delete_media_repository" and gone:
+            state = "gone"
+        elif row.get("status") == "SKIP":
+            continue
+        elif tool == "hmc_create_media_repository" and passed:
+            proven = state in ("made", "gone") or (state == "none" and read)
+            state = "made" if proven else "unclear"
+        elif tool in ("hmc_create_media_repository", "hmc_delete_media_repository"):
+            state = "unclear"
+    return state
+
+
+def older_repository(artifacts: dict[str, Any], results: Any) -> tuple[str, str | None]:
+    """What a file from before #2527 shows of its repository, and the group to read.
+
+    Such a file has no pending record, so its rows must prove its claim: only `made` does.
+    An empty group is one that the file does not name; None is a file with nothing to read.
+    """
+    created = artifacts.get("vmedia_repo_created")
+    configured = artifacts.get("vg_uuid")
+    claimed = artifacts.get("vmedia_vg_uuid") or configured
+    rows = [
+        (row.get("subtask"), str(row.get("tool", "")).split(" ", 1)[0], row)
+        for row in (results if isinstance(results, list) else [])
+        if isinstance(row, dict) and row.get("subtask") in REPOSITORY_TASKS
+    ]
+    state = _older_repository_state(rows)
+    # Those runs changed a repository only in the configured group.
+    used = configured or claimed
+    if state == "made" and not (created and used == claimed):
+        state = "unclear"
+    if state != "none":
+        return state, used or ""
+    # ST16 always left a create row, and recorded the group before it sent the call.
+    ran = [tool for subtask, tool, _ in rows if subtask == 16]
+    interrupted = claimed and ran and "hmc_create_media_repository" not in ran
+    return ("unclear", claimed or "") if created or interrupted else ("none", None)
+
+
+def restored_claim(artifacts: dict[str, Any], results: Any) -> dict[str, Any]:
+    """The claim that a run takes from an older file: never its own, at most pending."""
+    state, group = older_repository(artifacts, results)
+    if state == "gone" and not artifacts.get("vmedia_repo_created"):
+        # That run removed what it made, so a repository there now is not its concern.
+        group = None
+    return {"vmedia_repo_created": False, "vmedia_repo_pending": group}
 
 
 def incomplete(group: str | None, rows: list[dict[str, Any]]) -> bool:
@@ -468,8 +539,10 @@ def _settle_restored_claim(state: RunState, holders: list[tuple[str, object]]) -
     artifacts = state.artifacts
     recorded = artifacts.vmedia_repo_pending
     if artifacts.vmedia_repo_created:
-        # An older arm could save a claim that names no group.
-        recorded = artifacts.vmedia_vg_uuid or (holders[0][0] if holders else None)
+        recorded = artifacts.vmedia_vg_uuid or ""
+    if recorded == "":
+        # An older file could name no group.
+        recorded = holders[0][0] if holders else None
     held = any(same_resource(recorded, uuid) for uuid, _ in holders)
     artifacts.vmedia_repo_created = False
     artifacts.vmedia_repo_pending = recorded if held else None
@@ -1859,6 +1932,9 @@ async def vmedia_boot_verification(client: Client, state: RunState) -> None:
         reason = _protected_reason(config)
     else:
         reason = await _not_ready(client, state, 20)
+        if not reason and artifacts.vmedia_orig_boot_order:
+            # A new baseline would replace the one that ST22 still has to restore.
+            reason = _EARLIER_MEDIUM
     if reason:
         for name in _skip_names:
             state.skip(20, name, reason)
@@ -2218,7 +2294,7 @@ async def _remove_repository(
 
 def _kept_reason(state: RunState) -> str:
     """Why ST22 deletes no repository."""
-    if state.artifacts.vmedia_repo_pending:
+    if state.artifacts.vmedia_repo_pending is not None:
         return _pending_note(state, "the run cannot show that it made the repository")
     return _CLAIM_KEPT if state.artifacts.vmedia_repo_created else _NOT_OWNED
 
@@ -2257,7 +2333,8 @@ async def vmedia_teardown(client: Client, state: RunState) -> None:
     )
     await _restore_teardown_boot_order(client, state, partition)
     if not artifacts.vios_uuid:
-        if owned or artifacts.vmedia_repo_created or artifacts.vmedia_repo_pending:
+        pending = artifacts.vmedia_repo_pending is not None
+        if owned or artifacts.vmedia_repo_created or pending:
             state.record(
                 22,
                 _TARGET_ROW,

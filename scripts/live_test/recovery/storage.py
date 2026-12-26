@@ -20,7 +20,6 @@ from live_test.arms import (
 from live_test.arms.storage import scsi_adapter_listing
 from live_test.arms.vmedia import (
     _BOOT_BASELINE_STEP,
-    _REPOSITORY_ALREADY_GONE,
     BLANK_PREFIX,
     BOOT_GROUP,
     BOOT_TASKS,
@@ -30,6 +29,7 @@ from live_test.arms.vmedia import (
     REPOSITORY_TASKS,
     _mapping_identity,
     is_run_media_name,
+    older_repository,
 )
 from live_test.recovery.common import Finding, StateUnreadable
 
@@ -278,42 +278,6 @@ _NEVER_IN_CORE = (
 )
 
 
-#: What an ST16 from before #2527 wrote when it dropped the claim of an earlier file: a row
-#: of its own, or in some versions only this note on the create that it skipped.
-_DROPPED_CLAIM_ROW = "hmc_get_media_repository (restored ownership)"
-_DROPPED_CLAIM_NOTE = "a repository read failed"
-
-
-def _older_repository_state(rows: list[tuple[Any, str, dict[str, Any]]]) -> str:
-    """What the rows of an older file show: none, made, gone or unclear.
-
-    A create also passes when the repository was already there, so it proves nothing after
-    an unclear step, or in the first arm, which read nothing before it (#967).
-    """
-    state, read = "none", False
-    for subtask, tool, row in rows:
-        passed, note = row.get("status") == "PASS", row.get("note")
-        gone = passed or note == _REPOSITORY_ALREADY_GONE.reason
-        if tool == "hmc_get_media_repository":
-            read = read or (passed and subtask == 16)
-            if row["tool"] == _DROPPED_CLAIM_ROW:
-                state = "unclear"
-        elif tool not in _REPOSITORY_TOOLS:
-            continue
-        elif note == _DROPPED_CLAIM_NOTE:
-            state = "unclear"
-        elif tool == "hmc_delete_media_repository" and gone:
-            state = "gone"
-        elif row.get("status") == "SKIP":
-            continue
-        elif tool == "hmc_create_media_repository" and passed:
-            proven = state in ("made", "gone") or (state == "none" and read)
-            state = "made" if proven else "unclear"
-        else:
-            state = "unclear"
-    return state
-
-
 def _repository_claim(
     artifacts: dict[str, Any], document: dict[str, Any], damaged: bool
 ) -> tuple[bool, str | None]:
@@ -325,25 +289,10 @@ def _repository_claim(
     created = artifacts.get("vmedia_repo_created")
     if "vmedia_repo_pending" in artifacts:
         return created is True, artifacts["vmedia_repo_pending"]
-    configured = artifacts.get("vg_uuid")
-    claimed = artifacts.get("vmedia_vg_uuid") or configured
-    rows = [
-        (row.get("subtask"), str(row.get("tool", "")).split(" ", 1)[0], row)
-        for row in _media_rows(document)
-        if row.get("subtask") in MEDIA_SUBTASKS
-    ]
-    state = _older_repository_state(rows)
-    # Those runs changed a repository only in the configured group.
-    used = configured or claimed
-    whole = not damaged and without_damaged_rows(document) == document
-    if state == "made" and created and whole and used == claimed:
-        return True, None
-    if state != "none":
-        return False, used or ""
-    # ST16 always left a create row, and recorded the group before it sent the call.
-    ran = [tool for subtask, tool, _ in rows if subtask == 16]
-    interrupted = claimed and ran and "hmc_create_media_repository" not in ran
-    return False, (claimed or "") if created or interrupted else None
+    state, group = older_repository(artifacts, _media_rows(document))
+    damaged = damaged or without_damaged_rows(document) != document
+    proven = state == "made" and not damaged
+    return proven, None if proven else group
 
 
 def _unreadable_claims(record: dict[str, Any]) -> bool:

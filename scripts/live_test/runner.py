@@ -1211,7 +1211,9 @@ def _restore_artifacts_from_results(
             raise TypeError("results hmc identity has the wrong JSON type")
         if saved_hmc != current_hmc:
             raise ValueError("results HMC identity does not match this run")
-        candidate = decode_artifacts(saved["artifacts"])
+        if "vmedia_repo_pending" not in saved_artifacts:
+            saved_artifacts |= vmedia.restored_claim(saved_artifacts, saved["results"])
+        candidate = decode_artifacts(saved_artifacts)
     except (
         OSError,
         UnicodeError,

@@ -1941,16 +1941,18 @@ def _at_call(monkeypatch, hmc, tool: str, number: int, *, reply=None, done=False
     monkeypatch.setattr(runner.RunState, "call", call)
 
 
-def _saved_run(state, hmc, monkeypatch, tmp_path, group: str) -> tuple[int, Path]:
-    """Run *group* as the script does; its exit status (130 for cancelled) and file."""
+def _saved_run(
+    state, hmc, monkeypatch, tmp_path, group: str, task: int | None = None
+) -> tuple[int, Path]:
+    """Run *group*, or *task* on its file; the exit status (130 for cancelled) and file."""
     results = tmp_path / f"test-results-{group}.json"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(runner.evidence, "destination_is_ignored", lambda _path: True)
     monkeypatch.setattr(http_fixture.IsoHttpServer, "start", lambda self, config: None)
     run = runner.main(
-        None,
+        task,
         str(results),
-        group=group,
+        group=None if task else group,
         config=state.config,
         hmc_config=offline_hmc_config(),
     )
@@ -2173,7 +2175,9 @@ async def test_st16_settles_a_restored_claim_in_its_own_group(
         state.artifacts.vmedia_vg_uuid = claim
     else:
         state.artifacts.vmedia_repo_pending = claim
-        pending = pending and claim
+        # An older file can leave the group open, as "" (#2527).
+        pending = pending and (claim if claim is not None else ROOTVG)
+        state.artifacts.vmedia_repo_pending = claim or ""
 
     await _run(state, 16)
 
@@ -2209,6 +2213,7 @@ async def test_an_interrupted_st16_keeps_the_group_of_recorded_media(
         ({}, "did not create the repository"),
         ({"vmedia_repo_created": True}, "could not be confirmed"),
         ({"vmedia_repo_pending": CONFIGURED_VG}, "may be the run's"),
+        ({"vmedia_repo_pending": ""}, "<each volume group of the VIOS>"),
     ],
 )
 async def test_st22_says_why_it_kept_the_repository(arm, record, reason):
@@ -2247,6 +2252,67 @@ def test_recovery_reads_an_interrupted_repository_change(
     assert ("media repository left" in report) is (tool == DELETE and not done)
     assert ("delete-media-repo" in report) is (tool == DELETE and not done)
     assert ("media repository unconfirmed" in report) is (tool == CREATE and done)
+
+
+@pytest.mark.parametrize("record", [{}, {"vmedia_repo_created": True}])
+def test_subtask_22_keeps_the_doubt_about_an_older_repository(
+    arm, monkeypatch, tmp_path, capsys, record
+):
+    """The rows that show it are not in the file that subtask 22 writes."""
+    state, hmc = arm
+    _without_repository(hmc)
+    reply = ("FAIL", _failure("HMCError: HTTP 500"))
+    _at_call(monkeypatch, hmc, CREATE, 1, reply=reply, done=True)
+    _, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+    saved = json.loads(results.read_text())
+    saved["artifacts"] |= {"vmedia_vg_uuid": None} | record
+    del saved["artifacts"]["vmedia_repo_pending"]
+    saved["run"]["group"] = "vmedia"
+    results.write_text(json.dumps(saved))
+
+    for _ in range(2):
+        code, report = _recovered(hmc, monkeypatch, results, capsys)
+        assert code == 1 and "media repository unconfirmed" in report
+        assert "delete-media-repo" not in report
+        _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
+    assert hmc.repository_vg == CONFIGURED_VG
+    hmc.repository_vg = None
+    assert _recovered(hmc, monkeypatch, results, capsys)[0] == 0
+
+
+def test_a_boot_group_that_skips_its_boot_fails_without_a_failed_row(
+    with_iso, monkeypatch, tmp_path
+):
+    state, hmc = with_iso
+    _at_call(monkeypatch, hmc, "hmc_upload_iso", 1, done=True)
+    assert _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)[0] == 130
+
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)
+
+    rows = json.loads(results.read_text())["results"]
+    assert status == 1 and not [row for row in rows if row["status"] == "FAIL"]
+
+
+@pytest.mark.asyncio
+async def test_st20_never_replaces_a_boot_order_that_is_not_restored(with_iso):
+    state, hmc = with_iso
+    await _run(state, 16)
+    state.artifacts.vmedia_orig_boot_order = [BOOT_LAN]
+
+    await _run(state, 20)
+
+    assert state.artifacts.vmedia_orig_boot_order == [BOOT_LAN]
+    assert _mutations(hmc) == []
+    notes = {row["note"] for row in state.results if row["subtask"] == 20}
+    assert len(notes) == 1 and "boot order of an earlier" in notes.pop()
+
+
+@pytest.mark.asyncio
+async def test_st22_reports_a_pending_repository_without_a_vios(arm):
+    state, _hmc = arm
+    state.artifacts.vmedia_repo_pending = CONFIGURED_VG
+    await _run(state, 22)
+    assert "names no VIOS" in str(_manual(state))
 
 
 @pytest.mark.parametrize(

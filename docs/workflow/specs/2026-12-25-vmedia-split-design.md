@@ -51,9 +51,11 @@ new artifact that names a volume group whose repository may be the run's.
 - ST16 settles a restored claim by the last two rows in both of its forms, read-only and creating,
   before it records the group it found. So a claim never moves to a repository in another group. A claim that
   names no group becomes a pending mark on the first group that holds a repository.
-- A file saved before this change may hold a claim on a create that failed. When a run restores
-  it, the claim becomes a pending mark, so ST22 does not delete on it. Its SKIP row and the guide
-  give the steps by hand.
+- A file saved before this change may hold a claim on a create that failed, or rows alone that
+  show a doubt. When a run restores it, the rule for older files below decides, and any claim or
+  doubt becomes a pending mark. So ST22 does not delete on it, and the file that ST22 writes keeps
+  it. An empty mark stands for a group that the file does not name. A run that deleted its own
+  repository leaves no mark. The SKIP row and the guide give the steps by hand.
 - ST17 deletes only a repository that it still claims. It stops at the first failed create or
   delete, and when it cannot confirm that the small repository is gone. The steps it did not reach
   are SKIP rows. When it stops with no claim it clears the volume group, so ST18 to ST20 skip.
@@ -72,13 +74,14 @@ steps, and every step of ST71, stay as they are.
 
 ST20 sets a new artifact, `vmedia_powered_on`, before it calls power-on and clears it when the
 power-off after the test passes. Today an interrupted power-on call leaves no row, and recovery
-does not look at the partition. The saved boot order is already recorded before its write. A later
+does not look at the partition. ST20 does not start while a saved boot order is not restored,
+because its new baseline would replace the saved one. The saved boot order is already recorded before its write. A later
 run does not restore the power record, as it restores no power-on row today; the first recovery
 and the operator's copy of the file carry it.
 
 ## Recovery
 
-One function decides whether a repository is the run's. A file with the `vmedia_repo_pending` key
+One function in the arm judges the rows of an older file, for recovery and for a restore. A file with the `vmedia_repo_pending` key
 is judged by its artifacts alone. An older file is judged by its rows, as the next section says.
 
 - Claimed and present: `media repository left` with its commands, as today.

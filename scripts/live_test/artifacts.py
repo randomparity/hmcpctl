@@ -155,14 +155,6 @@ def decode_artifacts(value: Any) -> LiveTestArtifacts:
         raise TypeError("ST42 checkpoint must be an object")
     if not isinstance(parsed["st42_connection"], dict):
         raise TypeError("ST42 connection must be an object")
-    if (
-        "vmedia_repo_pending" not in parsed
-        and parsed.get("vmedia_repo_created") is True
-        and parsed.get("vmedia_vg_uuid")
-    ):
-        # Before #2527 a create that failed could leave a claim too, so none is trusted.
-        parsed["vmedia_repo_created"] = False
-        parsed["vmedia_repo_pending"] = parsed["vmedia_vg_uuid"]
     # Likewise a document written before the vios-backup arm (#1349) existed, or
     # before the vmedia arm tracked its repository and medium (#1347).
     for name in (*_VIOS_BACKUP_ARTIFACTS, *_VMEDIA_REPOSITORY_ARTIFACTS):

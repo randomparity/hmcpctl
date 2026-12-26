@@ -5046,16 +5046,31 @@ def test_an_older_claim_restores_as_a_repository_to_inspect(tmp_path):
     document = _result_document(config, hmc_config, artifacts)
     results = tmp_path / "test-results-round2.json"
     restored = []
-    for older in (False, True):
-        if older:
-            del document["artifacts"]["vmedia_repo_pending"]
+    made = [
+        {"subtask": 16, "tool": f"{tool}_media_repository", "status": "PASS"}
+        for tool in ("hmc_get", "hmc_create", "hmc_delete")
+    ]
+    older: list[tuple[dict, list]] = [
+        ({}, []),
+        ({"vmedia_vg_uuid": None, "vg_uuid": "vg-2"}, []),
+        ({"vmedia_vg_uuid": None, "vg_uuid": None}, []),
+        # Its rows alone show a create that no claim followed, then its delete.
+        ({"vmedia_repo_created": False, "vg_uuid": "vg-2"}, made[:2]),
+        ({"vmedia_repo_created": False, "vg_uuid": "vg-2"}, made),
+    ]
+    for change, rows in [({}, []), *older]:
+        if restored:
+            document["artifacts"].pop("vmedia_repo_pending", None)
+        document["artifacts"] |= change
+        document["results"] = rows
         results.write_text(json.dumps(document))
         state = runner.RunState(config=config)
         assert runner._restore_artifacts_from_results(state, hmc_config, str(results))
         record = state.artifacts
         assert not record.vmedia_powered_on  # It belongs to one run, as its row does.
         restored.append((record.vmedia_repo_created, record.vmedia_repo_pending))
-    assert restored == [(True, None), (False, "vg-1")]
+    pending = ["vg-1", "vg-2", "", "vg-2", None]
+    assert restored == [(True, None), *((False, group) for group in pending)]
 
 
 @pytest.mark.parametrize("name", ["vmedia_repo_created", "vmedia_powered_on"])
