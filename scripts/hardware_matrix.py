@@ -1159,7 +1159,11 @@ def qualify(
             value["group"] != lpar_power.GROUP,
             "full lpar-power cannot qualify a release",
         )
-        require(value["group"] != vmedia.GROUP, "full vmedia cannot qualify a release")
+        require(
+            value["group"]
+            not in (vmedia.GROUP, vmedia.REPOSITORY_GROUP, vmedia.BOOT_GROUP),
+            f"{value['group']} cannot qualify a release",
+        )
         arm = {
             ROUND2_CORE: "round2",
             lpar_power.CORE_GROUP: lpar_power.GROUP,

@@ -464,20 +464,19 @@ def test_a_set_target_is_checked_for_each_selection_that_runs_st2(
     assert "SENTINEL" not in output
 
 
-def test_the_vmedia_verdict_names_each_change_it_makes(workspace, monkeypatch, capsys):
-    """#1347. The arm works inside an existing repository and removes only its own media."""
+def test_the_repository_verdict_names_each_change_it_makes(
+    workspace, monkeypatch, capsys
+):
+    """#2527. It creates and deletes only its own repository."""
     (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
     _credentials(monkeypatch)
 
-    assert preflight.main(["--group", "vmedia", "--skip-hardware"]) == 0
+    assert preflight.main(["--group", "vmedia-repository", "--skip-hardware"]) == 0
 
     output = capsys.readouterr().out
     assert "RUNNABLE" in output
-    assert "only when the VIOS has none" in output
-    assert "hmcpctl_live_<8 hex>" in output
-    assert "only while Not Activated" in output
-    assert "only when that file exists" in output
-    assert "no other medium or mapping is unmounted or deleted" in output
+    assert "only when the VIOS has none" in " ".join(output.split())
+    assert "no medium, mapping, boot order or power state" in output
 
 
 def test_the_vmedia_media_change_verdict_names_each_change_it_makes(
@@ -590,10 +589,11 @@ def test_the_release_power_verdict_names_one_partition_and_no_vios_change(
         (True, "lp-R3", r"SKIP\b.*LIVE_TEST_PROTECTED_LPAR_NAMES"),
     ],
 )
-def test_the_release_media_verdict_agrees_with_the_arm(
-    workspace, monkeypatch, capsys, iso, protected, expected
+@pytest.mark.parametrize("group", ["vmedia-core", "vmedia-boot"])
+def test_the_iso_media_verdict_agrees_with_the_arm(
+    workspace, monkeypatch, capsys, group, iso, protected, expected
 ):
-    """#2526. The arm refuses the same settings before its first write."""
+    """#2526, #2527. The arm refuses the same settings before its first write."""
     settings = {
         "LIVE_TEST_ISO_PATH": "live.iso",
         "LIVE_TEST_LPAR_NAME": "lp-R3",
@@ -604,11 +604,14 @@ def test_the_release_media_verdict_agrees_with_the_arm(
         (workspace / "live.iso").write_bytes(b"iso")
     _credentials(monkeypatch)
 
-    assert preflight.main(["--group", "vmedia-core", "--skip-hardware"]) == 0
+    assert preflight.main(["--group", group, "--skip-hardware"]) == 0
 
     output = capsys.readouterr().out
-    assert re.search(rf"^\s*vmedia-core\s+{expected}", output, re.MULTILINE)
-    if expected.startswith("RUNNABLE"):
+    assert re.search(rf"^\s*{group}\s+{expected}", output, re.MULTILINE)
+    if expected.startswith("RUNNABLE") and group == "vmedia-boot":
+        assert "powered on and left powered off" in " ".join(output.split())
+        assert "never created, resized or deleted" in output
+    elif expected.startswith("RUNNABLE"):
         assert "one blank 1 GiB medium hmcpctl_live_<8 hex>" in output
         assert "never created, resized or deleted" in output
         assert "no power" in output and "boot test" not in output
@@ -1836,7 +1839,7 @@ def test_output_refusal_names_eligible_packet_routes(capsys):
     [
         None,
         "all",
-        "vmedia",
+        "vmedia-boot",
         "provision-boot",
         "native-ubuntu-boot-started",
         "native-rocky-boot-started",
@@ -1867,7 +1870,7 @@ def test_iso_bind_operator_file_requires_a_value(
     monkeypatch.setattr(
         preflight, "_probe_environment", lambda *_a: pytest.fail("probed hardware")
     )
-    assert preflight.main(["--group", "vmedia"]) == 1
+    assert preflight.main(["--group", "vmedia-boot"]) == 1
     assert "LIVE_TEST_ISO_BIND_HOST" in capsys.readouterr().out
 
 
@@ -1894,8 +1897,8 @@ def test_iso_bind_does_not_gate_a_nonserving_selection(workspace, monkeypatch):
         ),
         (["--group", "sriov"], "SYSTEM_NAME LPAR_NAME SRIOV_PROFILE_NAME"),
         (
-            ["--group", "vmedia"],
-            "SYSTEM_NAME LPAR_NAME PROTECTED_LPAR_NAMES VDISK_VOLUME_GROUP_NAME ISO_PATH ISO_MEDIA_NAME ISO_ADVERTISED_HOST",
+            ["--group", "vmedia-repository"],
+            "SYSTEM_NAME LPAR_NAME PROTECTED_LPAR_NAMES VDISK_VOLUME_GROUP_NAME ISO_MEDIA_NAME",
         ),
         (
             [],
