@@ -12,6 +12,7 @@ from hmcpctl.errors import HMCError
 from live_test import network_mappings, network_native, network_rest
 from live_test.arms import network
 from live_test.observation import CallFailure
+from live_test.results import field
 
 from . import network_labels
 from .common import Finding, StateUnreadable
@@ -74,7 +75,7 @@ def _rest_observation(row: Any) -> bool:
     )
 
 
-_READS = "baseline|after delete|final"
+_READS = "baseline|after add|after delete|final"
 _LABEL_READS = (
     "baseline|before remove|final|after "
     "(?:set|absent port|remove|restore|create|duplicate|rename|group remove)"
@@ -283,7 +284,9 @@ def _scsi_listing(system: str) -> str:
     )
 
 
-def _listing_read(kind: str, status: object, data: object) -> bool:
+def _listing_read(
+    kind: str, status: object, data: object, added: tuple[str, str] | None = None
+) -> bool:
     """Whether a native listing was read. Raises BadListing when it is bad."""
     if status == "FAIL" and isinstance(data, str):
         if network_native.refused(data):
@@ -300,7 +303,7 @@ def _listing_read(kind: str, status: object, data: object) -> bool:
             if isinstance(text, str)
             else None
         )
-    network_native.checked(data)
+    network_native.checked(data, added)
     return True
 
 
@@ -308,12 +311,28 @@ def _joined(lines: list) -> str | None:
     return "".join(lines) if all(isinstance(line, str) for line in lines) else None
 
 
+def _after_add(row: dict) -> bool:
+    return str(row.get("tool")).endswith(", after add)")
+
+
+def _added(inputs: NetworkInputs, kind: str | None) -> tuple[str, str] | None:
+    """The partition and slot of the adapter that ST9's saved creation reply names."""
+    for row in inputs.rest_reads:
+        if row["tool"].endswith("(paired)") and _ADDS.get(row["tool"]) == kind:
+            fields = field(row.get("data"), "Resource") or row.get("data")
+            slot = network._client_number(field(fields, "VirtualSlotNumber"))
+            return inputs.lpar_name, slot or ""
+    return None
+
+
 def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
     """What is wrong with each saved native row, by the check the arm makes."""
     whole = [
         text
         for row in inputs.native_reads
-        if _native_kind(row) == network_rest.SCSI and isinstance(row.get("data"), list)
+        if _native_kind(row) == network_rest.SCSI
+        and isinstance(row.get("data"), list)
+        and not _after_add(row)
         if (text := _joined(row["data"])) is not None
     ]
     whole.extend(fresh)
@@ -329,12 +348,15 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
                 and isinstance(data, str)
                 and len(data) >= _TEXT_LIMIT
             ):
-                data = next((text for text in whole if text.startswith(data)), None)
+                # The arm saves the listing after an add whole. No other copy shows it.
+                copies = [] if _after_add(row) else whole
+                data = next((text for text in copies if text.startswith(data)), None)
                 if data is None:
                     raise network_native.BadListing(
                         "cut by the recorder, no matching whole copy"
                     )
-            _listing_read(kind, status, data)
+            own = _added(inputs, kind) if _after_add(row) else None
+            _listing_read(kind, status, data, own)
         except network_native.BadListing as error:
             number = inputs.history.index(row) + 1
             title = str(row.get("tool"))[:80]
@@ -344,8 +366,11 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
 
 def _never_listed(inputs: NetworkInputs, kind: str) -> bool:
     """ST9 could not list this kind either, and REST covers the partition's own."""
+    # A read after an add follows a baseline read that passed, so it adds nothing.
     statuses = [
-        row.get("status") for row in inputs.native_reads if _native_kind(row) == kind
+        row.get("status")
+        for row in inputs.native_reads
+        if _native_kind(row) == kind and not _after_add(row)
     ]
     return bool(statuses) and set(statuses) == {"FAIL"} and kind in inputs.adapters
 

@@ -38,6 +38,7 @@ from live_test import (
     network_labels,
     network_mappings,
     network_native,
+    network_pairing,
     network_rest,
     network_target,
 )
@@ -535,24 +536,6 @@ def _server_rows(
     )
 
 
-def _server_slot(servers: Iterable[tuple[str, ...]], lpar_id: str) -> str | None:
-    """The lowest server slot assigned to the test partition, or None.
-
-    A slot open to any partition could be serving another client, so it is never
-    used (orchestrator ruling, 2026-10-06).
-    """
-    index = {name: i for i, name in enumerate(_SCSI_FIELDS.split(","))}
-    slots = sorted(
-        (
-            row[index["slot_num"]]
-            for row in servers
-            if row[index["remote_lpar_id"]] == lpar_id
-        ),
-        key=lambda slot: as_int(slot) or 0,
-    )
-    return slots[0] if slots else None
-
-
 #: The fields that place a client adapter on a partition, slot, VLAN and server.
 _PLACEMENT_FIELDS = (
     "VirtualSlotNumber",
@@ -627,27 +610,6 @@ def _local_partition_matches(
         return True
     reported = _client_number(resource["LocalPartitionID"])
     return reported not in {None, "0"} and (lpar_id is None or reported == lpar_id)
-
-
-def _can_report_missing_slot(
-    rows: Sequence[Mapping[str, str]],
-    clients: Listing,
-    boundary: _Boundary,
-    *,
-    lpar: str,
-) -> bool:
-    """Require readable inventory before attributing an optional skip."""
-    return (
-        boundary.vios_id != boundary.lpar_id
-        and _virtual_slots_consistent(
-            rows,
-            known_partitions=(
-                (boundary.vios_id, boundary.vios),
-                (boundary.lpar_id, lpar),
-            ),
-        )
-        and _local_adapters(clients, boundary.lpar_id)
-    )
 
 
 def _network_keys(snapshot: Mapping[str, object] | None) -> dict[str, str] | None:
@@ -757,34 +719,6 @@ def _network_fixture(
         as_int(_network_text(resource.get("PortVLANID"))) != vlan
         or as_int(_network_text(resource.get("VirtualSwitchID"))) != switch
     ):
-        return None
-    return keys[wanted]
-
-
-def _storage_fixture(
-    listed: Listing | None,
-    baseline: Adapters,
-    response: Mapping,
-    adapter_type: str,
-    pairing: tuple[str, str],
-) -> str | None:
-    """Return the wire UUID only for one new paired client and an unchanged baseline.
-
-    The REST boundary has already checked the owners, slots, kinds and UUIDs
-    on both the creation response and the complete listing.
-    """
-    if listed is None:
-        return None
-    wanted = resource_uuid_key(response["UUID"])
-    keys = {resource_uuid_key(raw): raw for raw in listed}
-    if wanted in baseline or set(keys) != set(baseline) | {wanted}:
-        return None
-    if not baseline.items() <= storage_placements(listed).items():
-        return None
-    fields = ("VirtualSlotNumber", *_REMOTE_FIELDS[adapter_type])
-    found = tuple(_client_number(listed[keys[wanted]].get(field)) for field in fields)
-    claimed = tuple(_client_number(response["Resource"][field]) for field in fields)
-    if found != claimed or found[1:] != pairing:
         return None
     return keys[wanted]
 
@@ -1117,7 +1051,7 @@ class _Arm:
                 networks[key] += (_switch_reading(resource, kind, self.bound),)
         return networks
 
-    async def adapters(self, adapter_type: str, label: str) -> Listing | None:
+    async def adapter_data(self, adapter_type: str, label: str) -> Any:
         ethernet = adapter_type == _ETHERNET
         result = await self.state.call(
             self.client,
@@ -1126,11 +1060,20 @@ class _Arm:
             adapter_type=adapter_type,
             system_name_or_uuid=self.frame if ethernet else self.system,
         )
-        data = self.data(f"{adapter_type}, {label}", "hmc_list_adapters", result)
+        return self.data(f"{adapter_type}, {label}", "hmc_list_adapters", result)
+
+    def storage_listing(self, adapter_type: str, data: object) -> Listing:
+        """The checked REST listing. Raises ValueError with what is wrong."""
+        if data is None:
+            raise ValueError("the REST listing failed")
+        return network_rest.adapters(data, adapter_type, self.owners)
+
+    async def adapters(self, adapter_type: str, label: str) -> Listing | None:
+        data = await self.adapter_data(adapter_type, label)
         if adapter_type not in _REMOTE_FIELDS:
             return _by_uuid(data)
         try:
-            return network_rest.adapters(data, adapter_type, self.owners)
+            return self.storage_listing(adapter_type, data)
         except ValueError:
             return None
 
@@ -1210,7 +1153,11 @@ class _Arm:
         )
 
     async def scsi_rows(
-        self, label: str, *, keep_lines: bool = False
+        self,
+        label: str,
+        *,
+        keep_lines: bool = False,
+        added: tuple[str, str] | None = None,
     ) -> list[dict[str, str]] | None:
         """The vSCSI listing; None when its read failed. Raises BadListing."""
         status, data = await self.state.call(
@@ -1222,7 +1169,7 @@ class _Arm:
         rows, bad = None, None
         if status == "PASS" and isinstance(data, str):
             try:
-                rows = network_native.checked(_csv_rows(data, _SCSI_FIELDS))
+                rows = network_native.checked(_csv_rows(data, _SCSI_FIELDS), added)
             except network_native.BadListing as error:
                 bad = error
             if keep_lines or bad:
@@ -1234,17 +1181,18 @@ class _Arm:
         return rows
 
     async def slot_inventory(
-        self, adapter_type: str, label: str
+        self, adapter_type: str, label: str, added: tuple[str, str] | None = None
     ) -> list[dict[str, str]] | None:
         """One kind's native listing; None when its read failed. Raises BadListing."""
         if adapter_type == "VirtualSCSIClientAdapter":
-            return await self.scsi_rows(label)
+            # Recovery finds no other copy of the listing after an add.
+            return await self.scsi_rows(label, keep_lines=bool(added), added=added)
         status, data = await self.state.call(
             self.client, "hmc_list_fc_ports", system_name_or_uuid=self.system
         )
         self.note(f"vFC adapters, {label}", "hmc_list_fc_ports", (status, data))
         if status == "PASS":
-            return network_native.checked(data)
+            return network_native.checked(data, added)
         if isinstance(data, CallFailure) and network_native.refused(data.message):
             raise network_native.BadListing(data.message)
         return None
@@ -1270,6 +1218,25 @@ class _Arm:
         except network_native.BadListing:
             return None
         return None if rows is None else _server_rows(rows, vios_id)
+
+    def compare(
+        self,
+        adapter_type: str,
+        boundary: _Boundary,
+        rows: list[dict[str, str]],
+        listed: Listing,
+    ) -> network_pairing.Agreed:
+        """What the native and the REST listing agree on. Raises Disagreement."""
+        if self.owners is None:
+            raise network_pairing.Disagreement("no REST owner inventory")
+        return network_pairing.compare(
+            adapter_type,
+            self.owners,
+            (boundary.lpar_id, self.lpar),
+            (boundary.vios_id, boundary.vios),
+            rows,
+            listed,
+        )
 
     async def mappings(self, boundary: _Boundary, tool: str) -> bool:
         try:
@@ -1992,8 +1959,8 @@ class _Arm:
 
     async def client_baseline(
         self, adapter_type: str, boundary: _Boundary
-    ) -> tuple[frozenset[tuple[str, ...]], Adapters, str] | None:
-        """Require a stable mapping inventory before returning the adapters and slot."""
+    ) -> tuple[frozenset[tuple[str, ...]], Adapters, network_pairing.Agreed] | None:
+        """Require a stable mapping inventory and two listings that agree."""
         rows = await self.selectable(self.slot_inventory(adapter_type, "baseline"))
         listed = await self.adapters(adapter_type, "baseline")
         if not await self.mappings(boundary, network_mappings.BASELINE):
@@ -2008,14 +1975,15 @@ class _Arm:
         if rows is None or listed is None:
             self.skip(f"{adapter_type} round trip", "the baseline could not be read")
             return None
+        try:
+            before = self.compare(adapter_type, boundary, rows, listed)
+        except network_pairing.Disagreement as error:
+            self.manual(
+                f"{self.lpar}'s {adapter_type} listings disagree: {error}",
+                "compare the REST and native adapters; no adapter was created",
+            )
         servers = _server_rows(rows, boundary.vios_id)
-        slot = _server_slot(servers, boundary.lpar_id)
-        if slot is None:
-            if not _can_report_missing_slot(rows, listed, boundary, lpar=self.lpar):
-                self.skip(
-                    f"{adapter_type} round trip", "the baseline could not be read"
-                )
-                return None
+        if before.slot is None:
             tool = (
                 "hmc_add_vscsi_adapter"
                 if adapter_type == "VirtualSCSIClientAdapter"
@@ -2027,11 +1995,6 @@ class _Arm:
                 f"{self.lpar} (gap: slots open to any partition are not used)",
             )
             return None
-        if not _local_adapters(listed, boundary.lpar_id):
-            self.manual(
-                f"{self.lpar}'s {adapter_type} slots or partition IDs are inconsistent",
-                "inspect the baseline; no adapter was created",
-            )
         occupied = _client_number(boundary.used_slot)
         if (
             adapter_type == "VirtualSCSIClientAdapter"
@@ -2055,7 +2018,7 @@ class _Arm:
             lambda: self.placements(adapter_type, "final"),
             clients,
         )
-        return servers, clients, slot
+        return servers, clients, before
 
     async def add_client(
         self,
@@ -2118,36 +2081,42 @@ class _Arm:
         return status == "REFUSED" and after == clients
 
     async def paired_fixture(
-        self, adapter_type: str, boundary: _Boundary, slot: str, baseline: Adapters
-    ) -> tuple[str, list[Mapping[str, object]] | None, bool, str | None]:
+        self,
+        adapter_type: str,
+        boundary: _Boundary,
+        before: network_pairing.Agreed,
+        baseline: Adapters,
+    ) -> tuple[str, list[Mapping[str, object]] | None, Listing | None, str | None]:
         """Add the paired client, then delete only that verified fixture, once.
 
-        Returns the add status, the fixture as listed after the add, whether the set
-        reads back equal to the baseline, and why custody stopped (None if it did not).
-        Nothing in the round trip mutates between the post-add read and the delete.
+        Returns the add status, the fixture as listed after the add, the last listing if
+        it equals the baseline, and why custody stopped (None if it did not).
+        Nothing in the round trip mutates between the post-add reads and the delete.
         """
+        slot = before.slot or ""
         added, response = await self.add_client("paired", adapter_type, boundary, slot)
         identity = response.get("UUID") if isinstance(response, Mapping) else None
         unproven = (
             f"{adapter_type} create (its response claimed UUID {identity or 'none'}; "
-            "ownership not proven): creation identity or pairing is unverified"
+            "ownership not proven)"
         )
-        after = await self.adapters(adapter_type, "after add")
+        data = await self.adapter_data(adapter_type, "after add")
         try:
-            if self.owners is None:
-                raise ValueError("Missing REST owner inventory")
+            if added != "PASS" or self.owners is None:
+                raise ValueError("the add failed")
+            after = self.storage_listing(adapter_type, data)
             created = network_rest.created(response, adapter_type, self.owners)
-        except ValueError:
-            return added, None, False, unproven
-        fixture = _storage_fixture(
-            after,
-            baseline,
-            created,
-            adapter_type,
-            (boundary.vios_id, slot),
-        )
-        if added != "PASS" or after is None or fixture is None:
-            return added, None, False, unproven
+            new = self.lpar, created["Resource"]["VirtualSlotNumber"]
+            rows = await self.slot_inventory(adapter_type, "after add", new)
+            if rows is None:
+                raise ValueError("the native listing after the add failed")
+            agreed = self.compare(adapter_type, boundary, rows, after)
+            server = boundary.vios_id, slot
+            fixture = network_pairing.added(
+                adapter_type, before, agreed, created, server
+            )
+        except ValueError as error:
+            return added, None, None, f"{unproven}: {error}"
         result = await self.state.call(
             self.client,
             "hmc_delete_adapter",
@@ -2159,38 +2128,67 @@ class _Arm:
         accepted = (
             self.note("verified fixture delete", "hmc_delete_adapter", result) == "PASS"
         )
-        final = await self.placements(adapter_type, "after verified fixture delete")
-        restored = final == baseline
-        if accepted and restored:
-            return added, [after[fixture]], True, None
+        data = await self.adapter_data(adapter_type, "after verified fixture delete")
+        final, problem = None, "the delete failed"
+        try:
+            listed = self.storage_listing(adapter_type, data)
+            if storage_placements(listed) != baseline:
+                raise ValueError("the REST adapters differ from the baseline")
+            final = listed
+        except ValueError as error:
+            problem = str(error)
+        if accepted and final is not None:
+            return added, [after[fixture]], final, None
         unconfirmed = (
             f"{adapter_type} verified fixture {fixture}: deletion or restoration "
-            "is unconfirmed"
+            f"is unconfirmed: {problem}"
         )
-        return added, [after[fixture]], restored, unconfirmed
+        return added, [after[fixture]], final, unconfirmed
+
+    async def native_side_change(
+        self,
+        adapter_type: str,
+        boundary: _Boundary,
+        found: tuple[frozenset[tuple[str, ...]], Adapters, network_pairing.Agreed],
+        final: Listing | None,
+    ) -> str | None:
+        """How the VIOS's rows, or any restored listing, differ from the baseline."""
+        servers, _, before = found
+        try:
+            rows = await self.slot_inventory(adapter_type, "after delete")
+            if rows is None:
+                raise ValueError("the native listing failed")
+            if _server_rows(rows, boundary.vios_id) != servers:
+                raise ValueError("the server adapters differ from the baseline")
+            if (
+                final is not None
+                and self.compare(adapter_type, boundary, rows, final) != before
+            ):
+                raise ValueError("the client adapters differ from the baseline")
+        except ValueError as error:
+            return str(error)
+        return None
 
     async def client_round_trip(self, adapter_type: str, boundary: _Boundary) -> None:
         found = await self.client_baseline(adapter_type, boundary)
         if found is None:
             return
-        servers, clients, slot = found
-        if self.owners is None:
-            self.manual("REST owners unavailable", "inspect both partition inventories")
+        _, clients, before = found
+        slot = before.slot or ""
         collision_refused = await self.slot_collision(
             adapter_type, boundary, slot, clients
         )
-        added, new, restored = "SKIP", None, False
+        added, new, final = "SKIP", None, None
         stop = f"{adapter_type} slot collision was not cleanly refused"
         if collision_refused is not False:
-            added, new, restored, stop = await self.paired_fixture(
-                adapter_type, boundary, slot, clients
+            added, new, final, stop = await self.paired_fixture(
+                adapter_type, boundary, before, clients
             )
-        servers_after = await self.server_rows(
-            adapter_type, boundary.vios_id, "after delete"
-        )
-        vios_side = servers_after == servers
-        if vios_side:
-            vios_side = await self.mappings(boundary, network_mappings.AFTER)
+        restored = final is not None
+        change = await self.native_side_change(adapter_type, boundary, found, final)
+        if change is None and not await self.mappings(boundary, network_mappings.AFTER):
+            change = "the mappings failed to read or differ from the baseline"
+        vios_side = change is None
         cleanup = "passed" if restored and vios_side else "failed"
         fields = _REMOTE_FIELDS[adapter_type]
         pairing = (boundary.vios_id, slot)
@@ -2226,7 +2224,8 @@ class _Arm:
             )
         if not vios_side:
             self.manual(
-                f"{boundary.vios}'s server adapters or {self.lpar}'s mappings changed",
+                f"{boundary.vios}'s server adapters, or {self.lpar}'s native client "
+                f"adapters or mappings, changed: {change}",
                 f"compare lshwres -r virtualio --level lpar on {boundary.vios} "
                 "with the baseline rows in the results document",
             )

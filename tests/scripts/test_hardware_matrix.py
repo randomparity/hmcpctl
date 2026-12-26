@@ -1077,7 +1077,9 @@ def _write_recorded_state(root, sha, state, group):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["empty", "unpaired", "foreign", "duplicate_slot", "duplicate_mapping"]
+    "case",
+    ["empty", "unpaired", "foreign", "duplicate_slot", "duplicate_mapping"]
+    + ["no_server", "other_vios"],
 )
 @pytest.mark.parametrize(
     ("adapter_type", "servers", "operation"),
@@ -1129,11 +1131,38 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
                 "Resource": {"VirtualSlotNumber": "031"},
             }
         )
+    other_vios = "00000009-abcd-4ef0-8abc-000000000009"
+    if case in {"no_server", "other_vios"} and operation:
+        # Both listings show the client; its server slot is absent or on another VIOS.
+        peer = "1" if case == "no_server" else "2"
+        lines = [f"{state.config.lp3_name},3,31,client,{peer},9"]
+        lines += ["vios-B,2,9,server,3,31"] * (peer == "2")
+        fields = network._SCSI_FIELDS.split(",")
+        servers = [dict(zip(fields, line.split(","), strict=True)) for line in lines]
+        if adapter_type == network.network_rest.SCSI:
+            servers = "".join(f"{line}\n" for line in lines)
+        number, slot = network.network_rest.REMOTE_FIELDS[adapter_type]
+        uuid = storage.VIOS if peer == "1" else other_vios
+        link = f"/rest/api/uom/ManagedSystem/{storage.SYSTEM}/VirtualIOServer/{uuid}"
+        ends = {number: peer, slot: "9", "ConnectingPartition": {"href": link}}
+        resource = {"VirtualSlotNumber": "31", "LocalPartitionID": "3", **ends}
+        clients = [
+            {"UUID": "11111111-1111-4111-8111-111111111111", "Resource": resource}
+        ]
     state.call = AsyncMock(side_effect=[("PASS", servers), ("PASS", clients)])
     arm = network._Arm(None, state)
     arm.system_uuid = storage.SYSTEM
     arm.lpar_uuid = "00000004-abcd-4ef0-8abc-000000000004"
     scope = network._Boundary("3", "example", "1")
+    arm.owners = network.network_rest.Owners(
+        arm.system,
+        arm.system_uuid,
+        arm.lpar_uuid,
+        3,
+        {1: storage.VIOS, 2: other_vios},
+        set(),
+        {1: scope.vios, 2: "vios-B"},
+    )
     xml = storage.optical_inventory(storage.VIOS, "other", arm.lpar_uuid)
     entry = DET.fromstring(xml)
     node = entry.find("{*}content/{*}VirtualIOServer")
@@ -1162,7 +1191,7 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
         lambda **kwargs: offline_hmc_config(verify_ssl=True),
     )
     malformed = operation is None
-    if case in {"duplicate_slot", "foreign", "duplicate_mapping"}:
+    if case in {"unpaired", "duplicate_slot", "foreign", "duplicate_mapping"}:
         operation = None
     if malformed:
         with pytest.raises(network._Stop, match="bad native adapter listing"):
@@ -1176,6 +1205,11 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
         assert state.results[-1]["status"] == "FAIL"
         assert "MANUAL RECOVERY REQUIRED" in state.results[-1]["data"]
         expected = ["FAIL", "FAIL"]
+    elif operation is None:
+        reason = "listings disagree|identity is unavailable"
+        with pytest.raises(network._Stop, match=reason):
+            await arm.client_round_trip(adapter_type, scope)
+        expected = ["FAIL"]
     else:
         await arm.client_round_trip(adapter_type, scope)
         assert len(arm.mapping_baseline["mappings"]) == 2
