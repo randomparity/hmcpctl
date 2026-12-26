@@ -118,7 +118,8 @@ recorder cut, and reports it if it is itself cut. Exit codes for clean files sta
   round trip. No entry point, permission or persisted format is added.
 - **Actor:** the HMC, trusted to authenticate but not to give consistent rows.
 - **Control:** both readers' checks, then this rule, before each paired create and delete.
-  Messages hold slot and partition numbers, not port values.
+  The rule's own messages hold slot and partition numbers, not port values. A reader's message
+  can quote a malformed field, so a manual row is private, like every results row.
 - **Out of scope:** a hostile HMC whose two listings agree on a false state.
 
 ## Success

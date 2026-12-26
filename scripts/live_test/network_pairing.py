@@ -98,7 +98,7 @@ def _ports_unshared(adapters: Mapping[str, Adapter], client: str, rows: Rows) ->
         port
         for row in rows
         if row["lpar_id"] != client
-        if len(pair := (row.get("wwpns") or "").casefold().split(",")) == 2
+        if len(pair := _native_ports(row.get("wwpns") or None)) == 2
         for port in pair
     }
     if len(set(ours)) != len(ours) or foreign.intersection(ours):

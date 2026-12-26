@@ -242,6 +242,7 @@ def _faults(kind):
         faults["ports"] = ("native", r"\w{16},\w{16}\Z", f"{'c' * 16},{'d' * 16}")
         shared = "\nlp7,7,4,client,1,9,c050760000aa0001,c050760000ee0000"
         faults["shared port"] = ("native", r"\Z", shared)
+        faults["foreign triple"] = ("native", r"\Z", f"{shared},c050760000ee0001")
         faults["one port"] = ("native", r"\w{16},\w{16}\Z", "c" * 16)
         faults["REST ports"] = ("rest", r"\b\w{16} \w{16}\b", f"{'c' * 16} {'d' * 16}")
     return faults
