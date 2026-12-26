@@ -64,7 +64,7 @@ restored partition before the `storage` group goes away, because ST0 now does th
 | ST1 partition views | not used | the assertions that compare the UUID fail |
 | ST13 | SKIP | not used |
 | ST14 | FAIL `pre-flight check` | not used |
-| ST16 to ST22, ST71 | ST16 chooses by the rule and refuses; ST17 to ST21 and ST71 SKIP; ST22 deletes nothing | ST16 refuses |
+| ST16 to ST22, ST71 | ST16 chooses by the rule and refuses; ST17 to ST21 and ST71 SKIP; ST22 deletes nothing | ST16 reads it again, and refuses when it cannot |
 | ST40 | SKIP | SKIP |
 | ST42 | SKIP | not used |
 | ST78 | SKIP | not used |
