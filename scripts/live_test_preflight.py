@@ -808,6 +808,11 @@ def _profile_contract_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     )
 
 
+#: Subtask 22 of the three media integration groups cleans up after a file that the run restored.
+_RESTORED_MEDIA = (
+    "a medium of an earlier run, and its mapping to {config.lp3_name}, when the results file "
+    "that the run restores names it: unmounted and deleted"
+)
 _STATIC_VERDICTS = {
     runner.ROUND2_CORE: ArmVerdict(
         runner.ROUND2_CORE,
@@ -1234,7 +1239,11 @@ _STATIC_VERDICTS = {
                 "the VIOS has none: created, deleted, created small, deleted, created again and "
                 "deleted. The run exits 1 when the VIOS has one, and leaves that one alone"
             ),
-            "no medium, mapping, boot order or power state",
+            _RESTORED_MEDIA,
+            (
+                "no other medium or mapping, and no power state; a boot order only when an "
+                "earlier run saved one in this group's own results file"
+            ),
         ),
         "{config.system_name}",
     ),
@@ -1253,6 +1262,7 @@ _STATIC_VERDICTS = {
                 "vSCSI adapter pair), its pending boot order written and restored, powered on "
                 "and left powered off"
             ),
+            _RESTORED_MEDIA,
             "no other medium or mapping is unmounted or deleted",
         ),
         "{config.system_name}",
@@ -1301,6 +1311,7 @@ _STATIC_VERDICTS = {
                 "{config.lp3_name} powered on and immediately off once, then on again for an "
                 "unmount while it runs (Q5) and off"
             ),
+            _RESTORED_MEDIA,
             "every HMC call recorded to a git-ignored hmc-captures/ file",
         ),
         "{config.system_name}",
