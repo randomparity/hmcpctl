@@ -93,7 +93,7 @@ async def run_ssh_command(
 ) -> tuple[int, str, str]:
     """Run *cmd*; return (exit_status, stdout, stderr).  Never raises.
 
-    -1 means that the command did not report an exit status; stderr says why.
+    -1 means that the command did not report an exit status.
     """
     try:
         result = await conn.run(cmd, check=False)
