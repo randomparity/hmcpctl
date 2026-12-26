@@ -89,19 +89,22 @@ recorder cut. Exit codes for clean files stay as they are, before and after this
   evidence that qualifies a release.
 - **Accepted:**
   - No capture shows the native listing between an add and its delete. The rule expects one new
-    client row, with a complete pair for vFC, and an unchanged server row. If the HMC answers
-    otherwise, the adapter stays and the operator removes it. A hardware run (#2279) must
-    settle this.
+    client row, with a complete pair for vFC, and an unchanged server row. ST9 reads each listing
+    once and does not wait or retry. If the HMC answers otherwise or the listing lags, the adapter
+    stays and the operator removes it. The manual row names the UUID in the creation reply and
+    what differs. #2466 owns this question and the others below that need a hardware run. The
+    run itself is #2279.
   - No capture shows how the native listing treats a client adapter without a server adapter on an
     inactive, applied partition. The HMC accepts such an adapter (ADR 0374, ADR 0376), and the
     command reference says an unfiltered listing shows all resources of the type. The rule
     expects a row. If the HMC leaves it out, ST9 stops without a write and the run does not
-    qualify, although nothing is wrong. The same run must settle this for both kinds.
+    qualify, although nothing is wrong. A hardware run must settle this for both kinds (#2466).
   - The port values in the vFC capture are redacted, so it shows neither how many ports the HMC
-    prints nor the comma. If the HMC prints a pair otherwise, ST9 stops. The same run must
-    settle this. The order of the two WWPNs is not compared, as the values identify the pair.
+    prints nor the comma. If the HMC prints a pair otherwise, ST9 stops. A hardware
+    run must settle this (#2466). The order of the two WWPNs is not compared, as the values identify the pair.
   - The HMC chooses the new client slot. If it picks one that another server slot already names,
-    the two contradict each other, so the adapter stays and the operator removes it.
+    the two contradict each other, so the adapter stays and the operator removes it. Whether
+    it does so, and whether a REST reply ever omits a required field, are also on #2466.
   - A change between the last read and the write it allows is not seen before the write.
   - The names of other client partitions are compared only within the native listing.
   - The owner inventory is read once per run. A later change shows only if a native row or a REST
