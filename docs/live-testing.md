@@ -2197,21 +2197,20 @@ Check it before you change anything:
    second value. Then read the same resource again without changing it. For
    `vios-ame-source` and `vios-boot-source`, compare the last snapshot that the capture or
    recovery saved. If only the second preflight stopped, a new first preflight, with its own
-   packet, its own window directory and no approved digest, saves one. If you cannot see both values, treat the
-   difference as real.
+   packet, its own window directory and no approved digest, saves one. If you cannot see
+   both values, treat the difference as real.
 2. Compare them again with the letter case of the UUIDs ignored. Names, numbers, slots and
    the rest of each link must be equal as they are.
 3. If nothing else differs, it is the same resource. That does not prove that the run
    created it. Remove what the test kept only with a command that the test or the recovery
    check printed for that purpose, after you confirm the run's marker. If a message says to
    inspect only, or there is no command, leave the resource and ask its owner.
-   For `vios-backup`, the line `VIOS off baseline, backup kept` starts with
-   `rstviosbk … -r`, which restores the I/O configuration and can restart the VIOS. Do not run
-   that part. Run the `rmviosbk` part at the end of the line only if the row
-   `backup kept: VIOS not proven at baseline` says `settled` is true and no check after the
-   restore failed except the two REST mapping comparisons. Otherwise the restore may still
-   be running, or the VIOS may differ: keep the backup and recover the VIOS through its HMC
-   console first.
+   For `vios-backup`, always keep the backup at first. If only letter case differs, do not run
+   the `rstviosbk … -r` part of the printed `clear with:` line: it restores the I/O
+   configuration and can restart the VIOS. Check in the HMC console that the VIOS is right and
+   that no restore is running. If you cannot confirm both, leave the backup. Then run only the
+   `rmviosbk` part, and only if it names the backup in `artifacts.vios_backup_name` of the
+   results file. The HMC can add `.tar.gz`.
 4. The recovery check can report the same difference again, and the run still counts as
    failed. Report the finding with both spellings redacted.
 5. If anything else differs, the difference is real. Follow the section above.
