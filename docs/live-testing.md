@@ -2194,7 +2194,7 @@ Check it before you change anything:
 1. Take the two values from the failed row or the results file. For a digest, compare
    the snapshots that the preflight and the run saved.
 2. Compare them again with the letter case of the UUIDs ignored. Names, numbers, slots and
-   links must be equal as they are.
+   the rest of each link must be equal as they are.
 3. If nothing else differs, it is the same resource. That does not prove that the run
    created it. Remove what the test kept only with a command that the test or the recovery
    check printed for that purpose, after you confirm the run's marker. If a message says to
