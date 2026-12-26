@@ -39,6 +39,13 @@ REMOTE_FIELDS = {
         "ConnectingVirtualSlotNumber",
     ),
 }
+#: Both ends of a paired client adapter, as the HMC names them in REST.
+ENDS = {
+    "LocalPartitionID": "3",
+    "ConnectingPartition": {
+        "href": f"/rest/api/uom/ManagedSystem/{SYSTEM_ID}/VirtualIOServer/{VIOS_ID}"
+    },
+}
 #: What the partition and system hold before the run; the run must leave it intact.
 PRE_EXISTING_ADAPTERS = {
     "ClientNetworkAdapter": {
@@ -52,6 +59,7 @@ PRE_EXISTING_ADAPTERS = {
             "VirtualSlotNumber": "2",
             "RemoteLogicalPartitionID": "1",
             "RemoteSlotNumber": "11",
+            **ENDS,
         }
     },
     "VirtualFibreChannelClientAdapter": {},
@@ -129,6 +137,8 @@ class FakeHMC:
     mapped: bool = True
     mapping_server: str | None = VIOS_ID
     other_groups: tuple[str, ...] = ()
+    #: Adapter UUID -> the native client row of an adapter that the run added.
+    native: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def _new_uuid(self) -> str:
         self.counter += 1
@@ -149,6 +159,37 @@ class FakeHMC:
         assert kwargs == {"system_name_or_uuid": SYSTEM, "lpar_name_or_uuid": LPAR}
         return "PASS", {"UUID": LPAR_ID}
 
+    def pair(self, kind: str, slot: str, server: str, ports: str = "") -> None:
+        """List one more adapter over REST, for a native row that a test supplies."""
+        number, remote = REMOTE_FIELDS[kind]
+        self.adapters[kind][self._new_uuid()] = {
+            "VirtualSlotNumber": slot,
+            number: "1",
+            remote: server,
+            **ENDS,
+            **({"WWPNs": ports} if ports else {}),
+        }
+
+    def show(self, kind: str, identity: str, resource: dict[str, Any]) -> None:
+        """Record the native row of one added client adapter."""
+        partition, slot = REMOTE_FIELDS[kind]
+        self.native[identity] = {
+            "lpar_name": LPAR,
+            "lpar_id": "3",
+            "slot_num": resource["VirtualSlotNumber"],
+            "adapter_type": "client",
+            "remote_lpar_id": resource[partition],
+            "remote_slot_num": resource[slot],
+        }
+        if "WWPNs" in resource:
+            ports = resource["WWPNs"].casefold().replace(" ", ",")
+            self.native[identity]["wwpns"] = ports
+
+    def shown(self, kind: str) -> list[dict[str, str]]:
+        """The native rows of the added adapters that are still listed."""
+        listed = {key.casefold() for key in self.adapters[kind]}
+        return [row for key, row in self.native.items() if key.casefold() in listed]
+
     def _hmc_run_command(self, kwargs):
         cmd = kwargs["cmd"]
         if cmd.startswith("lssyscfg"):
@@ -157,11 +198,14 @@ class FakeHMC:
             rows = [f"{name},vfc" for name in self.groups] + list(self.other_groups)
             return "PASS", "\n".join(rows) if rows else "No results were found."
         if "--rsubtype scsi" in cmd:
-            return "PASS", self.scsi or "No results were found.\n"
+            added = self.shown("VirtualSCSIClientAdapter")
+            text = self.scsi + "".join(",".join(row.values()) + "\n" for row in added)
+            return "PASS", text or "No results were found.\n"
         return "FAIL", f"unscripted command {cmd}"
 
     def _hmc_list_fc_ports(self, _kwargs):
-        return "PASS", [dict(row) for row in self.fc]
+        added = self.shown("VirtualFibreChannelClientAdapter")
+        return "PASS", [dict(row) for row in (*self.fc, *added)]
 
     def _hmc_list_virtual_switches(self, _kwargs):
         return "PASS", [
@@ -268,8 +312,13 @@ class FakeHMC:
                 ),
                 partition: str(kwargs["vios_partition_id"]),
                 slot: str(kwargs["vios_slot"]),
+                **ENDS,
             }
+            if adapter_type == "VirtualFibreChannelClientAdapter":
+                ports = 2 * self.counter
+                resource["WWPNs"] = f"C05076{ports:010X} C05076{ports + 1:010X}"
             self.adapters[adapter_type][identity] = resource
+            self.show(adapter_type, identity, resource)
         return "PASS", {
             "UUID": identity,
             "ResourceType": adapter_type,
@@ -737,6 +786,14 @@ async def test_a_slot_open_to_any_partition_is_never_used(monkeypatch):
     assert adds and all(k["vios_slot"] == 11 for k in adds)
 
 
+def _owned(hmc, state):
+    """An arm that has read the REST owner inventory, as each run does first."""
+    arm = network._Arm(None, state)
+    lpars, vioses = hmc._hmc_list_lpars({})[1], hmc._hmc_list_vios({})[1]
+    arm.owners = network.network_rest.owners(SYSTEM, SYSTEM_ID, LPAR, lpars, vioses)
+    return arm
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("adapter_type", "tool"),
@@ -749,8 +806,9 @@ async def test_no_assigned_server_slot_names_the_unattempted_add(
     monkeypatch, adapter_type, tool
 ):
     hmc = FakeHMC(scsi=SCSI_ANY, fc=[{**FC_SERVER, "remote_lpar_id": "7"}])
+    hmc.adapters["VirtualSCSIClientAdapter"].clear()
     state = _state(monkeypatch, hmc)
-    await network._Arm(None, state).client_round_trip(
+    await _owned(hmc, state).client_round_trip(
         adapter_type, network._Boundary("3", VIOS, "1")
     )
 
@@ -764,18 +822,26 @@ async def test_no_assigned_server_slot_names_the_unattempted_add(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("lpar_id", "vios_id", "name"),
-    [("03", "1", VIOS), ("3", "01", VIOS), ("3", "2", VIOS), ("3", "1", "other")],
+    [
+        ("03", "1", VIOS),
+        ("4", "1", VIOS),
+        ("3", "01", VIOS),
+        ("3", "2", VIOS),
+        ("3", "1", "other"),
+    ],
 )
 async def test_slot_absence_requires_a_consistent_boundary(
     monkeypatch, lpar_id, vios_id, name
 ):
     hmc = FakeHMC(fc=[{**FC_SERVER, "remote_lpar_id": "7"}])
     state = _state(monkeypatch, hmc)
-    await network._Arm(None, state).client_round_trip(
-        "VirtualFibreChannelClientAdapter", network._Boundary(lpar_id, name, vios_id)
-    )
+    with pytest.raises(network._Stop, match="the partition names or numbers differ"):
+        await _owned(hmc, state).client_round_trip(
+            "VirtualFibreChannelClientAdapter",
+            network._Boundary(lpar_id, name, vios_id),
+        )
     assert not hmc.mutations()
-    assert state.results[-1]["note"] == "the baseline could not be read"
+    assert "SKIP" not in {row["status"] for row in state.results}
 
 
 @pytest.mark.asyncio
@@ -809,11 +875,6 @@ async def test_slot_absence_requires_readable_client_pairing(
     ("adapter_type", "index", "result"),
     [
         ("VirtualSCSIClientAdapter", 0, ("FAIL", "read failed")),
-        (
-            "VirtualFibreChannelClientAdapter",
-            0,
-            ("PASS", [{**FC_SERVER, "remote_lpar_id": "7", "remote_lpar_name": LPAR}]),
-        ),
         ("VirtualFibreChannelClientAdapter", 0, ("FAIL", "read failed")),
         ("VirtualFibreChannelClientAdapter", 1, ("PASS", [{"UUID": "invalid"}])),
         ("VirtualFibreChannelClientAdapter", 1, ("PASS", [{"UUID": LPAR_ID}])),
@@ -2712,6 +2773,9 @@ async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
         scsi="vios-A,1,3,server,3,8\nacmesys9-lp3,3,8,client,1,3\n"
         "vios-A,1,5,server,3,2\nacmesys9-lp3,3,2,client,1,5\n"
     )
+    hmc.adapters["VirtualSCSIClientAdapter"].clear()
+    hmc.pair("VirtualSCSIClientAdapter", "8", "3")
+    hmc.pair("VirtualSCSIClientAdapter", "2", "5")
     state = _state(monkeypatch, hmc, http=True)
     observed = _mapping_routes(monkeypatch, mock_hmc, index, fault)
     await network.mutate_virtual_networking(object(), state)
@@ -3046,6 +3110,7 @@ def test_label_slots(label_run, monkeypatch, fault):
     hmc = FakeHMC()
     if fault == "extra":
         hmc.scsi += _OTHER_PAIR
+        hmc.pair("VirtualSCSIClientAdapter", "9", "18")
     rows, saved, recover = label_run(hmc)
     assert "hmc_run_command (vSCSI adapters, label owners, final)" in saved
     if fault == "saved":
@@ -4714,19 +4779,23 @@ def test_native_rows_accepted(listing):
 
 @pytest.fixture
 def native_ssh(monkeypatch, mock_hmc):
-    """Run ST9 with native listings read by the registered tools over scripted SSH."""
+    """Run ST9 with native listings, and *tools*, served by the registered tools."""
     from unittest.mock import AsyncMock
 
     from live_connection import offline_hmc_config
 
     real = runner.RunState.call
 
-    async def run(hmc, fc):
+    async def run(hmc, fc, tools=()):
         async def ssh(_config, cmd, **_kwargs):
-            return fc if "--rsubtype fc" in cmd else hmc.scsi
+            if "--rsubtype fc" not in cmd:
+                return hmc._hmc_run_command({"cmd": cmd})[1]
+            return fc + "".join(map(_fc_text, hmc.shown(_FC_KIND)))
 
         for module in ("server_tools.command", "ssh.io_inventory"):
-            monkeypatch.setattr(f"hmcpctl.{module}.run_hmc_command", ssh)
+            monkeypatch.setattr(
+                f"hmcpctl.{module}.run_hmc_command", getattr(hmc, "ssh", ssh)
+            )
         monkeypatch.setattr(
             "hmcpctl.client.client_factory.build_config",
             lambda **kwargs: offline_hmc_config(verify_ssl=True),
@@ -4735,11 +4804,15 @@ def native_ssh(monkeypatch, mock_hmc):
             "hmcpctl.operations.virtualization.vnic.resolve_ssh_names",
             AsyncMock(return_value=(SYSTEM, None)),
         )
+        if "adapter_type=client" in fc:
+            hmc.pair(_FC_KIND, "31", "31", "C050760000000000 C050760000000001")
         state = _state(monkeypatch, hmc)
         scripted = runner.RunState.call
 
         async def call(self, client, tool, **kwargs):
-            if tool != "hmc_list_fc_ports" and "scsi" not in kwargs.get("cmd", ""):
+            served = tool in tools and kwargs.get("adapter_type", STORAGE[0]) in STORAGE
+            native = tool == "hmc_list_fc_ports" or "scsi" in kwargs.get("cmd", "")
+            if not (served or native):
                 return await scripted(self, client, tool, **kwargs)
             hmc.calls.append((tool, kwargs))
             return await real(self, client, tool, **kwargs)
@@ -4750,6 +4823,16 @@ def native_ssh(monkeypatch, mock_hmc):
         return state
 
     return run
+
+
+def _fc_text(row):
+    return (
+        ",".join(
+            f'"{name}={value}"' if "," in value else f"{name}={value}"
+            for name, value in row.items()
+        )
+        + "\n"
+    )
 
 
 def _fc_line(slot, partition, peer):
@@ -4784,10 +4867,14 @@ async def test_native_rows_over_ssh(native_ssh, kind, slot, sound, remote):
     chosen = remote[0] == "3"
     scsi, fc = SCSI_TOWARD_LPAR, _FC_PAIR
     if kind == _SCSI_KIND:
-        scsi = f"vios-A,1,{slot},server,{','.join(remote)}\n" + scsi * (not chosen)
+        client = f"acmesys9-lp3,3,2,client,1,{slot}\n" if chosen else scsi
+        scsi = f"vios-A,1,{slot},server,{','.join(remote)}\n" + client
     else:
         fc = _fc_line(slot, *remote) + fc * (not chosen)
     hmc = FakeHMC(scsi=scsi)
+    if chosen and kind == _SCSI_KIND:
+        hmc.adapters[kind].clear()
+        hmc.pair(kind, "2", slot)
     state = await native_ssh(hmc, fc)
 
     adds = {args["vios_slot"] for tool, args in hmc.calls if tool == ADD_TOOL[kind]}
@@ -4876,7 +4963,7 @@ async def test_native_later_read(monkeypatch):
         hmc, state, _ = await _run_with_bad_read(monkeypatch, bad)
         following = _mutations_after(hmc, "bad listing")
         assert not [t for t in following if "adapter" in t or "network" in t]
-        if bad == 4:  # The label baseline, which skips the label exercises.
+        if bad == 5:  # The label baseline, which skips the label exercises.
             assert following == []
             assert "unverified label" in str([row["note"] for row in state.results])
         else:

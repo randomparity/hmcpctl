@@ -280,11 +280,17 @@ async def _exercise_add(monkeypatch, kind, response, *, valid):
         if kwargs["slot_number"] is not None:
             return original(kwargs)
         number, slot = REMOTE_FIELDS[kind]
-        hmc.adapters[kind][MIXED.upper()] = {
+        fields = {
             "VirtualSlotNumber": "6",
             number: "1",
             slot: "11" if kind == STORAGE[0] else "31",
+            "LocalPartitionID": "3",
+            "ConnectingPartition": {"href": PEER},
         }
+        if kind == STORAGE[1]:
+            fields["WWPNs"] = PORTS
+        hmc.adapters[kind][MIXED.upper()] = fields
+        hmc.show(kind, MIXED.upper(), fields)
         return "PASS", response
 
     monkeypatch.setattr(hmc, "_" + ADD_TOOL[kind], add)
