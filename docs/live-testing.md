@@ -360,9 +360,14 @@ former `vmedia` arm, and require exit 0, with these exceptions:
   For such a file also find out who made any repository on the VIOS when the report is clean: one
   rerun of the older arm can remove every trace of a create that failed or was interrupted.
 - `media repository left` means that the file claims a create that passed and shows no delete after
-  it. A file cannot show a delete made by hand or with another copy of it, and an older file cannot
-  show one that was interrupted. So find out who made the repository before you run the printed
-  `delete-media` and `delete-media-repo` commands, or subtask 22 on a file that is not the latest.
+  it. A file cannot show a delete made by hand or with another copy of it. A file saved before #2560
+  cannot show one that was interrupted either, and a later file cannot show one whose confirming
+  read failed. So find out who made the repository before you run the printed `delete-media` and
+  `delete-media-repo` commands, or subtask 22 on the file.
+
+Also check `test-results-vmedia.json` and `test-results-round2.json` when they exist, even when they
+are not the latest. A run can restore one of them, and a saved boot order in it is only announced on
+the terminal.
 
 If a run ended without saving a file, list the repository with
 `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
@@ -1131,22 +1136,31 @@ replace the first result.
 After an interrupted or failed boot test, the last recovery can report NOT READ because `<file>`
 records a boot order write and no baseline. Read the partition's pending boot string with
 `hmcpctl lpars read-boot-order <system> <partition>` and compare its devices with
-`vmedia_orig_boot_order` in the copy. When they agree, record that and accept the line. The boot test does not start while a saved boot order is not restored.
+`vmedia_orig_boot_order` in the copy. When they agree, record that and accept the line. The boot test
+does not start while its own file holds a boot order that is not restored.
+
+Subtask 22 writes the boot order that `<file>` saved, also over a newer one. So before you run it,
+compare `vmedia_orig_boot_order` in `<file>` with the partition's pending boot string. To keep a newer
+order, do not run subtask 22 on `<file>`. Act on recovery's other findings with their commands. A run
+that restores another run's file never writes that file's boot order. It prints which file holds one.
+A file saved before #2560 can hold an order that its run copied from another file.
 
 **A repository that may be the run's.** A create that failed, lost its reply or was interrupted
-may still have made a repository. The run then claims nothing, deletes nothing and records the
-volume group. Its `MANUAL RECOVERY REQUIRED` row and recovery's `media repository unconfirmed`
-name that group and the command that lists its media. The same happens when a run restores an
+may still have made a repository, and an interrupted delete may have left one. The run then claims
+nothing, deletes nothing and records the volume group. Its `MANUAL RECOVERY REQUIRED` row and
+recovery's `media repository unconfirmed` name that group and the command that lists its media. The same happens when a run restores an
 earlier file that claims a repository, because subtask 16 did not create it in this run. An older
 file's claim is treated in this way too, so subtask 22 no longer deletes on it. Do this by hand:
 
 1. List the media with `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>`,
-   and find out who made the repository. If no run did, keep it and go to step 3.
+   and find out who made the repository. In the copy of the file, a create row that passed with no
+   passed delete row after it means that the run made one and may have stopped while it deleted
+   it. One that is there now can still be a later one. If no run made it, keep it and go to step 3.
 2. If a run made it, delete each medium of the run with
    `hmcpctl storage delete-media <VIOS> --vg <group> --name <medium> --system <system>`, and then the
    repository with `hmcpctl storage delete-media-repo <VIOS> --vg <group> --system <system>`.
-3. Move aside every saved file that names the
-   group: the run's own, `test-results-vmedia.json` and `test-results-round2.json`. The runner
+3. After subtask 22 and the last recovery check of the order above, move aside every saved file
+   that names the group: the run's own, `test-results-vmedia.json` and `test-results-round2.json`. The runner
    restores the first of them that exists.
 
 ### The vmedia-media-change arm

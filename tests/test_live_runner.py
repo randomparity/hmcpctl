@@ -5057,6 +5057,8 @@ def test_an_older_claim_restores_as_a_repository_to_inspect(tmp_path):
         # Its rows alone show a create that no claim followed, then its delete.
         ({"vmedia_repo_created": False, "vg_uuid": "vg-2"}, made[:2]),
         ({"vmedia_repo_created": False, "vg_uuid": "vg-2"}, made),
+        # Its claim came after that delete: a later create was interrupted.
+        ({"vmedia_repo_created": True, "vmedia_vg_uuid": "vg-2"}, made),
     ]
     for change, rows in [({}, []), *older]:
         if restored:
@@ -5068,7 +5070,7 @@ def test_an_older_claim_restores_as_a_repository_to_inspect(tmp_path):
         assert runner._restore_artifacts_from_results(state, hmc_config, str(results))
         record = state.artifacts
         restored.append((record.vmedia_repo_created, record.vmedia_repo_pending))
-    pending = ["vg-1", "vg-2", "", "vg-2", None]
+    pending = ["vg-1", "vg-2", "", "vg-2", None, "vg-2"]
     assert restored == [(True, None), *((False, group) for group in pending)]
 
 

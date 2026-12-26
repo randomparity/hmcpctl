@@ -1426,13 +1426,22 @@ async def _execute_run(
                 )
                 return 1
             if prior != results_path:
-                # Another run's file keeps its own record of the running partition and its
-                # claim: a copy would outlive the repository, so it is at most pending.
+                # Another run's file keeps its own record of the running partition, the boot
+                # order and its claim: a copy would outlive the repository, so it is at most
+                # pending.
                 copied = state.artifacts
                 copied.vmedia_powered_on = False
-                if copied.vmedia_repo_created:
-                    copied.vmedia_repo_created = False
-                    copied.vmedia_repo_pending = copied.vmedia_vg_uuid or ""
+                copied.vmedia_repo_pending = vmedia.doubtful_group(copied)
+                copied.vmedia_repo_created = False
+                if copied.vmedia_orig_boot_order:
+                    copied.vmedia_orig_boot_order = []
+                    print(
+                        f"  ⚠️  {prior} holds a saved boot order that its run did not "
+                        "restore. This run does not write it. Compare it with the pending "
+                        "boot order of the test partition, and only when it is still wanted "
+                        "restore it from that file: live_test_runner.py 22 --results-file "
+                        f"{prior}"
+                    )
             break
 
     full_storage = group == "storage" and subtask_filter is None
