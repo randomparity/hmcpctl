@@ -26,6 +26,7 @@ from hmcpctl.resource_identity import is_uuid
 from hmcpctl.xmlutil import leaf_text, localname
 
 from . import st42_connection
+from .results import link_key, same_resource
 from .st42_identity import Group, Release, Second, Target, partition_id
 
 
@@ -39,10 +40,6 @@ class _ObservedTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request):
         self.observe(request)
         return await self.transport.handle_async_request(request)
-
-
-def _canonical_route(path):
-    return "/".join(part.lower() if is_uuid(part) else part for part in path.split("/"))
 
 
 def _logon_user(body: str | bytes) -> str:
@@ -185,7 +182,7 @@ class ReleasedClient(HMCClient):
             return
         if (
             self._dispatch is None
-            or self._dispatch[:2] != (method, _canonical_route(path))
+            or self._dispatch[:2] != (method, link_key(path))
             or request.url.query
             or self.counts.get(method) != self._dispatch[2]
         ):
@@ -333,7 +330,9 @@ class ReleasedClient(HMCClient):
         observed = {self.check_vios(row) for row in rows}
         if (
             len(observed) != len(rows)
-            or any(vios_identity(row)[2] != system_uuid.casefold() for row in rows)
+            or any(
+                not same_resource(vios_identity(row)[2], system_uuid) for row in rows
+            )
             or (self.peers and observed != self.peers.keys())
         ):
             raise HMCError("ST42 native scoped VIOS set differs from CLI inventory")
@@ -349,8 +348,8 @@ class ReleasedClient(HMCClient):
         if self.group:
             if (
                 self.target is None
-                or vios_uuid.lower() != self.target.vios_uuid
-                or vg_uuid.lower() != self.group.uuid
+                or not same_resource(vios_uuid, self.target.vios_uuid)
+                or not same_resource(vg_uuid, self.group.uuid)
             ):
                 raise HMCError("ST42 group detail is outside the released scope")
             try:
@@ -372,7 +371,7 @@ class ReleasedClient(HMCClient):
         if method == "GET" or (method == "PUT" and path == "/rest/api/web/Logon"):
             return await super()._request(method, path, **kwargs)
         permit, self._permit = self._permit, None
-        route = _canonical_route(path)
+        route = link_key(path)
         if (
             permit is None
             or permit[:2] != (method, route)

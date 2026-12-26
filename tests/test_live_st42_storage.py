@@ -8,6 +8,7 @@ import shlex
 import sys
 from collections import Counter
 from contextlib import nullcontext
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
@@ -18,12 +19,14 @@ from defusedxml import ElementTree as DET
 
 from hmcpctl.client.volume_group_lifecycle import vios_identity
 from hmcpctl.config import HMCConfig
+from hmcpctl.errors import HMCError
 from hmcpctl.xmlutil import localname, parse_feed
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test import config as live_config
 from live_test import runner
 from live_test import st42_identity as st42
+from live_test import st42_reservation as custody
 from live_test.arms.released_volume_group import run_released_volume_group
 from live_test.st42_native import ReleasedClient
 
@@ -1269,3 +1272,110 @@ def test_membership_permits_and_wire_checks_bind_counts_and_pins(monkeypatch):
     native._dispatch = ("POST", route, 0, sorted([PV, PV2]))
     native._at_transport(request)
     assert native.counts["POST"] == 1
+
+
+@pytest.mark.parametrize("fault", [None, "case-route"])
+@pytest.mark.asyncio
+async def test_saved_receipt_keeps_the_form_of_earlier_versions(monkeypatch, fault):
+    """The digest was computed by the code before #2549, for both spellings."""
+    state, model, native = setup_case(monkeypatch, fault)
+    events = []
+
+    def checkpoint(event):
+        events.append(event)
+        model.phase = event.event
+
+    async with native:
+        await run_released_volume_group(state, native, checkpoint)
+    saved = {"baseline": asdict(events[0].baseline), "group": asdict(events[1].group)}
+    assert (
+        custody.digest(saved)
+        == "1b3c2dee39ec13d4ff5c16737a256a99d5bd922ed3d8c9abd5a373014e775a28"  # pragma: allowlist secret -- digest
+    )
+
+
+def test_cli_inventory_ignores_only_uuid_letter_case():
+    uid = "abcdef01-2345-6789-abcd-0123456789ab"
+    row = f"vios-a,1,vioserver,{uid.upper()}"
+    assert st42._cli_vios(row) == {uid: ("vios-a", 1)}
+    for other in (uid, uid[:-1], ""):
+        with pytest.raises(ValueError, match="identity is ambiguous"):
+            st42._cli_vios(f"{row}\nVIOS-A,2,vioserver,{other}")
+
+
+def test_group_inventory_matches_the_pinned_group_in_any_letter_case(monkeypatch):
+    _, model, native = setup_case(monkeypatch)
+    model.inside = True
+    ids = (model.device, model.volume)
+    pinned = st42.Group(GROUP, model.gid.upper(), PV, ids, (None, None))
+    assert pinned.uuid != model.gid
+
+    def inventory(group, *rows):
+        entries = parse_feed(atom_feed([model.group(root=True), *rows], "/x"))
+        return st42._group_inventory(entries, native.release, ids, group)
+
+    groups, _, selected, _ = inventory(pinned, model.group())
+    assert groups[GROUP] == model.gid and selected.name == GROUP
+    with pytest.raises(ValueError, match="single pinned native owner"):
+        inventory(replace(pinned, uuid=model.peer), model.group())
+    twin = group_xml("other", "hdisk7", model.gid.upper(), "e" * 46, "f" * 42)
+    with pytest.raises(ValueError, match="group inventory is ambiguous"):
+        inventory(pinned, model.group(), twin)
+
+
+@pytest.mark.asyncio
+async def test_guarded_reads_ignore_only_uuid_letter_case(monkeypatch):
+    _, model, native = setup_case(monkeypatch)
+    group = parse_feed(ET.tostring(model.group()))[0]
+
+    async def served_group(self, vios_uuid, vg_uuid):
+        return group
+
+    async def served_peers(self, system_uuid):
+        return [model.vios]
+
+    monkeypatch.setattr(HMCClient, "_guarded_group", served_group)
+    monkeypatch.setattr(HMCClient, "_guarded_peers", served_peers)
+    ids = (model.device, model.volume)
+    native.target = st42.Target(model.system, model.uuid, model.number)
+    native.group = st42.Group(GROUP, model.gid, PV, ids, (None, None))
+    vios, gid, system = model.uuid.upper(), model.gid.upper(), model.system.upper()
+    assert (vios, gid, system) != (model.uuid, model.gid, model.system)
+    assert await native._guarded_group(vios, gid) is group
+    for scope in ((model.peer, gid), (vios, model.peer), (vios, gid[:-1])):
+        with pytest.raises(HMCError, match="outside the released scope"):
+            await native._guarded_group(*scope)
+    assert await native._guarded_peers(system) == [model.vios]
+    for other in (model.peer, system[:-1]):
+        with pytest.raises(HMCError, match="scoped VIOS set differs"):
+            await native._guarded_peers(other)
+
+
+@pytest.mark.asyncio
+async def test_released_route_ignores_only_uuid_letter_case(monkeypatch):
+    _, model, native = setup_case(monkeypatch)
+    native.target = st42.Target(model.system, model.uuid, model.number)
+    native.group = st42.Group(GROUP, model.gid, PV, ("d", "a"), (None, None))
+    route = native._group_route()
+    native._dispatch = ("DELETE", route, 0, None)
+    vios, gid = model.uuid.upper(), model.gid.upper()
+    released = f"/rest/api/uom/VirtualIOServer/{vios}/VolumeGroup/{gid}"
+
+    async def authorized():
+        pass
+
+    for refused in (
+        released.replace(gid, model.peer),
+        released.replace(vios, model.peer),
+        released.replace("VolumeGroup", "volumegroup"),
+        released + "?x=1",
+        released + "/",
+    ):
+        with pytest.raises(HMCError, match="outside the released route"):
+            native._at_transport(httpx.Request("DELETE", "https://hmc.test" + refused))
+        native._permit = ("DELETE", route, authorized, "delete", None)
+        with pytest.raises(HMCError, match="stopped at the released boundary"):
+            await native._request("DELETE", refused)
+    assert native.counts["DELETE"] == 0 and not native._consumed
+    native._at_transport(httpx.Request("DELETE", "https://hmc.test" + released))
+    assert native.counts["DELETE"] == 1

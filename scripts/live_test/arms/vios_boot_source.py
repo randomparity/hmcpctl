@@ -17,6 +17,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.config import validate_agent_id
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
@@ -254,7 +255,7 @@ def encode_boot_record(partition_id: int, case_index: int) -> str:
 def parse_native_header(raw: str, identity: dict) -> dict[str, str]:
     _keys(identity, {"system_uuid", "vios_uuid", "name", "partition_id", "description"})
     _uuid(identity["system_uuid"])
-    _uuid(identity["vios_uuid"])
+    owned = _uuid(identity["vios_uuid"])
     encode_boot_record(identity["partition_id"], 0)
     if (
         not isinstance(raw, str)
@@ -294,9 +295,8 @@ def parse_native_header(raw: str, identity: dict) -> dict[str, str]:
         "lpar_env": "vioserver",
         "description": identity["description"],
     }
-    if _uuid(cells["uuid"]) != _uuid(identity["vios_uuid"]) or any(
-        cells[k] != v for k, v in expected.items()
-    ):
+    native = _uuid(cells["uuid"])
+    if native != owned or any(cells[k] != v for k, v in expected.items()):
         raise Held("native identity or marker differs")
     return cells
 
@@ -636,7 +636,8 @@ def _owned(s: dict, p: dict, before: dict) -> dict:
 
 def _detail_identity(detail: dict, ident: dict, b1: dict) -> None:
     observed, resource = support._entry(detail, "VirtualIOServer")
-    if observed != ident["vios_uuid"]:
+    owned = resource_uuid_key(ident["vios_uuid"])
+    if observed != owned:
         raise Held("fresh REST UUID differs")
     expected = {
         "PartitionName": ident["name"],
@@ -652,7 +653,7 @@ def _detail_identity(detail: dict, ident: dict, b1: dict) -> None:
     ):
         raise Held("fresh REST marker differs")
     projection = support._projection(resource, support.BASE_FIELDS + support.IO_FIELDS)
-    saved = b1["vios"][ident["vios_uuid"]]["fields"]
+    saved = b1["vios"][owned]["fields"]
     if any(projection[k] != saved[k] for k in projection):
         raise Held("fresh REST protected detail differs")
 
@@ -733,7 +734,8 @@ async def _cleanup(
     _checkpoint(directory, document, "delete-intent", hmc)
     restored = await support.snapshot(hmc, p)
     document["snapshots"].append(restored)
-    if restored["stable"] != b0 or ident["vios_uuid"] in restored["stable"]["vios"]:
+    owned = resource_uuid_key(ident["vios_uuid"])
+    if restored["stable"] != b0 or owned in restored["stable"]["vios"]:
         raise Held("original B0 and absence not restored")
     deletion["observation"].update(
         outcome="exact", restored_snapshot_index=len(document["snapshots"]) - 1
@@ -1219,7 +1221,10 @@ def _history_matches(p: dict, d: dict, packet_sha: str) -> bool:
         return False
     _detail_identity(do["predelete_detail"], ident, b1)
     _native_equal(_check_witness(do["predelete_native"], ident), n1, pending)
-    return snapshots[10]["stable"] == b0 and ident["vios_uuid"] not in b0["vios"]
+    return (
+        snapshots[10]["stable"] == b0
+        and resource_uuid_key(ident["vios_uuid"]) not in b0["vios"]
+    )
 
 
 async def preflight(hmc: BootSourceHMC, packet: dict, directory: Path) -> dict:
@@ -1255,7 +1260,8 @@ async def recover(
     history = _history_complete(p, document, hmc.packet_sha)
     # A renamed owned UUID is residue too. Without proved identity only complete B0 proves absence.
     absent = p["fixture"]["name"] not in names and (
-        document["fixture"]["vios_uuid"] not in current["stable"]["vios"]
+        resource_uuid_key(document["fixture"]["vios_uuid"])
+        not in current["stable"]["vios"]
         if history
         else baseline
     )

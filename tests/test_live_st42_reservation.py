@@ -1289,3 +1289,19 @@ def test_one_disk_run_on_the_second_disk_refuses_while_the_pair_is_held(
     assert window.writes() == before
     rows = json.loads(later.read_text())["results"]
     assert any("requires recovery" in str(row.get("data")) for row in rows)
+
+
+def test_recovery_finds_the_saved_group_in_any_letter_case(monkeypatch, tmp_path):
+    window = Window(monkeypatch, tmp_path)
+    window.model.root = "abcdef01-0000-4000-8000-000000000001"
+    assert window.run() == 0
+    listed = window.model.root.upper()
+    document = json.loads(window.result.read_text())
+    document["artifacts"]["st42_checkpoint"]["group"]["uuid"] = listed
+    window.result.write_text(json.dumps(document))
+    slot = window.slots()[0]
+    row = json.loads(slot.read_text())
+    row["group"]["uuid"] = listed
+    slot.write_text(json.dumps(row))
+    assert window.recover() == 2
+    assert window.row()["disposition"] == "outstanding"

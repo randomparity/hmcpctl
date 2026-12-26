@@ -13,7 +13,7 @@ import sys
 import time
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -27,7 +27,7 @@ from live_test import packets
 from live_test import vios_source_support as support
 from live_test.arms import vios_ame_source as ame
 from live_test.arms import vios_boot_source as source
-from test_live_vios_ame_source_arm import SYS, V0, Wire, field
+from test_live_vios_ame_source_arm import LETTERED, SYS, V0, Wire, field
 
 VALUES = [
     "c09-plain",
@@ -1930,3 +1930,61 @@ def test_source_mutation_invalidates_capture(tmp_path, monkeypatch, arm, source_
     p["imported_source_sha256"]["scripts/live_test/unselected.py"] = "a" * 64
     with pytest.raises(packets.Held):
         selected.validate_packet(p)
+
+
+def test_packet_requires_the_canonical_system_uuid(tmp_path):
+    p = packet(tmp_path)
+    p["system"]["uuid"] = LETTERED + "0" * 12
+    source.validate_packet(p)
+    p["system"]["uuid"] = p["system"]["uuid"].upper()
+    with pytest.raises(source.Held, match="canonical system UUID required"):
+        source.validate_packet(p)
+
+
+@pytest.mark.asyncio
+async def test_vios_uuid_in_another_letter_case_is_still_the_run_s_own(
+    rig, monkeypatch
+):
+    """The digest was computed by the code before #2549."""
+    p, wire, h, out, _before = rig
+    own = LETTERED + "000000000003"
+    monkeypatch.setitem(globals(), "OWN", own)
+    wire.prefix = LETTERED
+    d = await run_capture(rig)
+    assert source._history_complete(p, d, h.packet_sha) and wire.deletes == [own]
+    stable = [snapshot["stable"] for snapshot in d["snapshots"]]
+    saved = [stable, d["create"]["identity"], d["deletion"]["identity"]]
+    assert (
+        packets.digest(saved)
+        == "4bcf069da4fff98ae8d259fc59b8ef51b7fa426e6b60f68e142df573f23f6962"  # pragma: allowlist secret -- digest
+    )
+
+    ident, b1 = d["create"]["identity"], stable[1]
+    detail = d["deletion"]["observation"]["predelete_detail"]
+    assert detail["UUID"] == own.upper()
+    source._detail_identity(detail, ident | {"vios_uuid": own.upper()}, b1)
+    with pytest.raises(source.Held, match="fresh REST UUID differs"):
+        source._detail_identity(detail, ident | {"vios_uuid": V0}, b1)
+    with pytest.raises(ValueError):
+        source._detail_identity(detail, ident | {"vios_uuid": own[:-1]}, b1)
+
+    # A VIOS that is still listed is residue, however the saved identity spells it.
+    for name in ("_header", "_detail", "delete_vios"):
+        monkeypatch.setattr(source, name, AsyncMock())
+    for name in ("_native_equal", "_reserve", "_checkpoint"):
+        monkeypatch.setattr(source, name, Mock())
+    monkeypatch.setattr(support, "snapshot", AsyncMock(return_value={"stable": b1}))
+    monkeypatch.setattr(source, "_history_complete", lambda *_: True)
+    for spelled, absent in ((own, False), (own.upper(), False), (SYS, True)):
+        saved_ident = ident | {"vios_uuid": spelled}
+        h.budget = support.Budget("capture", p, source.LIMITS["capture"])
+        cleanup = source._cleanup(h, p, deepcopy(d), out, saved_ident, b1, b1, {}, "")
+        if absent:
+            await cleanup
+        else:
+            with pytest.raises(source.Held, match="absence not restored"):
+                await cleanup
+        d["fixture"].update(name="renamed", vios_uuid=spelled)
+        q = p | {"fixture": p["fixture"] | {"name": "renamed"}}
+        recovered = await source.recover(h, q, d, out)
+        assert recovered["recovery"]["fixture_absent_now"] is absent
