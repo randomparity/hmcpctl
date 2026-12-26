@@ -1697,6 +1697,54 @@ async def test_delete_pairs_feed_aliases_without_relaxing_freshness(service, fau
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_delete_accepts_replies_that_change_uuid_case(service, changed):
+    kept = "b" + MIXED[1:]
+    for old, new in ((F, MIXED), (G, kept)):
+        root = service.docs[new] = service.docs.pop(old)
+        service.etags[new] = service.etags.pop(old)
+        field(root, "Metadata/Atom/AtomID").text = new
+        peers = ET.SubElement(root, N + "PowerControlPartitions", {"kb": "CUD"})
+        link = f"https://hmc.test/rest/api/uom/LogicalPartition/{new}"
+        ET.SubElement(peers, N + "link", {"href": link})
+    reads = 0
+
+    def request(method, path, **kwargs):
+        nonlocal reads
+        reply = service.request(method, path, **kwargs)
+        if method != "GET":
+            return reply
+        text = reply.text
+        for uuid in (MIXED, kept):
+            text = text.replace(uuid, (uuid, uuid.upper(), uuid.lower())[reads % 3])
+        # Two profiles before the delete are read twice, and the kept one once after it.
+        if changed and reads == 4:
+            text = text.replace("/LogicalPartition/b", "/LogicalPartition/c")
+            text = text.replace("/LogicalPartition/B", "/LogicalPartition/C")
+        reads += 1
+        return httpx.Response(200, text=text, headers=reply.headers)
+
+    service.hmc._request_with_uuid_path_arguments.side_effect = request
+    outcome = await delete_partition_profile(
+        service.hmc,
+        P,
+        "source",
+        "e1",
+        system_name_or_uuid=S,
+        exclusive_writer_window=True,
+    )
+    assert reads == 5
+    assert [path for method, path, _ in service.calls if method == "DELETE"] == [
+        f"/rest/api/uom/LogicalPartition/{P}/LogicalPartitionProfile/{MIXED}"
+    ]
+    if changed:
+        assert outcome.requested_change != "verified"
+        assert "content/identity changed" in outcome.error
+    else:
+        assert outcome.requested_change == outcome.preservation == "verified"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [*INVALID_UUIDS, *NON_STRING_UUIDS])
 async def test_delete_refuses_malformed_profile_before_mutation(service, invalid):
     service.hmc.list_child = AsyncMock(return_value=[{"UUID": invalid}])
