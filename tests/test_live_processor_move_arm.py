@@ -756,6 +756,14 @@ def test_fresh_baseline_drift_stops_next_effect(live_boundary, checkpoint, effec
     assert not all(a.holds for a in f.state.verified["assertions"])
 
 
+def test_uuid_case_alone_cannot_make_two_peers(live_boundary):
+    peers = completed(live_boundary)["results"][0]["data"]["peers"]
+    assert arm._peers(peers) == peers
+    peers[1]["uuid"] = peers[0]["uuid"].upper()
+    with pytest.raises(ValueError, match="distinct fixture"):
+        arm._peers(peers)
+
+
 def test_distinct_selectors_cannot_alias_same_fixture(live_boundary):
     f = live_boundary
     f.state.config = replace(f.state.config, scratch_name=SOURCE)

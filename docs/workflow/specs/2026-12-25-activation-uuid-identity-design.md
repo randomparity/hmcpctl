@@ -308,8 +308,9 @@ part of this piece.
 1. A create case without power controllers and both boot cases complete and recover,
    for an LPAR and for a VIOS, with a packet whose UUIDs are uppercase and with
    replies that change the case of UUIDs and links at each session and after each
-   write. Replies between two writes share one spelling. A case with power
-   controllers accepts an uppercase packet when all replies share one spelling.
+   write. A case with power controllers accepts an uppercase packet. The tests keep one
+   spelling between two writes, and in a case with power controllers throughout the
+   run. The product's check after a create needed that until #2533; it no longer does.
 2. A packet UUID that is missing or malformed, or two controllers with one key, is
    refused before the arm connects.
 3. If the system or a selected partition is missing, malformed or different in the
@@ -389,19 +390,22 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
 - Accepted failure classes
   - A case change between preparing the baseline digest and the first write
     refuses the run. Nothing exists yet to clean up.
-  - The profile tools in `src/hmcpctl/operations/lpar/profiles/core.py` compare whole
-    profile XML as text between the reads of one call. If the case of a UUID in it
-    changes between those reads, the call fails or reports a difference. Subtask 46 then
-    stops and can keep its scratch or recovery profile, as today. No issue owns this.
+  - Since #2546, the check for a changed profile in
+    `src/hmcpctl/operations/lpar/profiles/core.py` ignores the case of UUIDs. After an
+    update, a default change or a recovery copy, the tools there still compare whole
+    profile XML as text. If the case of a UUID in it changes between those reads, the call
+    reports a difference or stops. Subtask 46 then stops and can keep its scratch or
+    recovery profile, as today. No issue owns this.
   - `lpar_boot_start.py` reads the system and the boot target by the packet's
     spelling, and subtask 45 reads the system by it. The source arm uses its packet's
     system and partition UUIDs, and subtask 77 its fixture's. Whether an HMC accepts another case in a path is not tested here. If it
     does not, a read fails before any write.
   - The system profile tools in `src/hmcpctl/operations/systems/profiles.py` read the
-    inventory twice in one call. They ignore case in the links to a partition, profile or
-    system that they know, but compare any other link or UUID inside a profile as
-    text. If its case changes between those reads, the call fails, and subtask 44 can
-    keep its scratch system profiles, as today. No issue owns this.
+    inventory twice in one call. Since #2546 they ignore case in `AtomID`, `PartitionUUID` and
+    links made only of resource types and UUIDs, at any depth of the partition and profile
+    records they compare. A UUID in another field or link of either record compares as
+    text. If its case changes between those reads, the call fails, and subtask 44 can keep
+    its scratch system profiles, as today. No issue owns this.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere

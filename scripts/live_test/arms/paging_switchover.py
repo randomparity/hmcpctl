@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.memory.paging import (
@@ -22,13 +23,12 @@ from hmcpctl.operations.lpar.memory.paging_observation import (
     observe_paging,
 )
 from hmcpctl.operations.lpar.ownership import authorize_lpar_ownership_description
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh.profiles import get_lpar_description
 
 from .. import evidence
 from ..config import decode_saved_config
 from ..observation import Assertion
-from ..results import field
+from ..results import field, same_resource
 
 SUBTASK = 66
 GROUP = "lpar-paging-switchover"
@@ -178,7 +178,7 @@ async def exercise_paging_switchover(client, state):
             await _owned_fixture(hmc, state.config, before)
             current = before.current_native
             if current is None or (
-                current.uuid != expected.lower()
+                not same_resource(current.uuid, expected)
                 if is_uuid(expected)
                 else current.name != expected
             ):
@@ -289,14 +289,14 @@ def _decode_before(value):
         or observation.uom_redundant is not True
         or observation.native_redundant is not True
         or observation.provider_dedicated != (True, True)
-        or len({provider.uuid for provider in observation.providers}) != 2
+        or len({resource_uuid_key(p.uuid) for p in observation.providers}) != 2
         or observation.configured is None
         or {observation.configured.primary, observation.configured.secondary}
         != set(observation.providers)
         or observation.current_native != observation.current_uom
         or observation.current_native not in observation.providers
-        or {uuid for uuid, path in observation.paths if path}
-        != {provider.uuid for provider in observation.providers}
+        or {resource_uuid_key(uuid) for uuid, path in observation.paths if path}
+        != {resource_uuid_key(provider.uuid) for provider in observation.providers}
     ):
         raise ValueError(
             "Paging baseline does not establish positive configured and runtime redundancy"
@@ -364,14 +364,14 @@ def _baseline(config, document):
         baseline["fixtureselector"] != selector
         or baseline["expected_current"] != expected
         or (
-            before.target.uuid != selector.lower()
+            not same_resource(before.target.uuid, selector)
             if is_uuid(selector)
             else before.target.name != selector
         )
     ):
         raise ValueError("Paging baseline is not the configured fixture")
     if before.current_native is None or (
-        before.current_native.uuid != expected.lower()
+        not same_resource(before.current_native.uuid, expected)
         if is_uuid(expected)
         else before.current_native.name != expected
     ):

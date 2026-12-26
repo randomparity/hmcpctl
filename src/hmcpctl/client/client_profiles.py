@@ -13,7 +13,12 @@ import httpx
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
-from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
+from hmcpctl._resource_uuid import (
+    RESOURCE_UUID_FIELDS,
+    is_uuid,
+    resource_link_key,
+    resource_uuid_key,
+)
 from hmcpctl.client._response_text import (
     _transport_codec,
     checked_text,
@@ -33,6 +38,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.xmlutil import localname, parse_atom_entry
 
 PartitionKind = Literal["LogicalPartition", "VirtualIOServer"]
+_UUID_TAGS = {N + field for field in RESOURCE_UUID_FIELDS} | {f"{{{ATOM}}}id"}
 
 
 @dataclass(frozen=True)
@@ -222,6 +228,17 @@ def _profile_fields(element: ET.Element) -> tuple[str, str]:
     return name_text, setting_text
 
 
+def _fold_uuid_case(root: ET.Element) -> None:
+    """Ignore letter case in the resource UUIDs of a tree that is only compared."""
+    for node in root.iter():
+        if "href" in node.attrib:
+            node.set("href", resource_link_key(node.attrib["href"]))
+        if node.tag in _UUID_TAGS:
+            head, urn, uuid = (node.text or "").rpartition("urn:uuid:")
+            if not head and is_uuid(uuid):
+                node.text = urn + resource_uuid_key(uuid)
+
+
 def require_fresh_profile(before: NativeProfile, after: NativeProfile) -> None:
     if (
         not before.etag
@@ -232,6 +249,7 @@ def require_fresh_profile(before: NativeProfile, after: NativeProfile) -> None:
     left, right = DET.fromstring(before.raw), DET.fromstring(after.raw)
     # Only the direct outer entry publication time was observed to change on GET.
     for root in (left, right):
+        _fold_uuid_case(root)
         if root.tag == "{" + ATOM + "}entry":
             publication = root.findall("{" + ATOM + "}published")
             if len(publication) > 1:

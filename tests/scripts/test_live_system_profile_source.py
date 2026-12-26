@@ -968,6 +968,27 @@ async def test_source_arm_survives_replies_that_change_uuid_case(
     assert h.submit_job.await_count == h.delete_job.await_count == 3
 
 
+@pytest.mark.asyncio
+async def test_source_arm_completes_when_the_delete_is_followed_by_another_case(
+    monkeypatch, tmp_path
+):
+    p, h, taken = Respelled(("abcdef",)).reply(packet()), respelled_client(), []
+    namespaces(monkeypatch)
+    snapshot = source.snapshot
+
+    async def recorded(hmc, bound):
+        if hmc.submit_job.await_count == 3:
+            # Without this read, the last snapshot repeats the spelling of the first.
+            await hmc.list_child("LogicalPartition", L[0], "LogicalPartitionProfile")
+        taken.append(await snapshot(hmc, bound))
+        return taken[-1]
+
+    monkeypatch.setattr(source, "snapshot", recorded)
+    document = await source.capture(h, p, tmp_path / "private", **grant(p))
+    assert document["phase"] == "captured-and-reconciled"
+    assert len(taken) == 4 and taken[-1] != taken[0]
+
+
 def _damaged(rows, damage):
     """One reply in which one row no longer names one known resource."""
     row = rows[0] if isinstance(rows, list) else rows

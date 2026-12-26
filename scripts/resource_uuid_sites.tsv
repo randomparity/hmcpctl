@@ -5,13 +5,6 @@
 #2382	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	2	client_uuid.casefold()
 #2382	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	(run.p_uuid or "").lower()
 #2382	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	client_uuid.lower()
-#2381	scripts/live_test/arms/accelerator_qos.py	_canonical_uuid	fold	1	value.lower()
-#2381	scripts/live_test/arms/accelerator_qos.py	admit	compare	1	_canonical_uuid(entry.get("UUID")) != uuid
-#2381	scripts/live_test/arms/accelerator_qos.py	admit	compare	1	_canonical_uuid(system_entry.get("UUID")) != system_uuid
-#2381	scripts/live_test/arms/accelerator_qos.py	admit	fold	1	selector.casefold()
-#2381	scripts/live_test/arms/accelerator_qos.py	admit	fold	1	uuid.casefold()
-#2381	scripts/live_test/arms/accelerator_qos.py	before_effect	compare	1	(system_uuid, system_name) != (baseline["system_uuid"], baseline["system"])
-#2381	scripts/live_test/arms/accelerator_qos.py	recover_document	compare	1	uuid != baseline["system_uuid"]
 #2381	scripts/live_test/arms/creation_memory.py	_canonical	fold	1	value.lower()
 #2381	scripts/live_test/arms/creation_memory.py	_current_system	compare	1	actual != state.artifacts.creation_memory["system_uuid"]
 #2381	scripts/live_test/arms/creation_memory.py	_delete	compare	1	_canonical(_uuid_of(r)) != j["uuid"]
@@ -27,24 +20,8 @@
 #2381	scripts/live_test/arms/creation_memory_layout.py	_vios_baseline	key	1	row["uuid"]
 #2381	scripts/live_test/arms/creation_memory_layout.py	_vios_fixture	compare	1	row["uuid"] == identity
 #2381	scripts/live_test/arms/lpar_hardware_memory.py	_read	compare	1	_uuid_of(entry) != run.uuid
-#2381	scripts/live_test/arms/memory_move.py	admit	compare	1	peers[0]["uuid"] == peers[1]["uuid"]
 #2381	scripts/live_test/arms/memory_quantities.py	_read_current	fold	1	str(data.get("UUID", "")).casefold()
 #2381	scripts/live_test/arms/memory_quantities.py	_read_current	fold	1	str(run.uuid).casefold()
-#2381	scripts/live_test/arms/paging_switchover.py	_baseline	compare	1	before.current_native.uuid != expected.lower()
-#2381	scripts/live_test/arms/paging_switchover.py	_baseline	compare	1	before.target.uuid != selector.lower()
-#2381	scripts/live_test/arms/paging_switchover.py	_baseline	fold	1	expected.lower()
-#2381	scripts/live_test/arms/paging_switchover.py	_baseline	fold	1	selector.lower()
-#2381	scripts/live_test/arms/paging_switchover.py	_decode_before	key	1	provider.uuid
-#2381	scripts/live_test/arms/paging_switchover.py	_decode_before	key	1	uuid
-#2381	scripts/live_test/arms/paging_switchover.py	_decode_before	key	2	provider.uuid
-#2381	scripts/live_test/arms/paging_switchover.py	exercise_paging_switchover	compare	1	current.uuid != expected.lower()
-#2381	scripts/live_test/arms/paging_switchover.py	exercise_paging_switchover	fold	1	expected.lower()
-#2381	scripts/live_test/arms/processor_move.py	_peers	fold	1	peers[0]["uuid"].lower()
-#2381	scripts/live_test/arms/processor_move.py	_peers	fold	1	peers[1]["uuid"].lower()
-#2381	scripts/live_test/arms/processor_move.py	_same	fold	1	left.lower()
-#2381	scripts/live_test/arms/processor_move.py	_same	fold	1	right.lower()
-#2381	scripts/live_test/arms/processor_pool.py	_round_trip	compare	1	observed.uuid != original.uuid
-#2381	scripts/live_test/arms/processor_pool.py	recover	compare	1	data.get("system_uuid") != baseline["system_uuid"]
 #2381	scripts/live_test/arms/processor_quantities.py	_admit_fixture	fold	1	str((system or {}).get("UUID", "")).lower()
 #2381	scripts/live_test/arms/processor_quantities.py	_admit_fixture	fold	1	system_uuid.lower()
 #2381	scripts/live_test/arms/processor_quantities.py	_read_current	fold	1	str(data.get("UUID", "")).casefold()

@@ -561,6 +561,18 @@ async def test_live_uuid_case_different_identity_refused(boundary, source, ident
         assert state.writes == []
 
 
+@pytest.mark.asyncio
+async def test_live_uuid_case_pair_is_ambiguous(boundary):
+    state, partition, _, _ = boundary
+    async with arm.HMCClient(CONFIG) as hmc:
+        rows = [partition, {**partition, "UUID": TARGET.upper()}]
+        hmc.list_logical_partitions.side_effect = lambda *args: deepcopy(rows)
+        with pytest.raises(ValueError, match="one contained partition"):
+            await arm.admit(
+                hmc, SYSTEM, "sys-R1", TARGET, (), arm.configured(state.config)[1]
+            )
+
+
 @pytest.mark.parametrize("kind", ["LogicalPartition", "VirtualIOServer"])
 @pytest.mark.parametrize("phase", [0, 1])
 @pytest.mark.parametrize("source", ["system", "partition"])

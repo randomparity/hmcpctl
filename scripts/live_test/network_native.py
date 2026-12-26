@@ -63,8 +63,12 @@ def _competes(
     )
 
 
-def checked(rows: object) -> list[dict[str, str]]:
-    """Return a whole listing unchanged, or raise BadListing naming its first bad row."""
+def checked(rows: object, added: tuple[str, str] | None = None) -> list[dict[str, str]]:
+    """Return a whole listing unchanged, or raise BadListing naming its first bad row.
+
+    *added* is the partition name and slot of the client adapter that the run itself
+    just added. That one may name a server slot which already has its own client.
+    """
     if not isinstance(rows, list):
         raise BadListing("blank, or a line without the requested columns")
     for number, row in enumerate(rows, 1):
@@ -84,6 +88,9 @@ def checked(rows: object) -> list[dict[str, str]]:
     local = {(row["lpar_id"], row["slot_num"]): row for row in rows}
     claimed: set[tuple[str, str]] = set()
     for number, row in enumerate(rows, 1):
-        if _competes(row, local, claimed):
+        own = (row["lpar_name"], row["slot_num"]) == added
+        if not (own and row["adapter_type"] == "client") and _competes(
+            row, local, claimed
+        ):
             raise BadListing(f"row {number} competes for the endpoint it names")
     return rows

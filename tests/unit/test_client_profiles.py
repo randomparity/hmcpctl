@@ -9,9 +9,11 @@ import httpx
 import pytest
 from conftest import live_fixture
 from defusedxml.common import EntitiesForbidden
+from defusedxml.ElementTree import fromstring
 from resource_uuid_cases import INVALID_UUIDS, MIXED
 
 from hmcpctl.client.client_profiles import (
+    NativeProfile,
     profile_path,
     read_native_profile,
     require_fresh_profile,
@@ -347,7 +349,7 @@ async def test_native_write_failure_never_carries_echoed_headers(cut):
 
 
 @pytest.mark.asyncio
-async def test_freshness_matches_selectors_but_preserves_xml_case():
+async def test_freshness_matches_selectors_and_xml_in_any_letter_case():
     raw = native_xml(uuid=MIXED)
     hmc = client(response(raw), response(raw))
     a = await read_native_profile(hmc, "LogicalPartition", P, MIXED.lower(), S)
@@ -357,13 +359,90 @@ async def test_freshness_matches_selectors_but_preserves_xml_case():
         f"/rest/api/uom/LogicalPartition/{P}/LogicalPartitionProfile/{MIXED.upper()}",
     )
     require_fresh_profile(a, b)
+    require_fresh_profile(a, replace(b, raw=native_xml(uuid=MIXED.upper())))
     with pytest.raises(ValueError, match="content/identity changed"):
-        require_fresh_profile(a, replace(b, raw=native_xml(uuid=MIXED.upper())))
+        require_fresh_profile(a, replace(b, raw=native_xml(uuid=F)))
     with pytest.raises(ValueError, match="ETag"):
         require_fresh_profile(a, replace(b, etag="Opaque"))
     for invalid in INVALID_UUIDS:
         with pytest.raises(ValueError):
             require_fresh_profile(replace(a, uuid=invalid), replace(b, uuid=invalid))
+
+
+def nested_profile(raw=None, uuid=MIXED):
+    """A saved read that holds one UUID in every place known to name a resource."""
+    link = f"https://hmc.test/rest/api/uom/LogicalPartition/{uuid}"
+    raw = (
+        raw
+        or f"""<entry xmlns="{ATOM}"><id>urn:uuid:{uuid}</id>
+      <link rel="SELF" href="{link}/LogicalPartitionProfile/{uuid}/{uuid}?group=None"/>
+      <content><LogicalPartitionProfile xmlns="{UOM}">
+      <Metadata><Atom><AtomID>{uuid}</AtomID></Atom></Metadata>
+      <AssociatedPartition kb="ROR" href="{link}"/>
+      <ProfileName>{MIXED}</ProfileName><Description>{link.lower()}</Description>
+      <PowerControlPartitions><link href="{link}"/><link href="{link}/bad-Id"/>
+      </PowerControlPartitions>
+      <Port kb="CUD"><Metadata><Atom><AtomID kb="ROO">{uuid}</AtomID></Atom></Metadata>
+      <PartitionUUID>{uuid}</PartitionUUID><AssignedUUIDs>{MIXED}</AssignedUUIDs></Port>
+      </LogicalPartitionProfile></content></entry>"""
+    )
+    # The link that is not made of UUIDs only compares as text, so it keeps one spelling.
+    raw = raw.replace(f"{uuid}/bad-Id", f"{MIXED}/bad-Id")
+    return NativeProfile(uuid, "saved", "17", "opaque", fromstring(raw), raw, {})
+
+
+@pytest.mark.parametrize("respell", [str.lower, str.upper])
+def test_freshness_ignores_letter_case_in_nested_resource_uuids(respell):
+    before, after = nested_profile(), nested_profile(uuid=respell(MIXED))
+    saved = [(r.raw, ET.tostring(r.element)) for r in (before, after)]
+    require_fresh_profile(before, after)
+    require_fresh_profile(after, before)
+    assert saved == [(r.raw, ET.tostring(r.element)) for r in (before, after)]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        *(
+            (place + MIXED, place + value)
+            for place in (
+                "<id>urn:uuid:",
+                "<Atom><AtomID>",
+                '<AtomID kb="ROO">',
+                "<PartitionUUID>",
+                'kb="ROR" href="https://hmc.test/rest/api/uom/LogicalPartition/',
+                "/LogicalPartitionProfile/",
+            )
+            for value in (F, "", MIXED[:-1])
+        ),
+        (f"<PartitionUUID>{MIXED}</PartitionUUID>", ""),
+        ("<id>urn:uuid:", "<id>"),
+        ("https://hmc.test", "https://HMC.test"),
+        ("group=None", "group=none"),
+        (f"{MIXED}/bad-Id", f"{MIXED.upper()}/bad-Id"),
+        (f"<ProfileName>{MIXED}", f"<ProfileName>{MIXED.upper()}"),
+        (f"<AssignedUUIDs>{MIXED}", f"<AssignedUUIDs>{MIXED.upper()}"),
+        (f"{MIXED.lower()}</Description>", f"{MIXED}</Description>"),
+        ('kb="CUD"', 'kb="cud"'),
+        ("<Port ", '<Port ksv="V1_0" '),
+        ("</Port>", "<Added/></Port>"),
+    ],
+)
+def test_freshness_still_refuses_every_other_difference(old, new):
+    before = nested_profile()
+    assert old in before.raw
+    after = nested_profile(before.raw.replace(old, new))
+    with pytest.raises(ValueError, match="content/identity changed"):
+        require_fresh_profile(before, after)
+
+
+def test_freshness_compares_malformed_uuids_as_text():
+    lower, upper = (
+        nested_profile(nested_profile().raw.replace(MIXED, case(MIXED[:-1])))
+        for case in (str.lower, str.upper)
+    )
+    with pytest.raises(ValueError, match="content/identity changed"):
+        require_fresh_profile(lower, upper)
 
 
 @pytest.mark.asyncio
