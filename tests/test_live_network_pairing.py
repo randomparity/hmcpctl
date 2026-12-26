@@ -442,10 +442,13 @@ def _free_slot(st9):
     return f"{VIOS},1,5,server,3,{slot}\n"
 
 
-def test_recovery_cut_leftover(st9, recover):
+@pytest.mark.parametrize("shown", [False, True])
+def test_recovery_cut_leftover(st9, recover, shown):
     """What a cut listing no longer shows is not taken from the fresh one."""
     hmc = _hmc()
-    hmc.scsi = OPEN_SLOTS + _free_slot(st9) + hmc.scsi
+    slot = f"{VIOS},1,40,server,3,98\n"
+    assigned = _free_slot(st9) + slot + hmc.scsi
+    hmc.scsi = assigned + OPEN_SLOTS if shown else OPEN_SLOTS + assigned
     http = hmc.http
     hmc.http = lambda kind: (*http(kind)[:2], lambda _: httpx.Response(504))
     state = asyncio.run(st9(hmc))
@@ -455,10 +458,16 @@ def test_recovery_cut_leftover(st9, recover):
     _repair(hmc)
     code, output = recover(hmc, state)
     assert code == 0, output
-    # An adapter of the baseline that was gone after the add is still seen.
     rows = _saved(state)
     by_title = {row["tool"]: row for row in rows}
     native = by_title[_SCSI_TITLE("after add")]["data"]
+    # An assigned server slot that changed is seen if the baseline still shows it.
+    native[native.index(slot)] = slot.replace("98", "99")
+    code, output = recover(hmc, state, rows)
+    changed = "they disagree after the add: the server slots assigned to the client"
+    assert (code, changed in output) == ((2, True) if shown else (0, False)), output
+    native[native.index(slot.replace("98", "99"))] = slot
+    # An adapter of the baseline that was gone after the add is still seen.
     native.remove(f"{LPAR},3,2,client,1,11\n")
     native.remove(f"{VIOS},1,11,server,3,2\n")
     listed = by_title[_rest_title("after add", _SCSI_KIND)]

@@ -506,12 +506,14 @@ def _before_add(
 ) -> network_pairing.Agreed:
     """The baseline whose native listing was cut, with what the listing lost.
 
-    The REST listing names every adapter that was there. The rest is as after the add.
+    The REST listing names every adapter that was there. The rest that it lost is as
+    after the add. What it still shows stays, to be compared.
     """
     gone = network_pairing.Adapter("", ("", ""), frozenset(), frozenset(), "")
     keys = {resource_uuid_key(uuid) for uuid in listed}
     adapters = {key: after.adapters.get(key, gone) for key in keys}
-    return network_pairing.Agreed({**adapters, **baseline.adapters}, after.server_slots)
+    server_slots = {**after.server_slots, **baseline.server_slots}
+    return network_pairing.Agreed({**adapters, **baseline.adapters}, server_slots)
 
 
 def _scope(
