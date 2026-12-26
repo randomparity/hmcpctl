@@ -48,7 +48,7 @@ adapter is.
 |---|---|
 | Any pair, saved or fresh, disagrees | exit 2. The message names the partition, kind, moment and difference. |
 | An adapter does not show its baseline REST port pair at a later moment | exit 2 |
-| The native listing after the add is present and does not prove the adapter in the creation reply, by `added` | exit 2 |
+| The native listing after the add is present and does not prove the adapter in the creation reply, by `added` | exit 2. This needs a baseline pair that was compared (see the cut text below). |
 | The file shows a storage add of the kind, and a baseline row failed or is absent | missing evidence, exit 2 |
 | The native listing after the add passed, but its REST listing or creation reply is missing | missing evidence, exit 2 |
 | The file shows no add of the kind, and a baseline row failed or is absent | exit code as before. There is no change to clear. |
@@ -98,7 +98,8 @@ find it in both listings before deleting it.
     baseline row is left, since recovery reads only the kinds that have one.
   - A disagreement hidden in the cut part of a saved text is not seen.
   - If the HMC omits a client without a server adapter from its native listing, or prints ports
-    otherwise than expected, recovery gives exit 2 as ST9 stops.
+    otherwise than expected, recovery gives exit 2 as ST9 stops, also for an older file that gave
+    exit 0.
     [#2466](https://github.com/randomparity/hmcpctl/issues/2466) owns both questions.
 - **Covered elsewhere:** interrupted runs (#2394), mappings (#2392), Ethernet (#2388, #2389,
   #2390).
