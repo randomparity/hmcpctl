@@ -509,6 +509,7 @@ def _recover_generic_document(
             return _recover_pending_group(document, storage_error)
         return 2
     unread: list[str] = [storage_error] if storage_error else []
+    saved = document
     if message := lpar_power_custody_problem(document, subtasks):
         unread.append(message)
         document = without_damaged_rows(document)
@@ -569,7 +570,7 @@ def _recover_generic_document(
     witnessed = _WITNESSED_SUBTASKS | (set(subtasks) if round2_inputs else set())
     unwitnessed = sorted(set(subtasks) - witnessed)
     pcie = inputs_from_document(document)
-    partition = lpar_inputs_from_document(document, subtasks)
+    partition = lpar_inputs_from_document(document, subtasks, saved=saved)
     if skip_st42 and partition is not None:
         from dataclasses import replace
 

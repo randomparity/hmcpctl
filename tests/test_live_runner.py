@@ -5037,6 +5037,48 @@ def test_decode_artifacts_defaults_media_change_names_for_an_older_document():
     assert live_artifacts.decode_artifacts(artifacts).vmedia_change_names == []
 
 
+def test_an_older_claim_restores_as_a_repository_to_inspect(tmp_path):
+    """#2527. Before it, a create that failed could leave a claim too."""
+    artifacts = live_artifacts.LiveTestArtifacts(
+        vmedia_repo_created=True, vmedia_vg_uuid="vg-1", vmedia_powered_on=True
+    )
+    config, hmc_config = live_config.LiveTestConfig(), _live_hmc_config()
+    document = _result_document(config, hmc_config, artifacts)
+    results = tmp_path / "test-results-round2.json"
+    restored = []
+    made = [
+        {"subtask": 16, "tool": f"{tool}_media_repository", "status": "PASS"}
+        for tool in ("hmc_get", "hmc_create", "hmc_delete")
+    ]
+    older: list[tuple[dict, list]] = [
+        ({}, []),
+        ({"vmedia_vg_uuid": None, "vg_uuid": "vg-2"}, []),
+        ({"vmedia_vg_uuid": None, "vg_uuid": None}, []),
+        # Its rows alone show a create that no claim followed, then its delete.
+        ({"vmedia_repo_created": False, "vg_uuid": "vg-2"}, made[:2]),
+        ({"vmedia_repo_created": False, "vg_uuid": "vg-2"}, made),
+    ]
+    for change, rows in [({}, []), *older]:
+        if restored:
+            document["artifacts"].pop("vmedia_repo_pending", None)
+        document["artifacts"] |= change
+        document["results"] = rows
+        results.write_text(json.dumps(document))
+        state = runner.RunState(config=config)
+        assert runner._restore_artifacts_from_results(state, hmc_config, str(results))
+        record = state.artifacts
+        restored.append((record.vmedia_repo_created, record.vmedia_repo_pending))
+    pending = ["vg-1", "vg-2", "", "vg-2", None]
+    assert restored == [(True, None), *((False, group) for group in pending)]
+
+
+@pytest.mark.parametrize("name", ["vmedia_repo_created", "vmedia_powered_on"])
+def test_decode_artifacts_refuses_a_vmedia_flag_that_is_not_a_boolean(name):
+    artifacts = dataclasses.asdict(live_artifacts.LiveTestArtifacts()) | {name: 1}
+    with pytest.raises(TypeError, match=name):
+        live_artifacts.decode_artifacts(artifacts)
+
+
 def test_decode_artifacts_refuses_a_non_string_vios_backup_field():
     artifacts = asdict(live_artifacts.LiveTestArtifacts())
     artifacts["vios_backup_mapping"] = 3
@@ -5211,10 +5253,10 @@ def test_live_runner_parses_selection_and_result_defaults():
         group=None,
         results_path="test-results-round2.json",
     )
-    assert runner._parse_arguments(["--group", "vmedia"]) == runner.RunnerArguments(
+    assert runner._parse_arguments(["--group", "users"]) == runner.RunnerArguments(
         subtask=None,
-        group="vmedia",
-        results_path="test-results-vmedia.json",
+        group="users",
+        results_path="test-results-users.json",
     )
     assert runner._parse_arguments(
         ["--group", "all", "--results-file", "custom.json"]
@@ -11127,7 +11169,7 @@ def test_iso_bind_cli_rejects_before_bootstrap(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
         runner, "_bootstrap_config", lambda: pytest.fail("bootstrapped")
     )
-    assert runner._run_from_arguments(["--group", "vmedia"]) == 1
+    assert runner._run_from_arguments(["--group", "vmedia-boot"]) == 1
     assert "LIVE_TEST_ISO_BIND_HOST" in capsys.readouterr().out
     assert not started
 

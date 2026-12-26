@@ -514,6 +514,8 @@ class RunState:
     # Whether ST16 confirmed the VIOS, the partition and the repository in this process;
     # None when it did not run.
     vmedia_targets_confirmed: bool | None = None
+    # A media repository create of this process returned PASS.
+    vmedia_created_here: bool = False
 
     async def call(
         self,
@@ -762,7 +764,6 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     # ST11 creates an HMC user, so only its own arm dispatches it (#632).
     ROUND2_CORE: list(ROUND2_TASKS),
     "round2": [n for n in range(16) if n != 11],
-    "vmedia": list(range(16, 23)),
     "sriov": [23],
     "dedicated": [24],
     # The release's ST29 reads alone (#2483): no slot is chosen or changed.
@@ -821,6 +822,9 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     lpar_power.CORE_GROUP: list(lpar_power.CORE_TASKS),
     # The release's media check (#2526): one upload and one blank medium, no repository write.
     vmedia.CORE_GROUP: list(vmedia.CORE_TASKS),
+    # The rest of 16-22, one need each (#2527): a VIOS without a repository, and one with.
+    vmedia.REPOSITORY_GROUP: list(vmedia.REPOSITORY_TASKS),
+    vmedia.BOOT_GROUP: list(vmedia.BOOT_TASKS),
     # Not in "all": powers the test partition on and off and writes raw VIOS
     # mappings to capture how a virtual optical device changes media (#1284).
     "vmedia-media-change": [16, 71, 22],
@@ -1207,7 +1211,9 @@ def _restore_artifacts_from_results(
             raise TypeError("results hmc identity has the wrong JSON type")
         if saved_hmc != current_hmc:
             raise ValueError("results HMC identity does not match this run")
-        candidate = decode_artifacts(saved["artifacts"])
+        if "vmedia_repo_pending" not in saved_artifacts:
+            saved_artifacts |= vmedia.restored_claim(saved_artifacts, saved["results"])
+        candidate = decode_artifacts(saved_artifacts)
     except (
         OSError,
         UnicodeError,
@@ -1419,6 +1425,14 @@ async def _execute_run(
                     "❌ Existing results cannot be restored; use another --results-file."
                 )
                 return 1
+            if prior != results_path:
+                # Another run's file keeps its own record of the running partition and its
+                # claim: a copy would outlive the repository, so it is at most pending.
+                copied = state.artifacts
+                copied.vmedia_powered_on = False
+                if copied.vmedia_repo_created:
+                    copied.vmedia_repo_created = False
+                    copied.vmedia_repo_pending = copied.vmedia_vg_uuid or ""
             break
 
     full_storage = group == "storage" and subtask_filter is None
@@ -1568,6 +1582,6 @@ async def _execute_run(
     ):
         print(DISK_INCOMPLETE)
         return 1
-    if group == vmedia.CORE_GROUP and skipped:
-        return 1  # Every step of this route is required.
+    if vmedia.incomplete(group, state.results):
+        return 1
     return 1 if failed or stopped_early else 0
