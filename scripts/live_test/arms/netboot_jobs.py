@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import re
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from hmcpctl.client.core import HMCClient
@@ -20,6 +21,7 @@ from hmcpctl.jobs import (
 from hmcpctl.jobs.core import canonical_job_path
 from hmcpctl.operations.lpar.netboot import _matching_location
 from hmcpctl.xmlutil import leaf_text
+from live_test.results import same_resource
 
 PHASES = (
     "discovery intent",
@@ -144,9 +146,12 @@ def _check_parameters(request, expected):
             or not isinstance(value, str)
         ):
             raise ValueError("Unexpected ST77 job parameter")
-        if name == "LogicalPartitionProfileUUID":
-            value = value.lower()
-        if value != expected.pop(name):
+        wanted = expected.pop(name)
+        if not (
+            same_resource(value, wanted)
+            if name == "LogicalPartitionProfileUUID"
+            else value == wanted
+        ):
             raise ValueError("ST77 job parameter differs")
 
 
@@ -156,7 +161,7 @@ def check_directed_echo(entry, fixture, location, port):
         request,
         {
             "OperationType": "netboot",
-            "LogicalPartitionProfileUUID": fixture.profile_uuid.lower(),
+            "LogicalPartitionProfileUUID": fixture.profile_uuid,
             "SlotPhysicalLocationCode": location,
             "ConnectionSpeed": "auto",
             "DuplexMode": "auto",
@@ -185,19 +190,17 @@ def _check_discovery(outcome, fixture, location, config):
     request = _check_echo(
         entry, fixture, config.port, "GetNetworkBootDevices", "GetNetworkBootDevices"
     )
-    _check_parameters(
-        request, {"LogicalPartitionProfileUUID": fixture.profile_uuid.lower()}
-    )
+    _check_parameters(request, {"LogicalPartitionProfileUUID": fixture.profile_uuid})
     if _matching_location(entry, fixture.netboot.adapter_mac) != location:
         raise ValueError("ST77 discovery location differs")
 
 
 def _check_echo(entry, fixture, port, operation_name, echoed_name):
     resource = entry["Resource"]
-    if "TargetUuid" in resource:
-        target = leaf_text(resource["TargetUuid"])
-        if not isinstance(target, str) or target.lower() != fixture.partition.lower():
-            raise ValueError("ST77 job target differs")
+    if "TargetUuid" in resource and not same_resource(
+        leaf_text(resource["TargetUuid"]), fixture.partition
+    ):
+        raise ValueError("ST77 job target differs")
     if "RequestURL" in resource:
         href = _echo_object(resource, "RequestURL").get("href")
         if isinstance(href, str) and href.startswith("LogicalPartition/"):
@@ -207,7 +210,7 @@ def _check_echo(entry, fixture, port, operation_name, echoed_name):
         collection, _, partition = target_path.rpartition("/")
         if (
             collection != "/rest/api/uom/LogicalPartition"
-            or partition.lower() != fixture.partition.lower()
+            or not same_resource(partition, fixture.partition)
             or operation != operation_name
         ):
             raise ValueError("ST77 job RequestURL differs")
@@ -258,10 +261,17 @@ class ObservedClient(HMCClient):
         discovery=None,
     ):
         if job_path == self.discovery.path:
+            if discovery is not None and same_resource(
+                discovery.profile_uuid, self.fixture.profile_uuid
+            ):
+                # The product sends the spelling from its own read of the profile.
+                self.discovery = replace(
+                    self.discovery, profile_uuid=discovery.profile_uuid
+                )
             expected = build_job_request(
                 "GetNetworkBootDevices",
                 "LogicalPartition",
-                {"LogicalPartitionProfileUUID": self.fixture.profile_uuid},
+                {"LogicalPartitionProfileUUID": self.discovery.profile_uuid},
                 root_version="V1_1_0",
             )
             if (discovery, job_request_xml, schema_version, accept) != (
@@ -286,7 +296,7 @@ class ObservedClient(HMCClient):
                     "Directed submission requires a completed matching discovery"
                 )
             activation = PowerOnActivation(
-                partition_profile_uuid=self.fixture.profile_uuid,
+                partition_profile_uuid=self.discovery.profile_uuid,
                 operation_type="netboot",
                 netboot=self.fixture.netboot,
             )

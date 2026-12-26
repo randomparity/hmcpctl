@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from hmcpctl._resource_uuid import ResourceUUID
 from hmcpctl.config import HMCConfig
 from hmcpctl.errors import HMCError
 from hmcpctl.jobs import (
@@ -37,21 +38,18 @@ from live_test.arms import netboot_guest, netboot_jobs
 from live_test.config import hmc_identity
 from live_test.observation import Assertion
 from live_test.recovery.common import Finding, StateUnreadable
+from live_test.results import comparable_record, same_resource
 
 GROUP = "lpar-netboot"
 SUBTASK = 77
 BASELINE = "directed boot fixture"
 WITNESS = "hmc_power_on_lpar (directed boot job and guest witness)"
+ADAPTERS = {"nic", "scsi"}
 WITNESSED = ("verified", "initramfs-only", "installer-only")
 _BOOTING_STATES = frozenset({"starting", "open firmware"})
 _READINESS_POLL_SECONDS = 2
 Text = Annotated[str, Field(min_length=1, max_length=1024)]
 Sha = Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
-
-
-WireUUID = Annotated[
-    str, Field(pattern=r"^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")
-]
 
 
 class Fixture(BaseModel):
@@ -61,11 +59,11 @@ class Fixture(BaseModel):
     commit: Sha
     tree: Sha
     host: Text
-    system: WireUUID
-    partition: WireUUID
-    vios: WireUUID
+    system: ResourceUUID
+    partition: ResourceUUID
+    vios: ResourceUUID
     vios_name: Text
-    profile_uuid: WireUUID
+    profile_uuid: ResourceUUID
     profile_name: Text
     disk: Text
     mapping_id: Text
@@ -165,16 +163,15 @@ async def _inventory(call, f: Fixture):
         leaf_text(eth["PortVLANID"]),
     ) != (_mac(f.netboot.adapter_mac), str(f.nic_slot), str(f.vlan)):
         raise ValueError("Ethernet slot, VLAN or MAC differs from fixture")
-    if leaf_text(vs["VirtualSlotNumber"]) != str(f.scsi_slot) or peer[
-        "remote_vios_uuid"
-    ] != str(f.vios):
+    if leaf_text(vs["VirtualSlotNumber"]) != str(f.scsi_slot) or not same_resource(
+        peer["remote_vios_uuid"], f.vios
+    ):
         raise ValueError("SCSI slot or serving VIOS differs from fixture")
-    if (
+    if not same_resource(mapping["lpar_uuid"], f.partition) or (
         mapping["id"],
-        mapping["lpar_uuid"],
         mapping["backing_kind"],
         mapping["backing_name"],
-    ) != (f.mapping_id, str(f.partition), "VirtualDisk", f.disk):
+    ) != (f.mapping_id, "VirtualDisk", f.disk):
         raise ValueError("Scoped backing disk or mapping identity differs from fixture")
     return {
         "nic": network["UUID"],
@@ -183,6 +180,11 @@ async def _inventory(call, f: Fixture):
         "remote_slot": peer["remote_slot"],
         "state": str(await read("hmc_get_lpar_state")).casefold(),
     }
+
+
+def _same(found, expected):
+    """Compare inventories or baselines, ignoring letter case in adapter UUIDs."""
+    return comparable_record(found, ADAPTERS) == comparable_record(expected, ADAPTERS)
 
 
 async def _power_state(call, f):
@@ -198,7 +200,7 @@ async def _power_state(call, f):
 
 def _check_profile(rows, f, inventory):
     profile = _one(
-        [row for row in rows if row.get("UUID") == str(f.profile_uuid)],
+        [row for row in rows if same_resource(row.get("UUID"), f.profile_uuid)],
         "contained profile",
     )
     resource = profile["Resource"]
@@ -247,11 +249,10 @@ async def _baseline(hmc, state, call, f, *, required_state="not activated"):
         hmc, state.config.lp3_name, system_name_or_uuid=system
     )
     vios = await resolve_vios_uuid(hmc, f.vios_name, system_name_or_uuid=system)
-    if (hmc.config.host, system, lpar, vios) != (
-        f.host,
-        str(f.system),
-        str(f.partition),
-        str(f.vios),
+    if hmc.config.host != f.host or not (
+        same_resource(system, f.system)
+        and same_resource(lpar, f.partition)
+        and same_resource(vios, f.vios)
     ):
         raise ValueError(
             "Fixture HMC, managed system, partition or serving VIOS differs"
@@ -361,9 +362,10 @@ async def _after_discovery(hmc, state, call, f, baseline):
     async with asyncio.timeout(60):
         while True:
             observed = await _inventory(call, f)
-            if {**observed, "state": baseline["observed"]["state"]} != baseline[
-                "observed"
-            ]:
+            if not _same(
+                {**observed, "state": baseline["observed"]["state"]},
+                baseline["observed"],
+            ):
                 raise ValueError("Attachment changed during device discovery")
             if observed["state"] == "not activated":
                 break
@@ -376,7 +378,7 @@ async def _after_discovery(hmc, state, call, f, baseline):
                 raise ValueError("Unexpected partition state after discovery")
             await asyncio.sleep(2)
         fresh = await _baseline(hmc, state, call, f)
-        if any(fresh[key] != baseline[key] for key in fresh):
+        if not _same(fresh, {key: baseline[key] for key in fresh}):
             raise ValueError("Directed boot fixture changed during discovery")
 
 
@@ -556,7 +558,7 @@ async def exercise_product_netboot(client, state):
                 hmc.advance("switch accepted")
                 async with asyncio.timeout(60):
                     after = await _baseline(hmc, state, call, f)
-                if any(after[key] != baseline[key] for key in after):
+                if not _same(after, {key: baseline[key] for key in after}):
                     raise ValueError("Fixture changed during assignment handoff")
                 hmc.advance("post-switch fixture")
 
@@ -568,7 +570,7 @@ async def exercise_product_netboot(client, state):
                     **baseline,
                     "observed": {**baseline["observed"], "state": "running"},
                 }
-                if any(after[key] != expected[key] for key in after):
+                if not _same(after, {key: expected[key] for key in after}):
                     raise ValueError("Running partition and attached disk not verified")
 
             def released(value, console_bytes, offset, reason):
@@ -992,7 +994,7 @@ async def recover(call, facts):
         expected_state = "not activated" if not facts.directed_intent else current
         if receipts.get("directed", (None, None))[1] in SUCCESSFUL_JOB_STATUSES:
             expected_state = "running"
-        if actual != {**before, "state": expected_state}:
+        if not _same(actual, {**before, "state": expected_state}):
             findings.append(
                 Finding(
                     "ST77 target differs",

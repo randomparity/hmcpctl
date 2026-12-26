@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import asdict, fields
 from typing import TYPE_CHECKING
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.operations.lpar.ownership import authorize_lpar_ownership_description
 from hmcpctl.operations.systems import profiles as domain
@@ -17,6 +18,7 @@ from hmcpctl.resource_identity import resolve_system_uuid
 
 from ..config import hmc_identity
 from ..observation import Assertion
+from ..results import comparable_record, link_key, same_resource
 
 if TYPE_CHECKING:
     from fastmcp import Client
@@ -28,6 +30,15 @@ SUBTASK = 44
 GROUP = "system-profiles"
 PREFIX = "hmcpctl-live-sysprof-"
 SCENARIO = "st44-system-profiles"
+IDENTITY_FIELDS = {
+    "UUID",
+    "PartitionUUID",
+    "AtomID",
+    "href",
+    "system_uuid",
+    "partition_uuid",
+    "profile_uuid",
+}
 
 
 def configured(config: LiveTestConfig) -> list[domain.SystemProfilePair]:
@@ -72,7 +83,9 @@ async def snapshot(hmc_config, config):
         phase, records = await domain._inventory(hmc, system)
         selected = domain._resolve_pairs(phase, pairs)
         for member in selected:
-            resource = phase.entries[member.partition_uuid]["entry"]["Resource"]
+            resource = phase.entries[resource_uuid_key(member.partition_uuid)]["entry"][
+                "Resource"
+            ]
             if "Description" not in resource:
                 raise ValueError("system-profile ownership evidence is missing")
             authorize_lpar_ownership_description(
@@ -95,6 +108,33 @@ async def snapshot(hmc_config, config):
         return json.loads(encoded)
 
 
+def _keyed_member(member):
+    match member:
+        case [kind, resource, list(profiles)]:
+            keyed = [
+                [link_key(p[0]), *p[1:]]
+                if isinstance(p, list) and p and isinstance(p[0], str)
+                else p
+                for p in profiles
+            ]
+            # Older files list profiles in the order of the spelled UUIDs.
+            return [kind, resource, sorted(keyed, key=json.dumps)]
+    return member
+
+
+def _comparable(snapshot):
+    """Copy a snapshot for comparison only, ignoring letter case in its UUIDs."""
+    record = comparable_record(snapshot, IDENTITY_FIELDS)
+    match record:
+        # Older files hold spelled UUIDs where the product now puts keys.
+        case {"stable": [str(system), name, namespace, dict(members)]}:
+            # A list, so that two members saved under one key are not merged.
+            keyed = [[link_key(k), _keyed_member(v)] for k, v in members.items()]
+            keyed.sort(key=lambda item: item[0])
+            record["stable"] = [link_key(system), name, namespace, keyed]
+    return record
+
+
 def _ordered_records(records):
     if not isinstance(records, list) or any(
         not isinstance(row, dict) or not isinstance(row.get("name"), str)
@@ -104,6 +144,14 @@ def _ordered_records(records):
     if len({row["name"] for row in records}) != len(records):
         raise ValueError("system-profile records contain duplicate names")
     return sorted(records, key=lambda row: row["name"])
+
+
+def _lists(listing, expected):
+    """Whether a product listing holds exactly the records of a snapshot."""
+    records = _ordered_records(listing.get("records"))
+    return comparable_record(records, IDENTITY_FIELDS) == comparable_record(
+        expected["records"], IDENTITY_FIELDS
+    )
 
 
 def expected_snapshot(before, owned):
@@ -208,17 +256,17 @@ def validate_finished(artifacts, config):
         raise ValueError("system-profile finite terminal sequence is incomplete")
     before = artifacts.system_profile_baseline["before"]
     listing = artifacts.system_profile_baseline.get("listing")
-    expected_records = expected_snapshot(
+    expected_listing = expected_snapshot(
         before, {names[0]: before["selected"], names[1]: before["selected"][:1]}
-    )["records"]
+    )
     if (
         not isinstance(listing, dict)
         or listing.get("source") != "ssh-command"
-        or listing.get("system_uuid") != before["system_uuid"]
+        or not same_resource(listing.get("system_uuid"), before["system_uuid"])
         or listing.get("job") is not None
         or listing.get("command_status") != "completed"
         or listing.get("error") is not None
-        or _ordered_records(listing.get("records")) != expected_records
+        or not _lists(listing, expected_listing)
     ):
         raise ValueError(
             "system-profile whole-list reader proof is missing or contradictory"
@@ -231,8 +279,7 @@ def validate_finished(artifacts, config):
             or not successful(outcome)
             or outcome.get("action") != action
             or outcome.get("name") != name
-            or outcome.get("system_uuid")
-            != artifacts.system_profile_baseline["before"]["system_uuid"]
+            or not same_resource(outcome.get("system_uuid"), before["system_uuid"])
         ):
             raise ValueError(
                 "system-profile stage outcome is failed, unknown or contradictory"
@@ -249,12 +296,14 @@ async def reconcile(hmc_config, config, artifacts):
     current = await snapshot(hmc_config, config)
     before = artifacts.system_profile_baseline.get("before")
     expected = artifacts.system_profile_baseline.get("activation_expected", before)
-    if not isinstance(before, dict) or current != expected:
+    if not isinstance(before, dict) or _comparable(current) != _comparable(expected):
         raise ValueError(
             "system-profile baseline differs or is unavailable; manual reconciliation required"
         )
     validate_finished(artifacts, config)
-    if current != before or config.system_profile_activation_action in {
+    if _comparable(current) != _comparable(
+        before
+    ) or config.system_profile_activation_action in {
         "activate",
         "validate-and-activate",
     }:
@@ -294,7 +343,7 @@ async def exercise_system_profiles(client: Client, state: RunState) -> None:
     action = state.config.system_profile_activation_action
     for stage, _action, name in stages(names, action):
         current = await snapshot(state.hmc_config, state.config)
-        if current != expected_snapshot(working, owned):
+        if _comparable(current) != _comparable(expected_snapshot(working, owned)):
             raise ValueError(
                 "system-profile pre-effect baseline changed; no later writes"
             )
@@ -335,11 +384,10 @@ async def exercise_system_profiles(client: Client, state: RunState) -> None:
                 and isinstance(listing, dict)
                 and listing.get("command_status") == "completed"
                 and listing.get("source") == "ssh-command"
-                and listing.get("system_uuid") == system
+                and same_resource(listing.get("system_uuid"), system)
                 and listing.get("job") is None
                 and listing.get("error") is None
-                and _ordered_records(listing.get("records"))
-                == expected_snapshot(working, owned)["records"]
+                and _lists(listing, expected_snapshot(working, owned))
             )
             state.record_verified(
                 SUBTASK,
@@ -357,7 +405,8 @@ async def exercise_system_profiles(client: Client, state: RunState) -> None:
             working = activation_baseline(before, current, owned)
             artifacts.system_profile_baseline["activation_expected"] = working
             state.checkpoint()
-    if await snapshot(state.hmc_config, state.config) != working:
+    final = await snapshot(state.hmc_config, state.config)
+    if _comparable(final) != _comparable(working):
         raise ValueError(
             "system-profile final baseline differs; caller reconciliation required"
         )
@@ -405,7 +454,7 @@ def activation_baseline(before, current, owned):
     a, z = deepcopy(expected), deepcopy(current)
     for item in (a, z):
         for member in before["selected"]:
-            resource = item["stable"][3][member["partition_uuid"]][1]
+            resource = item["stable"][3][resource_uuid_key(member["partition_uuid"])][1]
             for key in (
                 "PartitionState",
                 "LastActivatedProfile",
@@ -414,7 +463,7 @@ def activation_baseline(before, current, owned):
                 "PartitionProcessorConfiguration",
             ):
                 resource.pop(key, None)
-    if a != z:
+    if _comparable(a) != _comparable(z):
         raise ValueError(
             "protected system-profile baseline changed beyond selected activation facts"
         )

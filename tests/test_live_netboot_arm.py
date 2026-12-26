@@ -4,10 +4,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import make_config
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
 from live_test.arms import product_netboot as arm
+
+FOREIGN = "abcdef99-9999-4999-8999-999999999999"
 
 
 def test_recovery_refuses_run_without_completed_observer():
@@ -22,11 +26,11 @@ def fixture():
             "commit": "a" * 40,
             "tree": "b" * 40,
             "host": "example.test",
-            "system": "11111111-1111-4111-8111-111111111111",
-            "partition": "22222222-2222-4222-8222-222222222222",
-            "vios": "33333333-3333-4333-8333-333333333333",
+            "system": "abcdef11-1111-4111-8111-111111111111",
+            "partition": "abcdef22-2222-4222-8222-222222222222",
+            "vios": "abcdef33-3333-4333-8333-333333333333",
             "vios_name": "vios",
-            "profile_uuid": "44444444-4444-4444-8444-444444444444",
+            "profile_uuid": "abcdef44-4444-4444-8444-444444444444",
             "profile_name": "boot",
             "disk": "disk",
             "mapping_id": "vhost0/vtscsi0",
@@ -53,7 +57,19 @@ def fixture():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "drift",
-    ["", "ethernet", "disk", "power", "missing_witness", "missing-scsi", "missing-nic"],
+    [
+        "",
+        "ethernet",
+        "disk",
+        "power",
+        "missing_witness",
+        "missing-scsi",
+        "missing-nic",
+        "respelled",
+        "other-nic",
+        "other-vios",
+        "other-partition",
+    ],
 )
 async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
     reads = []
@@ -113,7 +129,28 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
         rows["ClientNetworkAdapter"][0]["Resource"]["VirtualSlotNumber"] = "1"
     if drift == "disk":
         rows["hmc_list_storage_mappings"][0]["backing_name"] = "other"
-    if drift in {"ethernet", "disk", "missing_witness"}:
+    nic = rows["ClientNetworkAdapter"][0]
+    scsi = rows["VirtualSCSIClientAdapter"][0]
+    mapping = rows["hmc_list_storage_mappings"][0]
+    if drift == "respelled":
+        # One adapter changes case in the saved file, the other on the HMC.
+        before["nic"] = before["nic"].upper()
+        scsi["UUID"] = scsi["UUID"].upper()
+        scsi["paired_identity"]["remote_vios_uuid"] = fixture.vios.upper()
+        mapping["lpar_uuid"] = fixture.partition.upper()
+    if drift == "other-nic":
+        nic["UUID"] = FOREIGN
+    if drift == "other-vios":
+        scsi["paired_identity"]["remote_vios_uuid"] = FOREIGN
+    if drift == "other-partition":
+        mapping["lpar_uuid"] = FOREIGN
+    if drift in {
+        "ethernet",
+        "disk",
+        "missing_witness",
+        "other-vios",
+        "other-partition",
+    }:
         with pytest.raises(arm.StateUnreadable):
             await arm.recover(
                 call,
@@ -133,7 +170,7 @@ async def test_recovery_reads_scoped_adapters_and_attached_disk(fixture, drift):
                 fixture, before, None, {"directed": ("p", "COMPLETED_OK")}, True, True
             ),
         )
-        assert bool(findings) == (drift == "power")
+        assert bool(findings) == (drift in {"power", "other-nic"})
     assert reads.count("hmc_list_storage_mappings") == 2
 
 
@@ -150,19 +187,37 @@ def test_fixture_preserves_hmc_uuid_spelling_and_masks_invalid_input(fixture):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("saved", ["020000000001", None, "020000000002"])
+@pytest.mark.parametrize(
+    ("saved", "named", "other"),
+    [
+        *((mac, "", None) for mac in ("020000000001", None, "020000000002")),
+        *(
+            ("020000000001", named, value)
+            for named in ("system", "partition", "vios", "profile_uuid")
+            for value in (FOREIGN, None, INVALID_UUIDS[1])
+        ),
+        ("020000000001", "duplicate", None),
+    ],
+)
 async def test_interruption_profile_prevents_unsafe_activation(
-    fixture, monkeypatch, saved
+    fixture, monkeypatch, saved, named, other
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     hmc = AsyncMock()
     hmc.config = SimpleNamespace(host=fixture.host)
+    # The HMC answers in another letter case than the fixture file.
+    found = {
+        name: getattr(fixture, name).upper()
+        for name in ("system", "partition", "vios", "profile_uuid")
+    }
+    if named in found:
+        found[named] = other
     current = {
         "LogicalPartitionProfile": [
             {
-                "UUID": fixture.profile_uuid,
+                "UUID": found["profile_uuid"],
                 "Resource": {
                     "ProfileName": fixture.profile_name,
                     "IOConfigurationInstance": {
@@ -203,14 +258,19 @@ async def test_interruption_profile_prevents_unsafe_activation(
 
     hmc.list_child.side_effect = read
     for method, value in (
-        ("resolve_system_uuid", fixture.system),
-        ("resolve_lpar_uuid", fixture.partition),
-        ("resolve_vios_uuid", fixture.vios),
+        ("resolve_system_uuid", found["system"]),
+        ("resolve_lpar_uuid", found["partition"]),
+        ("resolve_vios_uuid", found["vios"]),
         ("_inventory", {"state": "not activated", "remote_slot": 4, "remote_id": 5}),
     ):
         monkeypatch.setattr(arm, method, AsyncMock(return_value=value))
     config = SimpleNamespace(system_name="system", lp3_name="partition")
     expected = "omit a current adapter" if saved == "020000000001" else "saved MAC"
+    if named == "duplicate":
+        profiles = current["LogicalPartitionProfile"]
+        profiles.append({**profiles[0], "UUID": fixture.profile_uuid})
+    if named:
+        expected = "exactly one contained profile|serving VIOS differs"
     with pytest.raises(ValueError, match=expected):
         await arm._baseline(hmc, SimpleNamespace(config=config), AsyncMock(), fixture)
     hmc.submit_job.assert_not_awaited()
@@ -260,6 +320,89 @@ def test_validation_masks_nested_network_errors_on_recovery(fixture):
     with pytest.raises(ValueError, match="Invalid private ST77 fixture") as error:
         arm.recovery_input(doc, Path("/unused"))
     assert "private-network-value" not in str(error.value)
+
+
+@pytest.mark.parametrize("field", ["system", "partition", "vios", "profile_uuid"])
+def test_recovery_refuses_a_saved_fixture_with_a_damaged_uuid(fixture, field):
+    for value in (*INVALID_UUIDS, *NON_STRING_UUIDS):
+        baseline = {"fixture": {**fixture.model_dump(), field: value}}
+        row = {
+            "subtask": 77,
+            "tool": arm.BASELINE,
+            "status": "PASS",
+            "data": baseline,
+        }
+        with pytest.raises(ValueError, match="Invalid private ST77 fixture"):
+            arm.recovery_input({"results": [row]}, Path("/unused"))
+
+
+def _directed_echo(fixture, partition, profile, url_partition):
+    parameters = {
+        "OperationType": "netboot",
+        "LogicalPartitionProfileUUID": profile,
+        "SlotPhysicalLocationCode": "TEST-C4",
+    }
+    href = (
+        f"https://example.test/rest/api/uom/LogicalPartition/{url_partition}/do/PowerOn"
+    )
+    return {
+        "Resource": {
+            "TargetUuid": partition,
+            "RequestURL": {"href": href},
+            "JobRequestInstance": {
+                "JobParameters": {
+                    "JobParameter": [
+                        {"ParameterName": k, "ParameterValue": v}
+                        for k, v in parameters.items()
+                    ]
+                }
+            },
+        }
+    }
+
+
+def test_job_echo_must_name_the_fixture_in_any_letter_case(fixture):
+    names = (fixture.partition, fixture.profile_uuid, fixture.partition)
+
+    def check(*values):
+        echo = _directed_echo(fixture, *values)
+        arm.netboot_jobs.check_directed_echo(echo, fixture, "TEST-C4", 443)
+
+    check(*names)
+    check(*(name.upper() for name in names))
+    for i in range(3):
+        for value in (FOREIGN, *INVALID_UUIDS[1:4]):
+            with pytest.raises(ValueError, match="ST77 job"):
+                check(*names[:i], value, *names[i + 1 :])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", ["identity", "request", "both"])
+async def test_discovery_for_another_profile_is_refused_before_any_write(fixture, sent):
+    from hmcpctl.client.discovery import DiscoveryJobIdentity
+    from hmcpctl.jobs import build_job_request
+
+    phases = []
+    hmc = arm.netboot_jobs.ObservedClient(
+        make_config(host=fixture.host),
+        fixture,
+        lambda name, _values: phases.append(name),
+    )
+    identity = fixture.profile_uuid if sent == "request" else FOREIGN
+    request = fixture.profile_uuid if sent == "identity" else FOREIGN
+    with pytest.raises(ValueError, match="differs from the reserved fixture"):
+        await hmc.submit_job(
+            hmc.discovery.path,
+            build_job_request(
+                "GetNetworkBootDevices",
+                "LogicalPartition",
+                {"LogicalPartitionProfileUUID": request},
+                root_version="V1_1_0",
+            ),
+            accept="*/*",
+            discovery=DiscoveryJobIdentity(fixture.partition, identity),
+        )
+    assert phases == []
 
 
 def test_only_guest_bytes_after_complete_console_acknowledgement():
