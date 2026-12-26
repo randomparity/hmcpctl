@@ -1839,6 +1839,8 @@ def test_placement_drift_never_names_new_uuids_as_removable():
     assert FOREIGN in text
     assert "remove only" not in text
     assert "not proven to be the run's" in text
+    assert "unconfirmed deletion" in text
+    assert "ownership not proven" in text
 
 
 @pytest.mark.asyncio
@@ -3087,20 +3089,20 @@ def test_label_sibling(label_run, monkeypatch, fault):
     recover(2, VIOS, "fcs0" if fault == "port" else PRE_EXISTING_GROUP)
 
 
-def _omit_slot(monkeypatch, hmc, rows, fault):
+def _omit_slot(monkeypatch, rows, fault):
+    """Omit one slot of the mapping. The other slot then has nothing to match."""
     read = network.network_mappings.read
+    slots = {"client_slot": "77", "server_slot": "77", fault: None}
 
     async def optional(*args):
         reply = await read(*args)
-        reply["mappings"]["vhost0/vtd0"][fault] = None
+        reply["mappings"]["vhost0/vtd0"].update(slots)
         return reply
 
     monkeypatch.setattr(network.network_mappings, "read", optional)
     for row in rows:
         if row["tool"].startswith("ST9 vSCSI mappings"):
-            row["data"]["mappings"]["vhost0/vtd0"][fault] = None
-        if row["tool"].startswith("hmc_run_command (vSCSI adapters, label owners, "):
-            row["data"] = hmc.scsi.splitlines(keepends=True)
+            row["data"]["mappings"]["vhost0/vtd0"].update(slots)
 
 
 @pytest.mark.parametrize(
@@ -3120,8 +3122,7 @@ def test_label_slots(label_run, monkeypatch, fault):
     elif fault == "fresh":
         hmc.scsi = _OTHER_PAIR
     elif fault != "extra":
-        hmc.scsi = _OTHER_PAIR
-        _omit_slot(monkeypatch, hmc, rows, fault)
+        _omit_slot(monkeypatch, rows, fault)
     if fault in ("saved", "fresh"):
         recover(2, "mapping slots")
     else:
