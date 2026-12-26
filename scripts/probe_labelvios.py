@@ -91,7 +91,10 @@ def load_profiles() -> list[Profile]:
 async def run_ssh_command(
     conn: asyncssh.SSHClientConnection, cmd: str
 ) -> tuple[int, str, str]:
-    """Run *cmd*; return (exit_status, stdout, stderr).  Never raises."""
+    """Run *cmd*; return (exit_status, stdout, stderr).  Never raises.
+
+    -1 means that the command did not report an exit status; stderr says why.
+    """
     try:
         result = await conn.run(cmd, check=False)
         stdout = result.stdout or ""
@@ -100,7 +103,9 @@ async def run_ssh_command(
             stdout = stdout.decode(errors="replace")
         if isinstance(stderr, bytes):
             stderr = stderr.decode(errors="replace")
-        return result.exit_status or 0, stdout, stderr
+        if result.exit_status is None:
+            return -1, stdout, f"{stderr}\nSSH command supplied no exit status".strip()
+        return result.exit_status, stdout, stderr
     except Exception as exc:  # noqa: BLE001 - the probe reports any failure as a result field
         return -1, "", str(exc)
 
