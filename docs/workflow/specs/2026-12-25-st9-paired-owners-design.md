@@ -22,18 +22,20 @@ native number and exact name.
 
 - **Partitions.** The client number is the one in the REST owner inventory. The serving VIOS is
   in it too. Names and numbers in the native rows agree with the names of the client and of
-  every VIOS in it. The REST readers have already checked the system name, the UUIDs, the
-  inactive client and the typed parent and peer links against the same inventory.
+  every VIOS in it. The REST reader has already checked each system name, UUID, client state,
+  parent link and peer link that a reply holds against the same inventory.
 - **Server slots.** A native server row that names the client is on a VIOS in the inventory. For
   vSCSI it is on the serving VIOS only. The slots assigned to the client on the serving VIOS are
   the ones ST9 can choose from, occupied or not. A slot open to any partition is not one of them.
 - **Client slots.** The client's native client rows and its REST adapters occupy the same slots.
   At each slot, both name the same VIOS number and server slot. A REST adapter that omits either
-  one does not agree.
-- **Ports, vFC only.** A complete native pair is two different WWPNs. It must be the REST pair at
-  that slot, in either order and letter case. A single WWPN, as in the captured listing, or no
-  `wwpns` field is incomplete. It is kept and proves no pair, but a single WWPN must be one of the
-  REST pair when there is one. Any other value is a disagreement. No port of the client's pairs may
+  one, its `LocalPartitionID` or its `ConnectingPartition` link does not agree. The
+  [captured replies](../../adr/0374-vfc-vscsi-client-adapter-reads-and-update-disposition.md)
+  hold them for both kinds.
+- **Ports, vFC only.** A complete native pair is two different WWPNs with a comma between them. It
+  must be the REST pair at that slot, in either order and letter case. A single WWPN or no `wwpns`
+  field is incomplete. It is kept and proves no pair, but a single WWPN must be one of the REST
+  pair when there is one. Any other value is a disagreement. No port of the client's pairs may
   be in another adapter's complete pair, on any partition.
 
 The result maps each adapter's UUID key to its slot, server end and ports. It keeps the listed UUID
@@ -84,8 +86,11 @@ recorder cut. Exit codes for clean files stay as they are, before and after this
   - No capture shows the native listing between an add and its delete. The rule expects one new
     client row, with a complete pair for vFC, and an unchanged server row. If the HMC answers
     otherwise, the adapter stays and the operator removes it. The hardware run must settle this.
-  - The order of the two WWPNs is not compared, because no capture shows both sources for one
-    adapter. The two values identify the pair.
+  - The port values in the vFC capture are redacted, so it shows neither how many ports the HMC
+    prints nor the comma. If the HMC prints a pair otherwise, ST9 stops. The hardware run must
+    settle this too. The order of the two WWPNs is not compared, as the values identify the pair.
+  - The HMC chooses the new client slot. If it picks one that another server slot already names,
+    the two contradict each other, so the adapter stays and the operator removes it.
   - A change between the last read and the write it allows is not seen before the write.
   - The names of other client partitions are compared only within the native listing.
   - The owner inventory is read once per run. A later change shows only if a native row or a REST
