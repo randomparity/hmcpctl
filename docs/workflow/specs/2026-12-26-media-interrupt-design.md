@@ -1,0 +1,101 @@
+# Media tests: what an interrupted or copied record may still do
+
+## Problem and decision
+
+The [media split](2026-12-25-vmedia-split-design.md) (#2527) lets a run delete only a repository that
+its own create made. Five gaps are left (#2560). A run that stops during a repository delete keeps
+its claim, so subtask 22 can delete a repository that someone made later. A run that restores
+another run's file writes that file's boot order. A contradictory record still gives a delete
+command. Three rules have no test, and the guide moves a file aside too early.
+
+This design changes those rules of the split design and adds no record field. Everything else in
+it stands.
+
+## Repository delete
+
+A delete uses the pending mark as a create does. The arm sets the mark in place of the claim, saves
+the results file, and only then sends the call. The save covers a process that is killed, because
+the file on disk could otherwise still hold the claim. If the save fails, no delete is sent.
+
+| Event, for the three deletes of ST17 and ST22 | Claim | Pending mark |
+|---|---|---|
+| before the call | cleared | set to the group |
+| the run stops during the call, or during the read that confirms it | cleared | set |
+| ST17's first delete returns PASS | cleared | cleared |
+| ST17's delete returns another status | set | cleared |
+| the confirming read of ST17's second delete, or of ST22, shows no repository | cleared | cleared |
+| that read shows a repository, or fails | set | cleared |
+
+The last four rows are the results of today (C2). ST22 reads after a delete with any status, so
+its result comes from the read. A repository that such a stopped run did not delete is left to the
+steps by hand.
+
+## Boot order of another run's file
+
+The step in the runner that already turns a copied claim into a pending mark also drops the copied
+`vmedia_orig_boot_order`. It prints that the file holds a saved boot order, names the file, and
+says that this run does not write it and how subtask 22 on that file does. The file keeps its
+record. A run on its own file restores as today.
+
+Without the copied record ST20 is no longer held back by it: it reads its own baseline and puts
+that back, so the order that was there stays there. The check in `_require_recorded` loses only a
+case about a boot order that the run no longer holds.
+
+## Contradictory record
+
+A claim that names no group, or that stands beside a pending mark, proves nothing.
+
+- `_owns_repository` in the arm also requires that there is no pending mark. A claim without a
+  group already fails its comparison.
+- `_repository_claim` in recovery owns a repository only for a claim with a group and no mark.
+  Otherwise it reports the marked group, or the claimed one, or the empty mark that names no group,
+  as pending.
+- `_unreadable_claims` also calls a claim beside a mark damaged, so recovery exits 2.
+
+Files from before #2527 have no mark, and their rows decide as today.
+
+## Text
+
+The preflight text of `vmedia-repository` says that subtask 22 also removes a medium and mapping
+that a restored earlier file names, and that no boot order is written. The guide says that an
+interrupted delete leaves an unconfirmed repository, that a boot order is restored only from its
+own file, and that saved files are moved aside after the last recovery check. Recovery's
+unconfirmed text names an interrupted delete too.
+
+## Verification
+
+Tests cover: a stop at each delete and each confirming read, before and after the HMC acts, then
+recovery and subtask 22 with a repository made later; the file on disk at the moment of each
+delete; a copied boot order; both contradictory records in recovery and in subtask 22; and the
+three rules of the issue's evidence item 4. Each new test fails without its rule.
+
+## Failure model
+
+- Actors and deployments
+  - one operator in a serial candidate checkout, the local runner, one HMC
+  - offline CI with doubles
+- Invariants and assets
+  - a repository that someone made after an interrupted delete is not deleted by subtask 22, and
+    recovery prints no delete command for it
+  - a run writes no boot order that it took from another run's file
+- Accepted failure classes
+  - those of the split design, except the interrupted delete of a file saved since this change
+  - a delete that returned PASS and whose confirming read failed keeps the claim, and so does a
+    delete that returned an error although the HMC did it, until a read shows no repository:
+    criterion C2 keeps these results
+  - a file that a version before this change saved during a delete still holds a claim: the file
+    cannot show it. The guide says to find out who made the repository first
+  - a killed process whose last save is older than its last step: the file can report a repository
+    as unconfirmed that is gone or is the run's own, never as owned after a delete was sent
+  - subtask 22 on the file that saved a boot order writes it, also over a later one: C3 asks for
+    this. The message and the guide say to compare first
+  - media names restored from another file: out of scope, and they carry the tag of a run
+- Covered elsewhere
+  - VIOS and partition that ST0 and ST1 record #2532; reruns #2343; replay #2344; hardware #2279
+
+## Threat model
+
+- Boundaries: none added. Saved results and HMC replies are read as before.
+- Actors: the operator and the checkout are trusted. Saved results and replies can be wrong.
+- Controls: the ownership rule in one function on each side, typed decoding, and quoted commands.
+- Out of scope: an operator who edits evidence on purpose.
