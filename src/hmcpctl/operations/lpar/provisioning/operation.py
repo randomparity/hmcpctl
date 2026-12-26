@@ -42,6 +42,7 @@ from hmcpctl.operations.lpar.assignments import (
 )
 from hmcpctl.operations.lpar.boot_order import read_lpar_boot_order, set_lpar_boot_order
 from hmcpctl.operations.lpar.creation.core import (
+    CreateAttempt,
     CreationEvidence,
     LparCreation,
     _create_and_stamp_lpar,
@@ -209,6 +210,10 @@ _LEG_ERRORS = (HMCError, HMCCLIError, ValueError, LookupError, EffectNotApplied)
 _TLS_PROVISION_ABORTED = (
     "TLS certificate identity verification failed; provisioning stopped. Inspect "
     "known partition, profile and job state before retrying."
+)
+_LOOK_FIRST = (
+    "the partition may still appear. Look for it on the HMC before provisioning again "
+    "or resuming"
 )
 _BUILD_INTERRUPTED = (
     "the build entry's run was interrupted and its result is unrecorded; hmcpctl "
@@ -1322,6 +1327,7 @@ class _Run:
 
     async def _write_create(self, system_uuid: str) -> dict[str, Any]:
         request = self.request
+        attempt = CreateAttempt()
         try:
             creation_request = LparCreation(
                 request.name,
@@ -1345,23 +1351,23 @@ class _Run:
                 )
             else:
                 creation, observations = await _create_and_stamp_lpar(
-                    self.hmc, self.system, creation_request
+                    self.hmc, self.system, creation_request, attempt=attempt
                 )
         except HMCTLSFingerprintError:
             raise
         except Exception as exc:
             if self.ctx.inline:
                 raise
-            entries = await self.hmc.list_logical_partitions(system_uuid)
-            if not _named(entries, request.name):
-                raise EffectNotApplied(
-                    f"the HMC did not create the partition ({type(exc).__name__}); "
-                    "no partition of the requested name exists"
-                ) from exc
-            raise
+            failure = await self._create_failure(system_uuid, attempt, exc)
+            if failure is None:
+                raise
+            raise failure from exc
         uuid = (creation.lpar or {}).get("UUID")
         if not isinstance(uuid, str) or not is_uuid(uuid):
-            raise HMCError("the create returned no partition UUID")
+            problem = "the create returned no partition UUID"
+            if self.ctx.inline:
+                raise HMCError(problem)
+            raise OperationFailed(f"{problem}; {_LOOK_FIRST}")
         self.ctx.wire_partition_uuid = uuid
         self.ownership_stamped = creation.ownership_stamped
         self.warnings.extend(creation.warnings)
@@ -1376,6 +1382,29 @@ class _Run:
             "name": request.name,
             "follow_ups": follow_ups,
         }
+
+    async def _create_failure(
+        self, system_uuid: str, attempt: CreateAttempt, exc: Exception
+    ) -> Exception | None:
+        """What a failed create ends as, or ``None`` when its partition is listed."""
+        try:
+            entries = await self.hmc.list_logical_partitions(system_uuid)
+        except HMCTLSFingerprintError:
+            raise
+        except HMCError:
+            if not attempt.may_exist:
+                raise
+            entries = []
+        if _named(entries, self.request.name):
+            return None
+        if attempt.may_exist:
+            return OperationFailed(
+                f"the outcome of the create is unknown ({type(exc).__name__}); {_LOOK_FIRST}"
+            )
+        return EffectNotApplied(
+            f"the HMC did not create the partition ({type(exc).__name__}); "
+            "no partition of the requested name exists"
+        )
 
     async def _write_stamp(self, system_uuid: str, lpar_uuid: str) -> dict[str, Any]:
         token = self.request.caller_token
