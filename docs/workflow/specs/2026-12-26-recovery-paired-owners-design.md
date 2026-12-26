@@ -14,7 +14,8 @@ who owns a storage adapter, or show other ports, it can still exit 0.
 `scripts/live_test/recovery/network.py` keeps the rows that its two readers have already checked
 and passes them to `network_pairing.compare` and `network_pairing.added`. It adds no parser and no
 second rule. Saved listings are compared with the saved owner inventory. Older files without one
-use the fresh inventory, as the REST check does today.
+use the fresh inventory, as the REST check does today, but take the VIOS names from the native
+listing itself. A VIOS renamed since the run is then no disagreement.
 
 ### Pairs
 
@@ -32,7 +33,8 @@ moment:
 ST9 changes no storage adapter between the two reads of a pair. The reads are still two commands,
 so another user can change an adapter between them. Recovery cannot tell that from a wrong
 listing, so a difference that the rule sees is a disagreement. For the fresh pair, the operator
-can run recovery again. A title that is saved more than once has no known moment, and is reported.
+can run recovery again. A title of a pair, or the paired creation reply, that is saved more than
+once has no known moment, and gives exit 2.
 The other listings (`after slot collision`, `serving VIOS`, `label owners`) have no counterpart
 and are not compared.
 
@@ -45,18 +47,22 @@ adapter is.
 | Case | Result |
 |---|---|
 | Any pair, saved or fresh, disagrees | exit 2. The message names the partition, kind, moment and difference. |
-| A pre-existing adapter shows another REST port pair at a later moment than at the baseline | exit 2 |
+| An adapter does not show its baseline REST port pair at a later moment | exit 2 |
 | The native listing after the add is present and does not prove the adapter in the creation reply, by `added` | exit 2 |
-| ST9 sent a storage add of the kind, whatever its result, and there is no agreeing baseline pair | missing evidence, exit 2 |
+| The file shows a storage add of the kind, and a baseline row failed or is absent | missing evidence, exit 2 |
 | The native listing after the add passed, but its REST listing or creation reply is missing | missing evidence, exit 2 |
-| ST9 sent no add of the kind, and one or both baseline rows failed or are absent | exit code as before. There is no change to clear. |
+| The file shows no add of the kind, and a baseline row failed or is absent | exit code as before. There is no change to clear. |
 | Older file without the native `after add` row (before #2543). It cannot be told from a new file that lost the row. | exit code as before |
 | One row of a later pair failed or is absent | exit code as before. The fresh pair shows the end state. |
 | The file has no native rows and no storage add | exit code as before |
 | A bad saved row | exit 2 as before, also after a repair by hand. The same holds for a pair that disagrees. |
-| A saved vSCSI text cut at 2,000 characters | compared as completed by the present check, from a whole copy or the fresh text. Without a copy it is exit 2 as before. |
+| A saved vSCSI text cut at 2,000 characters | a whole saved copy completes it, as now, and it is compared. If only the fresh text completes it, it counts as present but is not compared: it would show later changes, and ST9 compared the whole text. With neither, exit 2 as before. |
 | The fresh native listing cannot be read, and any saved listing of the kind passed, `after add` included | exit 2 |
-| It cannot be read, and ST9 could never read it either and sent no add | exit code as before |
+| It cannot be read, and ST9 could never read it either, and the file shows no add | exit code as before |
+
+The file shows an add if it holds the row of either add, whatever its result, or a REST listing
+that ST9 reads only after one: `after slot collision`, `after add` or `after verified fixture
+delete`.
 
 The line about `after add` in the last but one row is new. It changes the expected result of
 `test_native_fresh_unavailable` on purpose.
@@ -87,13 +93,10 @@ find it in both listings before deleting it.
 - **At stake:** a false clean result that leaves an adapter behind, and a hint that leads to the
   deletion of another owner's adapter.
 - **Accepted:**
-  - A file that lost every trace of an add, or the native `after add` row, looks like a run
-    without it. The fresh pair is still compared.
-  - A disagreement hidden in the cut part of a saved text is not seen. ST9 compared the whole
-    text.
-  - On a large system, an adapter left behind can turn a cut baseline text that only the fresh
-    text completes into a disagreement. Exit 1 then becomes exit 2. The leftover is still named.
-  - An older file without a saved owner inventory whose VIOS was renamed since gives exit 2.
+  - A file that lost every trace of an add looks like a run without one, and a file that lost only
+    the native `after add` row looks like an older file. The fresh pair is compared if the REST
+    baseline row is left, since recovery reads only the kinds that have one.
+  - A disagreement hidden in the cut part of a saved text is not seen.
   - If the HMC omits a client without a server adapter from its native listing, or prints ports
     otherwise than expected, recovery gives exit 2 as ST9 stops.
     [#2466](https://github.com/randomparity/hmcpctl/issues/2466) owns both questions.
