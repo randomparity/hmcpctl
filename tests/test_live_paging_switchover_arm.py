@@ -5,7 +5,7 @@ import json
 import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -263,6 +263,37 @@ async def test_recovery_rejects_unbound_record(live_boundary, case):
         await arm.recover_document(state.hmc_config, doc)
     assert boundary.hmc._get.await_count == before
     boundary.submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_uuid_selectors_ignore_case(live_boundary):
+    boundary, state = live_boundary
+    state.config = replace(
+        state.config,
+        lp3_name=TARGET.upper(),
+        paging_expected_current_vios=SECONDARY.upper(),
+    )
+    doc = await exercise(live_boundary)
+    boundary.submit.assert_awaited_once()
+    assert (await arm.recover_document(state.hmc_config, doc))["status"] == "drift"
+    changed = deepcopy(doc)
+    changed["results"][0]["data"]["before"]["target"]["uuid"] = SYSTEM
+    with pytest.raises(ValueError, match="not the configured fixture"):
+        await arm.recover_document(state.hmc_config, changed)
+    doc["config"]["paging_expected_current_vios"] = PRIMARY
+    doc["results"][0]["data"]["expected_current"] = PRIMARY
+    with pytest.raises(ValueError, match="expected provider is inconsistent"):
+        await arm.recover_document(state.hmc_config, doc)
+
+
+@pytest.mark.asyncio
+async def test_saved_providers_are_counted_without_case(live_boundary):
+    before = (await exercise(live_boundary))["results"][0]["data"]["before"]
+    respelled = {**before, "paths": [[u.upper(), path] for u, path in before["paths"]]}
+    arm._decode_before(respelled)
+    pair = json.loads(json.dumps(before).replace(SECONDARY, PRIMARY.upper()))
+    with pytest.raises(ValueError, match="positive configured"):
+        arm._decode_before(pair)
 
 
 @pytest.mark.asyncio

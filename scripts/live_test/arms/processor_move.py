@@ -31,6 +31,7 @@ from hmcpctl.ssh.transport import run_hmc_command
 
 from .. import evidence
 from ..observation import Assertion, plain_data
+from ..results import same_resource
 from .memory_move import system_oracle
 
 if TYPE_CHECKING:
@@ -138,13 +139,10 @@ def _same(left: Any, right: Any, key: str = "") -> bool:
         return len(left) == len(right) and all(
             _same(a, b) for a, b in zip(left, right, strict=True)
         )
-    if (
+    return left == right or (
         key in {"uuid", "UUID", "system_uuid", "source", "destination"}
-        and is_uuid(left)
-        and is_uuid(right)
-    ):
-        return left.lower() == right.lower()
-    return left == right
+        and same_resource(left, right)
+    )
 
 
 def _snapshot(peer: Any) -> dict[str, Any]:
@@ -255,7 +253,7 @@ def _peers(peers: Any) -> list[dict[str, Any]]:
     for peer in peers:
         _fixture(_snapshot(peer))
     if (
-        peers[0]["uuid"].lower() == peers[1]["uuid"].lower()
+        same_resource(peers[0]["uuid"], peers[1]["uuid"])
         or peers[0]["partition_id"] == peers[1]["partition_id"]
     ):
         raise ValueError("ST61 requires distinct fixture identities")

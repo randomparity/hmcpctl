@@ -23,7 +23,7 @@ from hmcpctl.ssh.transport import run_hmc_command
 
 from .. import evidence
 from ..observation import Assertion
-from ..results import field
+from ..results import comparable_record, field, same_resource
 
 SUBTASK = 54
 GROUP = "lpar-memory-move"
@@ -168,11 +168,16 @@ async def admit(hmc, system_uuid, system_name, selectors, protected_names):
             raise ValueError("Arm54 requires an explicit matching ownership stamp")
         peers.append(peer)
     if (
-        peers[0]["uuid"] == peers[1]["uuid"]
+        same_resource(peers[0]["uuid"], peers[1]["uuid"])
         or peers[0]["partition_id"] == peers[1]["partition_id"]
     ):
         raise ValueError("Arm54 requires distinct fixtures")
     return peers
+
+
+def _same_peers(found, expected) -> bool:
+    """Whether two saved records differ at most in the letter case of a `uuid`."""
+    return comparable_record(found, {"uuid"}) == comparable_record(expected, {"uuid"})
 
 
 def phase_succeeded(status, data, observed, expected):
@@ -255,7 +260,7 @@ async def exercise_memory_move(client, state):
                     [p["uuid"] for p in expected],
                     state.config.protected_lpar_names,
                 )
-                if fresh != expected or await oracle(
+                if not _same_peers(fresh, expected) or await oracle(
                     hmc, system, expected
                 ) != expected_oracle(expected):
                     raise ValueError(
@@ -363,12 +368,15 @@ def validate_finished(document, baseline):
         (3, (1, 0), (region, -region)),
     ):
         intent = rows[index]["data"]
-        if type(intent.get("quantity_mib")) is not int or intent != {
-            "source": expected[order[0]]["uuid"],
-            "destination": expected[order[1]]["uuid"],
-            "quantity_mib": region,
-            "before": expected,
-        }:
+        if type(intent.get("quantity_mib")) is not int or not _same_peers(
+            intent,
+            {
+                "source": expected[order[0]]["uuid"],
+                "destination": expected[order[1]]["uuid"],
+                "quantity_mib": region,
+                "before": expected,
+            },
+        ):
             raise ValueError(
                 "Memory move finite intent identity, quantity or before-state differs"
             )
@@ -441,7 +449,7 @@ async def recover_document(hmc_config, document):
     ):
         raise ValueError("Recovery requires two valid UUID baseline peers")
     selectors = [peer["uuid"] for peer in stored_peers]
-    if selectors[0].lower() == selectors[1].lower():
+    if same_resource(*selectors):
         raise ValueError("Recovery requires distinct UUID baseline peers")
     async with HMCClient(hmc_config) as hmc:
         peers = await admit(
@@ -454,7 +462,7 @@ async def recover_document(hmc_config, document):
         observed = await oracle(hmc, baseline["system"], baseline["peers"])
         pools = await system_oracle(hmc, baseline["system"])
     if (
-        peers != baseline["peers"]
+        not _same_peers(peers, baseline["peers"])
         or observed != baseline["oracle"]
         or pools != baseline["system_oracle"]
     ):
