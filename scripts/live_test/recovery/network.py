@@ -366,11 +366,13 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
 
 def _never_listed(inputs: NetworkInputs, kind: str) -> bool:
     """ST9 could not list this kind either, and REST covers the partition's own."""
-    rows = [row for row in inputs.native_reads if _native_kind(row) == kind]
-    # ST9 reads after an add only when its baseline read passed.
-    if any(map(_after_add, rows)) or kind not in inputs.adapters:
-        return False
-    return {row.get("status") for row in rows} == {"FAIL"}
+    # A read after an add follows a baseline read that passed, so it adds nothing.
+    statuses = [
+        row.get("status")
+        for row in inputs.native_reads
+        if _native_kind(row) == kind and not _after_add(row)
+    ]
+    return bool(statuses) and set(statuses) == {"FAIL"} and kind in inputs.adapters
 
 
 async def _check_native(

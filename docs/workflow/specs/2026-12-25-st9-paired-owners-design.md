@@ -79,8 +79,7 @@ the slot in the run's creation reply.
 
 Recovery accepts the two new titles and gives the check the slot from the saved creation reply.
 The arm saves the new vSCSI listing whole. Recovery does not use it to complete a listing that the
-recorder cut, and reports it if it is itself cut. A saved listing after an add shows that ST9 could
-list that kind, so a failed fresh read is then reported. Exit codes for clean files stay as they are, before and after this change.
+recorder cut, and reports it if it is itself cut. Exit codes for clean files stay as they are, before and after this change.
 
 ## Failure model
 

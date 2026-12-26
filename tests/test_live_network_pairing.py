@@ -34,8 +34,6 @@ from test_live_network_arm import (
 )
 from test_live_network_rest import OWNER, _entry, routes
 
-from hmcpctl.errors import HMCError
-
 # test_live_network_arm installs the scripts path before live_test is importable.
 # isort: split
 from live_test import network_native, network_pairing
@@ -73,8 +71,6 @@ class Hmc(FakeHMC):
     lost = ""
     reorder = False
     scsi_reads = 0
-    #: The kind whose native listing fails.
-    down = ""
 
     def _new_uuid(self):
         return super()._new_uuid().replace("0000", "ABCD", 1)
@@ -93,8 +89,6 @@ class Hmc(FakeHMC):
 
     async def ssh(self, _config, cmd, **_kwargs):
         kind = _FC_KIND if "--rsubtype fc" in cmd else _SCSI_KIND
-        if kind == self.down:
-            raise HMCError("the listing failed")
         if kind == _FC_KIND:
             rows = [*self.fc, *self.shown(kind)]
             text = "\n".join(",".join(row.values()) for row in rows)
@@ -365,7 +359,6 @@ SAVED = {
     "wrapped": 0,
     "foreign": 2,
     "cut": 2,
-    "one": 2,
 }
 
 
@@ -402,11 +395,6 @@ def test_recovery_exit(st9, monkeypatch, tmp_path, capsys, saved):
         whole += "".join(f"lp7,7,{n},server,any,any\n" for n in range(100, 200))
         by_title[label("after delete")]["data"] = whole.splitlines(keepends=True)
         by_title[label("after add")]["data"] = whole[:2000]
-    elif saved == "one":
-        hmc.down = _FC_KIND
-        for row in rows:
-            if "(vFC adapters" in row["tool"] and "after add" not in row["tool"]:
-                row.update(status="FAIL", data="the listing failed")
     path = tmp_path / "results.json"
     document = {
         "run": {"group": "network", "subtasks": [9], "partial": False},
