@@ -15,7 +15,10 @@ LIVE_TEST_ROOT = Path(__file__).parents[2] / "scripts"
 sys.path.insert(0, str(LIVE_TEST_ROOT))
 from live_test import inventory  # noqa: E402
 from live_test.arms import network, storage  # noqa: E402
+from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.observation import plain_data  # noqa: E402
+
+VIOS_UUID = "22222222-3333-4444-8555-666666666666"
 
 
 class ScenarioState:
@@ -34,16 +37,7 @@ class ScenarioState:
             vdisk_name="disk-one",
             vdisk_volume_group_name="rootvg",
         )
-        self.artifacts = SimpleNamespace(
-            lp3_uuid=None,
-            lp3_baseline={},
-            vios_uuid=None,
-            vios_partition_id=None,
-            test_vswitch_id=None,
-            test_vlan_id=None,
-            vg_uuid=None,
-            vdisk_vg_name=None,
-        )
+        self.artifacts = LiveTestArtifacts()
 
     async def call(self, _client: object, tool: str, **kwargs: Any) -> tuple[str, Any]:
         self.calls.append((tool, kwargs))
@@ -52,7 +46,9 @@ class ScenarioState:
             response = response(kwargs)
         return "PASS", plain_data(response)
 
-    def record(self, stage: int, tool: str, status: str, data: Any) -> None:
+    def record(
+        self, stage: int, tool: str, status: str, data: Any, note: str = ""
+    ) -> None:
         self.results.append((stage, tool, status, data))
 
     def skip(self, stage: int, tool: str, reason: str) -> None:
@@ -86,7 +82,7 @@ async def test_baseline_capture_preserves_identity_and_adapter_topology() -> Non
             "hmc_list_adapters": adapters,
             # A FleetListing result arrives as a generated dataclass (ADR 0197).
             "hmc_list_vios": FleetListing(
-                entries=[{"UUID": "vios-uuid", "Resource": {"PartitionID": "2"}}],
+                entries=[{"UUID": VIOS_UUID, "Resource": {"PartitionID": "2"}}],
                 unreadable_systems=[],
             ),
             "hmc_run_command": "name=lp three",
@@ -96,7 +92,7 @@ async def test_baseline_capture_preserves_identity_and_adapter_topology() -> Non
     await inventory.capture_lpar_baseline(None, state)
 
     assert state.artifacts.lp3_uuid == "lpar-uuid"
-    assert state.artifacts.vios_uuid == "vios-uuid"
+    assert state.artifacts.vios_uuid == VIOS_UUID
     assert state.artifacts.vios_partition_id == 2
     assert state.artifacts.lp3_baseline["description"] == "baseline"
     assert state.artifacts.lp3_baseline["pvid"] == 42
