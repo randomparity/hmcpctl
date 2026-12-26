@@ -82,7 +82,8 @@ One function decides whether a repository is the run's. A file with the `vmedia_
 is judged by its artifacts alone. An older file is judged by its rows, as the next section says.
 
 - Claimed and present: `media repository left` with its commands, as today.
-- Pending and present: `media repository unconfirmed`, with a listing command only.
+- Pending and present: `media repository unconfirmed`, with a listing command only. The text names
+  both causes: a create that failed or was interrupted, and a repository made later.
 - Claimed or pending, and the VIOS or the group is not recorded, or the read fails: NOT READ. The
   line says to look in every volume group of the VIOS by hand.
 - `vmedia_powered_on` is true: recovery reads the partition state, as it does for a power-on row.
@@ -110,14 +111,16 @@ of subtasks 16 to 22 and 71 in their saved order, and ends in one state:
 | Row | State after it |
 |---|---|
 | none, or a SKIP row of a call that was not made | unchanged; `none` at the start |
-| a create that passed | `made`, or `unclear` when the state was `unclear` |
+| a create that passed | `made`; `unclear` when the state was `unclear`, or was `none` and no passed ST16 read of a repository comes before it |
 | a create with any other status | `unclear` |
 | a delete that passed, or a SKIP row that says the repository was already gone | `gone` |
 | a delete with any other status | `unclear` |
 | the ST16 row `hmc_get_media_repository (restored ownership)`: a rerun dropped an earlier claim | `unclear` |
+| the ST16 create, skipped because `a repository read failed`: an older arm then dropped a claim silently | `unclear` |
 
 A create that passed after an unclear step proves nothing, because the product also returns PASS
-for a repository that was already there. An unclear delete may have worked, so it ends the proof.
+for a repository that was already there. The same holds for the first arm (#967), which read nothing
+before its create. An unclear delete may have worked, so it ends the proof.
 
 | The file | Result when the group holds a repository |
 |---|---|
