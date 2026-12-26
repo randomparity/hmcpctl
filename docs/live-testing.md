@@ -2177,6 +2177,8 @@ two different resources as one because of it.
 
 | Test | What you would see |
 |---|---|
+| `round2`, `round2-core` | the recovery check reports `round2 baseline drift` and tells you to restore by hand. It prints neither value: compare `artifacts.lp3_baseline.round2_snapshot` in the results file with a new capture first |
+| any arm followed by `live_test_baseline.py compare`, as in a release window | the comparison exits 1 and its `DRIFT:` line names `vios`, `vios_groups`, `vios_volumes` or `vios_mappings` |
 | `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow` | the row `system baseline compare` fails with cleanup `failed`, and only a partition UUID in `vios_mappings` differs. In `lpar-power` and `logical-workflow` the decommission assertions `dry-run-changed-nothing` or `storage-mapping-absent` can fail too |
 | `lpar-power` with `--detach-probe` | a `detach probe stop` row that names a changed mapping or inventory. The scratch partition and its disk are kept |
 | `storage`, `storage-core` | `VIOS storage mappings differ from the baseline`, `the configured volume group now has another UUID`, or a stop that keeps the run's disk |
@@ -2184,14 +2186,14 @@ two different resources as one because of it.
 | `vios-backup` | the row `baseline compare (REST mappings)` or `final compare (REST mappings)` fails. After the final one the row `backup kept: VIOS not proven at baseline` says that the run's backup stays |
 | `vmedia`, `vmedia-core`, `vmedia-media-change` | `VIOS storage mappings differ from the baseline` |
 | `network` | a `network baseline compare` row fails, a cleanup stops with a manual recovery row, or recovery reports client adapters off their baseline |
-| `vios-ame-source`, `vios-boot-source` | a stop that says the baseline or the protected configuration changed. A stop before the deletion leaves the run's VIOS in place |
+| `vios-ame-source`, `vios-boot-source` | only `SOURCE ONLY: stopped` or `SOURCE ONLY: held`. The reason is in the snapshots of the private output. A stop before the deletion leaves the run's VIOS in place |
 | `processor-sharing-weight` | the row `hmc_dlpar_proc (sharing case)` fails although the change was refused as expected |
-| `client-ethernet-update` | `ST69 preflight binding/baseline drift`, or the outcome `observed_drift` after the change was sent |
-| `vnic-creation-policy` | `vNIC target is not uniquely and consistently contained`, or a fixture baseline that differs. The run's vNIC or fixture partition can stay in place |
+| `client-ethernet-update` | the output's `errors` say `ST69 phase stopped` before anything was sent, or its `result` is `observed_drift` after the change |
+| `vnic-creation-policy` | status `MANUAL_RECOVERY`. The `reason` in the private output names a target that is not `uniquely and consistently contained`, or a baseline that differs. The run's vNIC or fixture partition can stay in place |
 
 Check it before you change anything:
 
-1. Take the two values from the failed row or the results file. For a digest, compare
+1. Take the two values from the failed row, the results file or the private output. For a digest, compare
    the snapshots that the preflight and the run saved.
 2. Compare them again with the letter case of the UUIDs ignored. Names, numbers, slots and
    the rest of each link must be equal as they are.
