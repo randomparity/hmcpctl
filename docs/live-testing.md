@@ -2207,10 +2207,13 @@ Check it before you change anything:
    inspect only, or there is no command, leave the resource and ask its owner.
    For `vios-backup`, always keep the backup at first. If only letter case differs, do not run
    the `rstviosbk … -r` part of the printed `clear with:` line: it restores the I/O
-   configuration and can restart the VIOS. Check in the HMC console that the VIOS is right and
-   that no restore is running. If you cannot confirm both, leave the backup. Then run only the
-   `rmviosbk` part, and only if it names the backup in `artifacts.vios_backup_name` of the
-   results file. The HMC can add `.tar.gz`.
+   configuration and can restart the VIOS. Confirm two things in the HMC console: no restore is
+   running, and the VIOS's `lsmap -all` matches the run's baseline. The baseline is the first
+   row `hmc_run_command (lsmap -all)` in the results file. It holds at most 2000 characters, so
+   a longer listing is cut off there. If you cannot confirm both, leave the backup and stop.
+   Only after you confirm both, run the `rmviosbk` part, and only if it names the backup in
+   `artifacts.vios_backup_name` of the results file. The HMC can add `.tar.gz`. If anything else
+   differs, follow **Cleanup** in [The vios-backup arm](#the-vios-backup-arm).
 4. The recovery check can report the same difference again, and the run still counts as
    failed. Report the finding with both spellings redacted.
 5. If anything else differs, the difference is real. Follow the section above.
