@@ -2167,6 +2167,37 @@ The recovery check reports it, but deleting a running partition fails. Power it
 off first with `chsysstate -m <system> -r lpar -n <partition> -o shutdown --immed`.
 Then remove the slot and delete the partition with the commands the check prints.
 
+## If a check reports a difference that is only letter case
+
+The HMC spells a UUID in hexadecimal, and `ABCD…` and `abcd…` name the same resource.
+Some tests still compare whole saved records, or a digest of them, as text. If the HMC
+changed only the letter case of a UUID between two reads, these tests would report a
+difference that is not real. No capture shows an HMC doing this. The tests never treat
+two different resources as one because of it.
+
+| Test | What you would see |
+|---|---|
+| `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow` | the row `system baseline compare` fails with cleanup `failed`, and only a partition UUID in `vios_mappings` differs. In `lpar-power` the decommission assertions `dry-run-changed-nothing` or `storage-mapping-absent` can fail too |
+| `lpar-power` with `--detach-probe` | a `detach probe stop` row that names a changed mapping or inventory. The scratch partition and its disk are kept |
+| `storage`, `storage-core` | `VIOS storage mappings differ from the baseline`, `the configured volume group now has another UUID`, or a stop that keeps the run's disk |
+| `vdisk-resize` | the volume group's name `now resolves to` the same UUID in another case, and the run's disk is kept |
+| `vios-backup` | the row `baseline compare (REST mappings)` fails and the run's backup is kept |
+| `vmedia`, `vmedia-core`, `vmedia-media-change` | `VIOS storage mappings differ from the baseline` |
+| `network` | a `network baseline compare` row fails, a cleanup stops with a manual recovery row, or recovery reports client adapters off their baseline |
+| `vios-ame-source`, `vios-boot-source` | a stop that says the baseline or the protected configuration changed. A stop before the deletion leaves the run's VIOS in place |
+| `vnic-creation-policy` | `vNIC target is not uniquely and consistently contained`, or a fixture baseline that differs. The run's vNIC or fixture partition can stay in place |
+
+Check it before you change anything:
+
+1. Take the two values from the failed row or the results file. For a digest, compare
+   the snapshots that the preflight and the run saved.
+2. Compare them again with the letter case of the UUIDs ignored. Names, numbers, slots and
+   links must be equal as they are.
+3. If nothing else differs, it is the same resource. Clean up what the test kept with the
+   commands it printed, run the recovery check again and report the finding with both
+   spellings redacted. The run still counts as failed.
+4. If anything else differs, the difference is real. Follow the section above.
+
 ## Recording the result
 
 A live matrix is evidence **only for the commit it ran on**. When quoting one in
