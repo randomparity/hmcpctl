@@ -396,18 +396,20 @@ async def _run(monkeypatch, hmc: FakeHMC, group: str | None = "network"):
 
 
 def _results(state) -> dict[str, str]:
-    return {
-        entry["operation"]: entry["observation"]["result"]
-        for entry in state.observations
-    }
+    """Each operation's result; one failed observation of several makes it "failed"."""
+    results: dict[str, str] = {}
+    for entry in state.observations:
+        if results.get(entry["operation"]) != "failed":
+            results[entry["operation"]] = entry["observation"]["result"]
+    return results
 
 
-def _observation(state, operation: str) -> dict[str, Any]:
-    return next(
+def _observation(state, operation: str, which: int = 0) -> dict[str, Any]:
+    return [
         entry["observation"]
         for entry in state.observations
         if entry["operation"] == operation
-    )
+    ][which]
 
 
 def _manual(state) -> list[str]:
@@ -668,7 +670,7 @@ async def test_an_accepted_duplicate_vlan_fails_its_assertion_and_is_deleted(
 
     state = await _run(monkeypatch, hmc)
 
-    observation = _observation(state, "network.create_network")
+    observation = _observation(state, "network.create_network", -1)
     assert "duplicate-vlan-refused" not in observation["assertions"]
     assert observation["result"] == "failed"
     assert hmc.networks == EXISTING
@@ -710,7 +712,8 @@ async def test_st9_duplicate_delete_requires_unchanged_remainder(monkeypatch, fa
     monkeypatch.setattr(hmc, "_hmc_delete_virtual_network", changed)
     state = await _run(monkeypatch, hmc)
     assert _manual(state)
-    assert hmc.mutations().count("hmc_delete_virtual_network") == 1
+    # The round trip's own delete, then the first of the test's two.
+    assert hmc.mutations().count("hmc_delete_virtual_network") == 2
 
 
 @pytest.mark.asyncio
@@ -1311,7 +1314,7 @@ async def test_a_refused_unknown_delete_that_still_applied_fails_its_assertion(
     new = set(hmc.adapters["ClientNetworkAdapter"]) - set(
         PRE_EXISTING_ADAPTERS["ClientNetworkAdapter"]
     )
-    assert len(new) == 2
+    assert len(new) == 1
     targets = {
         kwargs["adapter_uuid"]
         for tool, kwargs in hmc.calls
@@ -1555,7 +1558,7 @@ async def test_n1_switch_only_drift_before_cleanup_refuses_delete(monkeypatch):
             tool == "hmc_add_network_adapter" for tool, _ in hmc.calls
         ):
             reads += 1
-            if reads == 3:
+            if reads == 2:
                 next(reversed(hmc.adapters["ClientNetworkAdapter"].values()))[
                     "VirtualSwitchID"
                 ] = "2"
@@ -1564,9 +1567,7 @@ async def test_n1_switch_only_drift_before_cleanup_refuses_delete(monkeypatch):
     hmc._hmc_list_adapters = read
     state = await _run(monkeypatch, hmc)
     assert _manual(state)
-    deletes = [kwargs for tool, kwargs in hmc.calls if tool == "hmc_delete_adapter"]
-    assert len(deletes) == 1  # Existing unknown-UUID negative only.
-    assert deletes[0]["adapter_uuid"] not in hmc.adapters["ClientNetworkAdapter"]
+    assert "hmc_delete_adapter" not in hmc.mutations()
     assert "hmc_add_vscsi_adapter" not in hmc.mutations()
 
 
@@ -2182,7 +2183,6 @@ async def test_st9_duplicate_needs_unique_switch(
     )
     state = await _run(monkeypatch, hmc)
     assert _results(state)["network.create_network"] == "failed"
-    assert "hmc_add_network_adapter" not in hmc.mutations()
 
 
 @pytest.mark.asyncio
@@ -2224,10 +2224,9 @@ async def test_st9_rejects_near_misses(monkeypatch, observed_network, tool, old,
     if tool == "delete_adapter":
         assert _manual(state)
         assert hmc.mutations()[-1] == "hmc_delete_adapter"
-        assert hmc.mutations().count("hmc_delete_adapter") == 1
+        assert hmc.mutations().count("hmc_delete_adapter") == 2
     else:
         assert _results(state)["network.create_network"] == "failed"
-        assert "hmc_add_network_adapter" not in hmc.mutations()
 
 
 @pytest.mark.asyncio
@@ -2242,14 +2241,14 @@ async def test_st9_failure_metadata_must_agree(monkeypatch, observed_network, ov
     original = hmc._hmc_delete_adapter
 
     def altered(kwargs):
-        status, failure = original(kwargs)
-        return status, replace(failure, **override)
+        status, reply = original(kwargs)
+        return status, replace(reply, **override) if status == "FAIL" else reply
 
     monkeypatch.setattr(hmc, "_hmc_delete_adapter", altered)
     state = await _run(monkeypatch, hmc)
     assert _manual(state)
     assert hmc.mutations()[-1] == "hmc_delete_adapter"
-    assert hmc.mutations().count("hmc_delete_adapter") == 1
+    assert hmc.mutations().count("hmc_delete_adapter") == 2
 
 
 @pytest.mark.asyncio
@@ -2276,8 +2275,7 @@ async def test_st9_drift_stops_cleanup(monkeypatch, observed_network, probe):
     state = await _run(monkeypatch, hmc)
     assert _manual(state)
     assert hmc.mutations()[-1] == method[1:]
-    assert hmc.mutations().count("hmc_delete_adapter") == int(probe == "unknown")
-    assert "hmc_delete_virtual_network" not in hmc.mutations()
+    assert hmc.mutations().count("hmc_delete_adapter") == 1 + (probe == "unknown")
 
 
 @pytest.mark.asyncio
@@ -2330,13 +2328,13 @@ async def test_st9_cleanup_refuses_new_network_ids(
 async def test_st9_cleanup_rechecks_tagged_vlans(monkeypatch, observed_network):
     hmc = observed_network
     read = hmc._hmc_list_adapters
-    after_probe = 0
+    after_add = 0
 
     def changed(kwargs):
-        nonlocal after_probe
-        if "hmc_delete_adapter" in hmc.mutations():
-            after_probe += 1
-            if after_probe == 2:
+        nonlocal after_add
+        if "hmc_add_network_adapter" in hmc.mutations():
+            after_add += 1
+            if after_add == 2:
                 next(iter(hmc.adapters["ClientNetworkAdapter"].values()))[
                     "TaggedVLANIDs"
                 ] = "5"
@@ -2345,7 +2343,7 @@ async def test_st9_cleanup_rechecks_tagged_vlans(monkeypatch, observed_network):
     monkeypatch.setattr(hmc, "_hmc_list_adapters", changed)
     state = await _run(monkeypatch, hmc)
     assert _manual(state)
-    assert hmc.mutations().count("hmc_delete_adapter") == 1
+    assert "hmc_delete_adapter" not in hmc.mutations()
     assert "hmc_delete_virtual_network" not in hmc.mutations()
 
 
@@ -2389,9 +2387,14 @@ async def test_duplicate_vlan_transport_error_cannot_pass(monkeypatch):
 @pytest.mark.asyncio
 async def test_lookup_404_is_not_an_adapter_refusal(monkeypatch):
     hmc = FakeHMC()
+    delete = hmc._hmc_delete_adapter
+    refusal = _device_refusal(
+        "GET /rest/api/uom/LogicalPartition/unknown failed (HTTP 404)"
+    )
     hmc._hmc_delete_adapter = lambda kwargs: (
-        "FAIL",
-        _device_refusal("GET /rest/api/uom/LogicalPartition/unknown failed (HTTP 404)"),
+        delete(kwargs)
+        if kwargs["adapter_uuid"] in hmc.adapters[kwargs["adapter_type"]]
+        else ("FAIL", refusal)
     )
     state = await _run(monkeypatch, hmc)
     assert any(
@@ -2905,7 +2908,29 @@ def test_st9_mapping_unreadable_saved_row(
 _OTHER_PAIR = "vios-A,1,18,server,3,9\nacmesys9-lp3,3,9,client,1,18\n"
 _PORTS = "hmc_list_vios_fc_port_labels"
 _GROUPS = "hmc_list_vios_vfc_group_labels"
+#: ST9's network rows in a round trip that sends no duplicate.
+_ROUND_TRIP = [
+    "hmc_list_virtual_networks (baseline)",
+    "hmc_create_virtual_network (create)",
+    "hmc_list_virtual_networks (after create)",
+    "hmc_list_virtual_networks (before delete)",
+    "hmc_delete_virtual_network (delete)",
+    "hmc_list_virtual_networks (after delete)",
+]
 _LABEL_OWNERS = ["hmc_get_system", "hmc_get_lpar", "hmc_list_lpars", "hmc_list_vios"]
+
+
+def _network_rows(rows):
+    """ST9's own reads and writes of the networks, in order; ST2's row has no phase."""
+    phased = "_virtual_network (", "_virtual_networks ("
+    return [row for row in rows if any(title in row["tool"] for title in phased)]
+
+
+def _before_2506(rows):
+    """Leave the rows of a file from before #2506: one round trip, with the duplicate."""
+    first = _network_rows(rows)[: len(_ROUND_TRIP)]
+    assert [row["tool"] for row in first] == _ROUND_TRIP
+    rows[:] = [row for row in rows if not any(row is gone for gone in first)]
 
 
 @pytest.fixture(params=[[9], [2, 9]])
@@ -3444,6 +3469,7 @@ def test_label_skip_disputed_proof(label_run, fault):
 def test_label_skip_corroborates_network(label_run, monkeypatch, stage, fault):
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
     rows, saved, recover = label_run(FakeHMC(fc_labels={"fcs0": _LABEL_NAME}))
+    _before_2506(rows)
     assert saved[_SET_LABEL]["note"] == _UNSAFE
     witness = saved[f"hmc_list_virtual_networks ({stage})"]
     if fault == "duplicate":
@@ -3672,6 +3698,7 @@ def test_label_skip_stage_position(label_run, fault):
 def test_label_skip_network_identity(label_run, monkeypatch, fault):
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
     rows, saved, recover = label_run(FakeHMC(fc_labels={"fcs0": _LABEL_NAME}))
+    _before_2506(rows)
     created = saved["hmc_create_virtual_network (create)"]
     after = saved["hmc_list_virtual_networks (after create)"]
     if fault == "after":
@@ -3701,6 +3728,7 @@ def test_label_skip_network_order(label_run, monkeypatch, fault):
         duplicate_vlan_accepted=fault in ("twice", "refused"),
     )
     rows, saved, recover = label_run(hmc)
+    _before_2506(rows)
     assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
     before = saved["hmc_list_virtual_networks (before delete)"]
     duplicate = saved["hmc_create_virtual_network (duplicate VLAN)"]
@@ -3741,7 +3769,8 @@ def test_label_skip_network_order(label_run, monkeypatch, fault):
 def test_label_skip_action_data(label_run, monkeypatch, action, scalar):
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
     hmc = FakeHMC(other_groups=(f"{_LABEL_NAME},msp",))
-    _, saved, recover = label_run(hmc)
+    rows, saved, recover = label_run(hmc)
+    _before_2506(rows)
     assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
     saved[action]["data"] = scalar
     recover(2)
@@ -3782,11 +3811,56 @@ def test_label_skip_after_vfc_skip(label_run, monkeypatch, unreadable):
     recover(2)
 
 
+@pytest.mark.parametrize("fault", ["missing", "repeated", "moved", "subtask", "data"])
+@pytest.mark.parametrize("step", range(len(_ROUND_TRIP)))
+def test_label_skip_reads_the_leading_round_trip(label_run, monkeypatch, step, fault):
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    rows, saved, recover = label_run(FakeHMC(other_groups=(f"{_LABEL_NAME},msp",)))
+    assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
+    first = _network_rows(rows)[: len(_ROUND_TRIP)]
+    assert [row["tool"] for row in first] == _ROUND_TRIP
+    row = first[step]
+    at = next(index for index, other in enumerate(rows) if other is row)
+    if fault == "missing":
+        del rows[at]
+    elif fault == "repeated":
+        rows.insert(at, row.copy())
+    elif fault == "moved":
+        rows.append(rows.pop(at))
+    elif fault == "subtask":
+        row["subtask"] = 2
+    else:
+        row["data"] = 1
+    recover(2)
+
+
+@pytest.mark.parametrize("kept", ["both", "round trip", "skipped tests"])
+def test_label_skip_needs_no_duplicate_test(label_run, monkeypatch, kept):
+    """The round trip proves the run's name if the file says the tests did not run."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(
+        other_groups=(f"{_LABEL_NAME},msp",),
+        create_status="FAIL" if kept == "skipped tests" else "PASS",
+    )
+    rows, saved, recover = label_run(hmc)
+    assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
+    if kept == "round trip":
+        second = _network_rows(rows)[len(_ROUND_TRIP) :]
+        rows[:] = [row for row in rows if not any(row is gone for gone in second)]
+    ran = "hmc_create_virtual_network (duplicate VLAN)" in {r["tool"] for r in rows}
+    assert ran is (kept == "both")
+    recover(2 if kept == "round trip" else 0)
+    if kept == "skipped tests":
+        saved["refusal tests"]["subtask"] = 2
+        recover(2)
+
+
 @pytest.mark.parametrize("fault", ["tag", "survivor", "first", "last"])
 def test_label_skip_surviving_network(label_run, monkeypatch, fault):
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
     hmc = FakeHMC(other_groups=(f"{_LABEL_NAME},msp",), duplicate_vlan_accepted=True)
     rows, saved, recover = label_run(hmc)
+    _before_2506(rows)
     assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
     recover(0)
     saved["hmc_list_virtual_networks (before delete)"]["data"].reverse()

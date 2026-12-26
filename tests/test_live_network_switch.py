@@ -238,6 +238,8 @@ CREATE = ("PUT", NETWORKS)
 ADD = ("PUT", ADAPTERS)
 REMOVE_ADAPTER = ("DELETE", f"{ADAPTERS}/{RUN_ADAPTER}")
 REMOVE_NETWORK = ("DELETE", f"{NETWORKS}/{RUN_NETWORK}")
+ROUND_TRIP = [CREATE, ADD, REMOVE_ADAPTER, REMOVE_NETWORK]
+DUPLICATE_TEST = [CREATE, CREATE, REMOVE_NETWORK]
 
 
 @pytest.fixture
@@ -252,7 +254,7 @@ def hmc(mock_hmc, monkeypatch) -> HTTP:
     async def command(_config, cmd, **_options):
         if "resource_config" in cmd:
             return f"{LPAR},3,Not Activated,1\n"
-        # No VIOS serves the partition, so only the VLAN round trip runs.
+        # No VIOS serves the partition, so only the Ethernet steps run.
         return "No results were found.\n" if "--rsubtype scsi" in cmd else ""
 
     monkeypatch.setattr(
@@ -299,15 +301,23 @@ def _failed(state) -> list[str]:
     return [row["tool"] for row in state.results if row["status"] == "FAIL"]
 
 
+def _skipped(state, tool="remaining round trips") -> str:
+    (row,) = [row for row in state.results if row["tool"] == tool]
+    assert row["status"] == "SKIP"
+    return row["note"]
+
+
 async def test_writes_and_deletes_stay_on_the_approved_target(hmc):
     before = dict(hmc.networks), dict(hmc.adapters)
 
     state = await _st9()
 
     assert _failed(state) == [] and set(_results(state).values()) == {"passed"}
-    assert hmc.sent() == [CREATE, CREATE, ADD, REMOVE_ADAPTER, REMOVE_NETWORK]
-    first, duplicate, add = (_sent(b) for method, _, b in hmc.writes if method == "PUT")
-    for sent in (first, duplicate):
+    assert hmc.sent() == ROUND_TRIP + DUPLICATE_TEST
+    first, add, second, duplicate = (
+        _sent(b) for method, _, b in hmc.writes if method == "PUT"
+    )
+    for sent in (first, second, duplicate):
         assert (sent["NetworkVLANID"], sent["VswitchID"]) == (str(VLAN), str(SWITCH))
         link = f"{FRAME}/VirtualSwitch/{SWITCH_IDS[SWITCH]}"
         assert sent["AssociatedSwitch"].endswith(link)
@@ -315,8 +325,9 @@ async def test_writes_and_deletes_stay_on_the_approved_target(hmc):
     assert (hmc.networks, hmc.adapters) == before
     assert [r["tool"] for r in state.results if "switches (before" in r["tool"]] == [
         "hmc_list_virtual_switches (before create)",
-        "hmc_list_virtual_switches (before duplicate VLAN)",
         "hmc_list_virtual_switches (before adapter add)",
+        "hmc_list_virtual_switches (before create)",
+        "hmc_list_virtual_switches (before duplicate VLAN)",
     ]
     assert await _recovered(hmc, state) == []
 
@@ -375,7 +386,7 @@ async def test_an_adapter_without_the_verified_switch_is_left(hmc, fault):
 
 @pytest.mark.parametrize("fault", ["link", "ID"])
 @pytest.mark.parametrize(
-    ("kind", "read"), [("VirtualNetwork", 4), ("ClientNetworkAdapter", 4)]
+    ("kind", "read"), [("VirtualNetwork", 3), ("ClientNetworkAdapter", 3)]
 )
 async def test_a_switch_that_changes_before_the_delete_stops_it(hmc, kind, read, fault):
     rows = hmc.networks if kind == "VirtualNetwork" else hmc.adapters
@@ -397,11 +408,12 @@ async def test_a_switch_that_changes_before_the_delete_stops_it(hmc, kind, read,
 @pytest.mark.parametrize("change", ["rebound", "gone", "unread"])
 @pytest.mark.parametrize(
     ("read", "sent"),
-    # The create tool lists the switches too, so ST9's own reads are 2, 4 and 6.
+    # The create tool lists the switches too, so ST9's own reads are 2, 4, 5 and 7.
     [
         (2, []),
         (4, [CREATE, REMOVE_NETWORK]),
-        (6, [CREATE, CREATE, REMOVE_NETWORK]),
+        (5, ROUND_TRIP),
+        (7, [*ROUND_TRIP, CREATE, REMOVE_NETWORK]),
     ],
 )
 async def test_a_moved_switch_stops_the_next_write(hmc, change, read, sent):
@@ -423,7 +435,7 @@ async def test_a_moved_switch_stops_the_next_write(hmc, change, read, sent):
     assert verdict["status"] == "FAIL"
     assert verdict["data"].startswith("not the approved target: switch listing: ")
     # Recorded only when the stop also keeps the storage and label writes from running.
-    assert "remaining round trips" in [row["tool"] for row in state.results]
+    assert _skipped(state) == "stopped after the approved switch moved"
     assert await _recovered(hmc, state) == []
 
 
@@ -439,7 +451,7 @@ async def test_a_moved_name_is_not_followed(hmc, moved):
 
     state = await _st9()
 
-    assert hmc.sent() == [CREATE, CREATE, ADD, REMOVE_ADAPTER, REMOVE_NETWORK]
+    assert hmc.sent() == ROUND_TRIP + DUPLICATE_TEST
     assert _failed(state) == []
 
 
@@ -455,10 +467,10 @@ async def test_an_accepted_duplicate_is_removed_only_on_the_verified_switch(hmc,
 
     if link:
         removed = [("DELETE", f"{NETWORKS}/{key}") for key in (RUN_NETWORK, SECOND)]
-        assert hmc.sent() == [CREATE, CREATE, *removed]
+        assert hmc.sent() == [*ROUND_TRIP, CREATE, CREATE, *removed]
         assert hmc.networks == before and _manual(state) == []
     else:
-        assert hmc.sent() == [CREATE, CREATE]
+        assert hmc.sent() == [*ROUND_TRIP, CREATE, CREATE]
         assert {RUN_NETWORK, SECOND} <= hmc.networks.keys()
         assert "switch link" in _manual(state)[0]
 
@@ -468,7 +480,7 @@ async def test_an_add_that_failed_but_took_effect_is_left(hmc):
 
     state = await _st9()
 
-    assert hmc.sent() == [CREATE, CREATE, ADD]
+    assert hmc.sent() == [CREATE, ADD]
     assert RUN_ADAPTER in hmc.adapters and RUN_NETWORK in hmc.networks
     texts = _manual(state)
     assert len(texts) == 2
@@ -477,14 +489,14 @@ async def test_an_add_that_failed_but_took_effect_is_left(hmc):
 
 async def test_a_duplicate_that_failed_but_took_effect_is_left(hmc):
     def lost():
-        hmc.networks[SECOND] = Row(VLAN, name="lost")
+        hmc.networks[SECOND] = Row(VLAN, name=_sent(hmc.writes[-1][2])["NetworkName"])
         return _refusal(500, "lost")
 
-    hmc.replies["PUT", "VirtualNetwork", 2] = lost
+    hmc.replies["PUT", "VirtualNetwork", 3] = lost
 
     state = await _st9()
 
-    assert hmc.sent() == [CREATE, CREATE]
+    assert hmc.sent() == [*ROUND_TRIP, CREATE, CREATE]
     (text,) = _manual(state)
     assert f"hmcpctl-live-vlan{VLAN}-" in text and "switch link" in text
 
@@ -494,8 +506,7 @@ async def test_a_duplicate_that_failed_but_took_effect_is_left(hmc):
 async def test_a_failed_reversal_is_reported(hmc, kind, applied):
     rows = hmc.networks if kind == "VirtualNetwork" else hmc.adapters
     identity = RUN_NETWORK if kind == "VirtualNetwork" else RUN_ADAPTER
-    # The first adapter DELETE is the refused delete of a random UUID.
-    key = ("DELETE", kind, 1 if kind == "VirtualNetwork" else 2)
+    key = ("DELETE", kind, 1)
     kept: list[Row] = []
     hmc.events[key] = lambda: kept.append(rows[identity])
 
@@ -519,9 +530,9 @@ async def test_a_failed_reversal_is_reported(hmc, kind, applied):
 @pytest.mark.parametrize(
     ("kind", "read", "removed"),
     [
-        ("VirtualNetwork", 4, False),
-        ("ClientNetworkAdapter", 4, False),
-        ("ClientNetworkAdapter", 5, True),
+        ("VirtualNetwork", 3, False),
+        ("ClientNetworkAdapter", 3, False),
+        ("ClientNetworkAdapter", 4, True),
     ],
 )
 async def test_an_existing_object_that_changes_switch_stops_cleanup(

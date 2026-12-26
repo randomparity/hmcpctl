@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import sys
 from html import escape
 from unittest.mock import AsyncMock
 
@@ -788,14 +789,14 @@ def _st77_http(arm, mock_hmc, directory, events, fault):
     return discover, poll, put, terminal, directed_id
 
 
-def _st77_fixture(arm, cfg, fixture_path, *, server=SERVER):
+def _st77_fixture(arm, cfg, fixture_path, *, server=SERVER, profile=None):
     fixture = arm.Fixture.model_validate(
         {
             "commit": "a" * 40,
             "tree": "b" * 40,
             "host": cfg.host,
             "partition": LPAR,
-            "profile_uuid": PROFILE,
+            "profile_uuid": profile or PROFILE,
             "system": "00000000-1111-4111-8111-000000000001",
             "vios": "33333333-3333-4333-8333-333333333333",
             "vios_name": "vios",
@@ -878,6 +879,8 @@ def _st77_inventory_and_operator(
             ("running-drift", 4),
         }:
             observed["nic"] = "changed"
+        if fault == "respelled":
+            observed["nic"] = PROFILE if count == 1 else PROFILE.upper()
         return {
             "fixture": fixture.model_dump(mode="json"),
             "firmware": [10, 3, 1],
@@ -907,12 +910,10 @@ def _st77_inventory_and_operator(
             ).encode(),
         )
 
+    nics = {"respelled": PROFILE.upper(), "discovery-drift": "changed"}
+    observed = {"state": "not activated", "nic": nics.get(fault, "fixture")}
     monkeypatch.setattr(arm, "_baseline", baseline)
-    monkeypatch.setattr(
-        arm,
-        "_inventory",
-        AsyncMock(return_value={"state": "not activated", "nic": "fixture"}),
-    )
+    monkeypatch.setattr(arm, "_inventory", AsyncMock(return_value=observed))
     monkeypatch.setattr(arm.netboot_handoff, "sleep", operator)
     monkeypatch.setattr(arm, "_console_names", AsyncMock(return_value=("sys", "lpar")))
     monkeypatch.setattr(
@@ -1043,6 +1044,7 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
             "bad-mac",
             "wrong-location",
             "drift",
+            "discovery-drift",
             "unconfirmed",
             "cancel-before",
             "session-expired",
@@ -1091,6 +1093,7 @@ def _assert_st77_delegations(arm, fixture, events, routes, fault):
 def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault):
     passed = fault in {
         "",
+        "respelled",
         "late-console",
         "late-installer",
         "starting-readiness",
@@ -1220,11 +1223,13 @@ def _assert_st77_recovery(arm, cfg, fixture, directory, rows, directed_id, fault
     "fault",
     [
         "",
+        "respelled",
         "alias",
         "same-id",
         "missing-id",
         "post-switch-drift",
         "drift",
+        "discovery-drift",
         "bad-mac",
         "captured-receipt",
         "url-poll",
@@ -1297,7 +1302,13 @@ async def test_st77_real_product_sequence(
     fixture_path = directory / "fixture.json"
     events = []
     cfg = make_config(netboot_server_allowlist=SERVER)
-    fixture = _st77_fixture(arm, cfg, fixture_path)
+    saved_profile = PROFILE
+    if fault == "respelled":
+        # The HMC's spelling; the fixture file holds the other letter case.
+        spelled = PROFILE.replace("00000000", "abcdef00", 1)
+        monkeypatch.setattr(sys.modules[__name__], "PROFILE", spelled)
+        saved_profile = spelled.upper()
+    fixture = _st77_fixture(arm, cfg, fixture_path, profile=saved_profile)
     routes = _st77_http(arm, mock_hmc, directory, events, fault)
     _st77_inventory_and_operator(
         arm, monkeypatch, fixture, directory, events, routes, fault
@@ -1370,7 +1381,15 @@ async def test_st77_real_product_sequence(
             "job": {"Resource": {"JobID": job_id, "Status": "COMPLETED_OK"}},
         }
 
-    if fault and fault not in {"late-console", "late-installer", "starting-readiness"}:
+    if fault == "respelled":
+        assert PROFILE in routes[0].calls.last.request.content.decode()
+        assert facts.fixture.profile_uuid == saved_profile
+    if fault and fault not in {
+        "respelled",
+        "late-console",
+        "late-installer",
+        "starting-readiness",
+    }:
         message = (
             "current job unreadable or contradictory"
             if fault == "recovery-target"

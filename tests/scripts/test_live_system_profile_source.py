@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import sys
+from itertools import product
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from resource_uuid_cases import INVALID_UUIDS, NON_STRING_UUIDS
+from respelled_uuids import Respelled
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 from live_test.arms import system_profile_source as source
@@ -902,3 +905,151 @@ def test_cli_pins_validated_port_before_authentication_transport_failure(
         )
     assert selected.call_count == 1
     assert other.call_count == 0
+
+
+EXTRA = "00000006-0000-4000-8000-000000000006"
+FOREIGN = "00000009-0000-4000-8000-000000000009"
+
+
+def respelled_client(damage=lambda _feed, rows: rows):
+    """A client whose replies change the case of UUIDs and links from read to read."""
+    spelling, h = Respelled(), client()
+    partitions = h.list_logical_partitions.return_value
+    system = h.get_managed_system.return_value
+
+    def reply(feed, value):
+        spelling.turn += 1
+        return spelling.reply(damage(feed, json.loads(json.dumps(value))))
+
+    async def profiles(_parent, uuid, _child):
+        i = L.index(spelling.request(uuid))
+        link = {"href": f"https://hmc.test/rest/api/uom/LogicalPartition/{L[i]}"}
+        resource = {
+            "ProfileName": f"profile{i}",
+            "AssociatedPartition": link,
+            "PartitionUUID": L[i],
+        }
+        other = {"UUID": EXTRA, "Resource": {"ProfileName": "extra"}}
+        return reply("profiles", [{"UUID": P[i], "Resource": resource}, other])
+
+    h.get_managed_system.side_effect = lambda _uuid: reply("system", system)
+    h.list_logical_partitions.side_effect = lambda _uuid: reply(
+        "partitions", partitions
+    )
+    h.list_child.side_effect = profiles
+    return h
+
+
+def namespaces(monkeypatch, *extra):
+    scratch = packet()["scratch_system_profile"]
+    listed = ["", "", scratch + "\n", "", *extra]
+    command = AsyncMock(side_effect=["name\n" + names for names in listed])
+    monkeypatch.setattr(source, "run_hmc_command", command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["abcdef", "ABCDEF"])
+async def test_source_arm_survives_replies_that_change_uuid_case(
+    monkeypatch, tmp_path, case
+):
+    p, h = Respelled((case,)).reply(packet()), respelled_client()
+    namespaces(monkeypatch, "", "", "")
+    document = await source.capture(h, p, tmp_path / "private", **grant(p))
+    system = p["system"]["system_uuid"]
+    assert [c.args[0] for c in h.submit_job.call_args_list] == [
+        f"/rest/api/uom/ManagedSystem/{system}/do/{name}" for name in source.OPERATIONS
+    ]
+    saved = json.loads((tmp_path / "private" / "results.json").read_text())
+    assert saved["before"] == document["before"]
+    # An odd number of reads per snapshot moves each recovery to another spelling.
+    for _ in range(3):
+        assert await source.recover(h, p, saved) == "clean"
+        await h.list_child("LogicalPartition", L[0], "LogicalPartitionProfile")
+    assert h.submit_job.await_count == h.delete_job.await_count == 3
+
+
+def _damaged(rows, damage):
+    """One reply in which one row no longer names one known resource."""
+    row = rows[0] if isinstance(rows, list) else rows
+    if damage == "unselected":
+        rows[-1]["UUID"] = FOREIGN
+        return rows
+    if damage == "duplicate":
+        copy = {**row["Resource"], "ProfileName": "copy", "PartitionName": "copy"}
+        rows.append({"UUID": "ABCDEF" + row["UUID"][6:], "Resource": copy})
+        row["UUID"] = "abcdef" + row["UUID"][6:]
+    elif damage == "missing":
+        del row["UUID"]
+    else:
+        row["UUID"] = damage
+    return rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("feed", "damage", "snapshots", "jobs"),
+    [
+        (*case, *step)
+        for case in (
+            *product(
+                ("system", "partitions", "profiles"),
+                (FOREIGN, "missing", INVALID_UUIDS[1]),
+            ),
+            ("partitions", "duplicate"),
+            ("profiles", "duplicate"),
+            ("profiles", "unselected"),
+        )
+        for step in ((0, 0), (1, 0), (2, 2), (3, 3))
+        # The first snapshot has nothing to compare an unselected profile with.
+        if case != ("profiles", "unselected") or step != (0, 0)
+    ],
+)
+async def test_source_arm_stops_when_a_reply_names_another_resource(
+    monkeypatch, tmp_path, feed, damage, snapshots, jobs
+):
+    p, reads = Respelled(("abcdef",)).reply(packet()), []
+
+    def change(name, rows):
+        reads.append(name)
+        due = name == feed and reads.count("system") > snapshots
+        return _damaged(rows, damage) if due else rows
+
+    h = respelled_client(change)
+    namespaces(monkeypatch)
+    with pytest.raises((ValueError, TypeError)):
+        await source.capture(h, p, tmp_path / "private", **grant(p))
+    # A create and a read, never the delete, unless the damage follows the delete.
+    assert h.submit_job.await_count == jobs
+
+
+@pytest.mark.parametrize("field", ["partition_uuid", "profile_uuid", "system_uuid"])
+def test_source_packet_refuses_malformed_uuids(field):
+    for value in (*INVALID_UUIDS, *NON_STRING_UUIDS):
+        p = packet()
+        (p["system"] if field == "system_uuid" else p["members"][0])[field] = value
+        with pytest.raises((ValueError, TypeError)):
+            source.validate_packet(p)
+
+
+def test_source_packet_refuses_members_that_differ_only_in_case():
+    p = packet()
+    for member, case in zip(p["members"], ("abcdef", "ABCDEF"), strict=True):
+        member["partition_uuid"] = L[0].replace("000000", case, 1)
+    with pytest.raises(ValueError, match="distinct partitions"):
+        source.validate_packet(p)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [FOREIGN, None, 5, INVALID_UUIDS[1], EXTRA])
+async def test_source_recovery_refuses_a_damaged_baseline(monkeypatch, value):
+    p, h = Respelled().reply(packet()), respelled_client()
+    monkeypatch.setattr(source, "run_hmc_command", AsyncMock(return_value="name\n"))
+    document = completed_document(p, await source.snapshot(h, p), h)
+    assert await source.recover(h, p, document) == "clean"
+    saved = document["before"]["members"][0]
+    link = next(r for r in saved["profiles"] if r["Resource"]["ProfileName"] != "extra")
+    link["UUID"] = value
+    for members in (document["before"]["members"], None, [5], [{"profiles": 5}]):
+        document["before"]["members"] = members
+        with pytest.raises(ValueError, match="baseline is unreadable or differs"):
+            await source.recover(h, p, document)

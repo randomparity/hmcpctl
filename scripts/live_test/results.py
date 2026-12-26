@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from copy import deepcopy
+from typing import Any
 from xml.etree.ElementTree import Element
 
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
@@ -46,6 +47,23 @@ def link_key(link: str) -> str:
     route, mark, query = link.partition("?")
     parts = (resource_uuid_key(s) if is_uuid(s) else s for s in route.split("/"))
     return "/".join(parts) + mark + query
+
+
+def comparable_record(
+    value: Any, fields: Collection[str], identity: bool = False
+) -> Any:
+    """Copy a parsed record for comparison only, ignoring letter case in UUIDs.
+
+    Only text in or below the named *fields* is changed, UUID by UUID as in a link.
+    """
+    if isinstance(value, dict):
+        return {
+            k: comparable_record(v, fields, identity or k in fields)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [comparable_record(v, fields, identity) for v in value]
+    return link_key(value) if identity and isinstance(value, str) else value
 
 
 def comparable_xml(root: Element) -> Element:

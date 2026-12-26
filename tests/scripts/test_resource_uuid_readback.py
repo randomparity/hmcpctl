@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 from live_test import packets, runner
 from live_test.arms import bare_cec, connectivity, lpar_config, metrics
 from live_test.results import (
+    comparable_record,
     comparable_xml,
     link_key,
     profile_link_uuid,
@@ -256,6 +257,25 @@ def test_link_key_changes_only_uuid_segments():
     )
     for text in (f"/x-{MIXED}/Name", f"/{MIXED}0", "", "Name"):
         assert link_key(text) == text
+
+
+def test_comparable_record_changes_only_the_named_fields_in_a_copy():
+    def record(uuid, name=MIXED):
+        return {
+            "UUID": uuid,
+            "Resource": {
+                "AtomID": {"@attrs": {"kb": "ROR"}, "#text": uuid},
+                "PartitionName": name,
+                "links": [{"href": f"/rest/{uuid}/Name"}, {"href": None}],
+            },
+        }
+
+    original = record(MIXED)
+    fields = {"UUID", "AtomID", "href"}
+    assert comparable_record(original, fields) == record(MIXED.lower())
+    assert original == record(MIXED)
+    for value in UNREADABLE:
+        assert comparable_record({"UUID": value}, fields) == {"UUID": value}
 
 
 def test_comparable_xml_changes_only_identity_uuids_in_a_copy():
