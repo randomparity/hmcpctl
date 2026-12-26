@@ -121,10 +121,35 @@ async def test_a_partition_that_changes_stops_every_later_write_to_it(
         assert _skipped(state) == REVERSAL
         findings = await _recovered(hmc, state)
         assert any(RUN_NETWORK in str(finding) for finding in findings)
+        assert any("adapter was not deleted" in str(finding) for finding in findings)
     else:
         assert hmc.sent() == ROUND_TRIP and _manual(state) == []
         assert (hmc.networks, hmc.adapters) == before
         assert _skipped(state) == NOT_SHOWN
+
+
+@pytest.mark.parametrize("moment", ["add", "delete"])
+async def test_a_changed_partition_stops_st9_without_an_approved_target(
+    monkeypatch, moment
+):
+    hmc = FakeHMC()
+    tool = "hmc_add_network_adapter" if moment == "add" else "hmc_delete_adapter"
+    write = getattr(hmc, f"_{tool}")
+
+    def start(kwargs):
+        hmc.state = "Running"
+        return write(kwargs)
+
+    monkeypatch.setattr(hmc, f"_{tool}", start)
+
+    state = await _run(monkeypatch, hmc)
+
+    moment = "after add" if moment == "add" else "after removal"
+    assert _failed(state)[0] == f"network partition ({moment})"
+    sent = ["hmc_create_virtual_network", "hmc_add_network_adapter"]
+    if moment == "after removal":
+        sent += ["hmc_delete_adapter", "hmc_delete_virtual_network"]
+    assert hmc.mutations() == sent
 
 
 async def test_an_adapter_on_the_network_keeps_it_after_a_failed_reread(

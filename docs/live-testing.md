@@ -877,8 +877,8 @@ every change whatever the call returned, and verifies restoration:
   also qualifies with unchanged group inventory. Other diagnostics fail the probe.
   The adapter and label round trips also need exactly one VIOS with a
   vSCSI server adapter toward the test partition (the serving VIOS); otherwise
-  only the VLAN round trip runs. A bad vSCSI listing (blank, malformed or
-  contradictory) stops ST9 before the VLAN round trip. The test partition also needs
+  only the VLAN round trip and the refusal tests run. A bad vSCSI listing (blank,
+  malformed or contradictory) stops ST9 before the VLAN round trip. The test partition also needs
   an applied current configuration: `lssyscfg -r lpar -F name,state,curr_profile,resource_config` must read
   `resource_config` `1`. At `0` every adapter add is refused with REST0269, even while
   `curr_profile` names a profile; the ST10 profile restore is one known way to reset it.

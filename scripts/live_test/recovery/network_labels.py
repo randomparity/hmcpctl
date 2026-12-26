@@ -378,9 +378,10 @@ def _network_witnesses(inputs):
     ]
     round_trip = [*titles[:3], titles[-1], *deletion]
     leading = [r["tool"] for r in reads[: len(round_trip) + 1]]
-    if leading in (round_trip, [*round_trip, titles[0]]):
+    followed = leading == [*round_trip, titles[0]]
+    if followed or (leading == round_trip and _titled(inputs, "refusal tests")):
         # Since #2506 the round trip sends no duplicate and proves the name by itself.
-        # Only the duplicate test, which starts with its own baseline, may follow it.
+        # The duplicate test's own baseline follows it, or the row that skips the tests.
         before, action, created, deleting, *cleanup = reads[: len(round_trip)]
         probe, duplicate = None, created
     else:

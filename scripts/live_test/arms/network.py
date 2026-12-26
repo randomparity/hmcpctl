@@ -590,7 +590,7 @@ def placement_drift(baseline: Adapters, after: Adapters | None) -> str:
     """What differs from the baseline.
 
     A new UUID is never named as the run's: ownership comes only from the run's own
-    results, which name the fixture a storage round trip created.
+    results, which name a storage fixture or a client network adapter left in place.
     """
     if after is None:
         return "the adapters could not be read; compare by hand with the baseline"
@@ -599,9 +599,9 @@ def placement_drift(baseline: Adapters, after: Adapters | None) -> str:
     off = sorted(k for k in baseline if after.get(k) != baseline[k])
     return (
         f"new UUIDs {new} are not proven to be the run's: delete by hand only an "
-        "adapter the run's results prove is its own (only a storage MANUAL "
-        "RECOVERY REQUIRED row reporting an unconfirmed deletion names a verified "
-        f"fixture UUID); restore each of {off} to its "
+        "adapter the run's results prove is its own (only two MANUAL RECOVERY REQUIRED "
+        "rows name one: a storage row reporting an unconfirmed deletion, and the row "
+        f"saying the run's client network adapter was not deleted); restore each of {off} to its "
         f"baseline placement ({fields}) {[baseline[k] for k in off]}"
     )
 
@@ -1493,7 +1493,7 @@ class _Arm:
             self.skip(
                 "network preconditions",
                 f"{self.lpar} needs exactly one VIOS with a vSCSI server adapter "
-                "toward it; only the VLAN round trip runs",
+                "toward it; only the VLAN round trip and the refusal tests run",
             )
             return _Boundary(lpar_id, "", "")
         ((vios, vios_id),) = servers
@@ -1668,8 +1668,8 @@ class _Arm:
                 await self.client_network_adapter(vlan, switch, cna)
             except _AdapterLeft as left:
                 self.manual(
-                    f"adapter {left} and networks named {name} were not deleted: the "
-                    "partition is not shown inactive and applied",
+                    f"the run's client network adapter {left} and networks named {name} "
+                    "were not deleted: the partition is not shown inactive and applied",
                     f"inspect the partition, then the adapter, then compare {name} with "
                     f"the recorded UUID and baseline on {self.system}{self.hint(name)}",
                 )

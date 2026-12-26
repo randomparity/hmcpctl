@@ -254,7 +254,7 @@ def hmc(mock_hmc, monkeypatch) -> HTTP:
     async def command(_config, cmd, **_options):
         if "resource_config" in cmd:
             return f"{LPAR},3,Not Activated,1\n"
-        # No VIOS serves the partition, so only the VLAN round trip runs.
+        # No VIOS serves the partition, so only the Ethernet steps run.
         return "No results were found.\n" if "--rsubtype scsi" in cmd else ""
 
     monkeypatch.setattr(
@@ -489,7 +489,7 @@ async def test_an_add_that_failed_but_took_effect_is_left(hmc):
 
 async def test_a_duplicate_that_failed_but_took_effect_is_left(hmc):
     def lost():
-        hmc.networks[SECOND] = Row(VLAN, name="lost")
+        hmc.networks[SECOND] = Row(VLAN, name=_sent(hmc.writes[-1][2])["NetworkName"])
         return _refusal(500, "lost")
 
     hmc.replies["PUT", "VirtualNetwork", 3] = lost

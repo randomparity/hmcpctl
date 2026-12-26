@@ -52,32 +52,37 @@ skipped, or its create did not succeed, one SKIP row says that the tests did not
 - **Duplicate VLAN.** It takes its own baseline and creates its own network with the same request
   and name as the round trip's. It sends nothing if the baseline is unreadable or already uses the
   VLAN, and no duplicate unless its own network is shown as the only addition. It then sends the
-  duplicate and removes what it can prove it added. A duplicate that is accepted fails the test
-  and is removed with the first network. Any other change to the networks stops ST9 with a manual-recovery row and removes nothing. If the switch
-  moved before the duplicate, the duplicate is not sent and the test's network is removed. The
-  test's network is one more create and delete per run. It is needed because the round trip's
-  network is gone, and keeping that one for the test would tie its cleanup to the test.
+  duplicate and removes what it can prove it added. A duplicate that is accepted fails the test and
+  is removed with the first network. Any other change to the networks stops ST9 with a
+  manual-recovery row and removes nothing. If the switch moved before the duplicate, the duplicate
+  is not sent and the test's network is removed. The test's network is one more create and delete
+  per run. It is needed because the round trip's network is gone, and keeping that one for the test
+  would tie its cleanup to the test.
 - **Unknown UUID.** It lists the partition's client adapters, sends the delete of a random UUID and
-  lists them again. It sends no delete unless the first listing is readable and lacks that UUID.
-  A reply other than the expected refusal, or a changed or unreadable second listing, fails the
-  test and stops ST9 with a manual-recovery row. Nothing is recreated or deleted.
+  lists them again. It sends no delete unless the first listing is readable and lacks that UUID. A
+  reply other than the expected refusal, or a changed or unreadable second listing, fails the test
+  and stops ST9 with a manual-recovery row. Nothing is recreated or deleted.
 
 An unexpected result in the duplicate test that leaves no residue does not stop ST9, as today.
 
 **Evidence.** The matrix allows one observation per tool name and subtask, so each test records
 its assertion under its own name, `duplicate_vlan_test` and `unknown_uuid_test`. The operations,
 scenarios and assertion names stay: `duplicate-vlan-refused` for `network.create_network` and
-`unknown-uuid-refused` for `adapter.delete`. The matrix and its requirements do not change.
+`unknown-uuid-refused` for `adapter.delete`. The matrix and its requirements do not change. The
+round trip's records no longer fail with a refusal test, so a run in which only a test failed can
+add positive history for the round trip. The test's own failed row stays in the matrix, and a
+release check refuses it.
 
 ## Recovery
 
 Recovery compares ST9's network rows with an exact order to prove the run's generated name, which
-it uses to judge a skipped label exercise. A new file holds the round trip's rows first, then
-the duplicate test's rows in the old order. When the round trip's part is there, recovery takes the
+it uses to judge a skipped label exercise. A new file holds the round trip's rows first, then the
+duplicate test's rows in the old order. When the round trip's part is there, recovery takes the
 name from it alone, with the existing rules: it shows the one addition and its removal. The
-duplicate test's rows are then not needed, so a file in which that test did not run still proves
-the name. A file without that part is read by the old rule, unchanged. A missing, repeated,
-reordered or altered row in the part that is read gives no proven name, as today.
+duplicate test's rows are then not needed, but the file must hold that test's baseline or the row
+that skips the tests. Without either, rows are missing and the name is not proven. A file without
+that part is read by the old rule, unchanged. A missing, repeated, reordered or altered row in the
+part that is read gives no proven name, as today.
 
 ## Rejected
 

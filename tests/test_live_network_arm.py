@@ -3834,13 +3834,13 @@ def test_label_skip_reads_the_leading_round_trip(label_run, monkeypatch, step, f
     recover(2)
 
 
-@pytest.mark.parametrize("kept", ["both", "round trip", "failed create"])
+@pytest.mark.parametrize("kept", ["both", "round trip", "skipped tests"])
 def test_label_skip_needs_no_duplicate_test(label_run, monkeypatch, kept):
-    """The round trip proves the run's name even when the duplicate test did not run."""
+    """The round trip proves the run's name if the file says the tests did not run."""
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
     hmc = FakeHMC(
         other_groups=(f"{_LABEL_NAME},msp",),
-        create_status="FAIL" if kept == "failed create" else "PASS",
+        create_status="FAIL" if kept == "skipped tests" else "PASS",
     )
     rows, saved, recover = label_run(hmc)
     assert saved[_SET_LABEL]["note"] == _UNAVAILABLE
@@ -3849,7 +3849,7 @@ def test_label_skip_needs_no_duplicate_test(label_run, monkeypatch, kept):
         rows[:] = [row for row in rows if not any(row is gone for gone in second)]
     ran = "hmc_create_virtual_network (duplicate VLAN)" in {r["tool"] for r in rows}
     assert ran is (kept == "both")
-    recover(0, "CLEAN")
+    recover(2 if kept == "round trip" else 0)
 
 
 @pytest.mark.parametrize("fault", ["tag", "survivor", "first", "last"])
