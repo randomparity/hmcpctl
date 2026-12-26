@@ -502,17 +502,19 @@ def _shown(
 def _before_add(
     baseline: network_pairing.Agreed,
     listed: dict[str, Any],
+    seen: set[str],
     after: network_pairing.Agreed,
 ) -> network_pairing.Agreed:
     """The baseline whose native listing was cut, with what the listing lost.
 
     The REST listing names every adapter that was there. The rest that it lost is as
-    after the add. What it still shows stays, to be compared.
+    after the add. The VIOS slots that it still shows are *seen*, whoever has them.
     """
     gone = network_pairing.Adapter("", ("", ""), frozenset(), frozenset(), "")
     keys = {resource_uuid_key(uuid) for uuid in listed}
     adapters = {key: after.adapters.get(key, gone) for key in keys}
-    server_slots = {**after.server_slots, **baseline.server_slots}
+    lost = {n: end for n, end in after.server_slots.items() if n not in seen}
+    server_slots = {**lost, **baseline.server_slots}
     return network_pairing.Agreed({**adapters, **baseline.adapters}, server_slots)
 
 
@@ -540,6 +542,7 @@ def _compare_kind(
     problems = []
     baseline = whole = None
     there: dict[str, Any] = {}
+    seen: set[str] = set()
     created = read.get(_paired_add(kind))
     for moment, pair in _pairs(kind).items():
         listed, rows = map(read.get, pair)
@@ -559,8 +562,9 @@ def _compare_kind(
                 baseline = agreed
                 whole = None if isinstance(rows, _Part) else baseline
                 there = listed
+                seen = {row["slot_num"] for row in rows if row["lpar_id"] == vios[0]}
             elif baseline and moment == "after the add" and created:
-                before = whole or _before_add(baseline, there, agreed)
+                before = whole or _before_add(baseline, there, seen, agreed)
                 end = vios[0], before.slot or ""
                 network_pairing.added(kind, before, agreed, created, end)
             elif baseline and _lost_ports(baseline, agreed):

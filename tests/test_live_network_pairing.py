@@ -461,12 +461,20 @@ def test_recovery_cut_leftover(st9, recover, shown):
     rows = _saved(state)
     by_title = {row["tool"]: row for row in rows}
     native = by_title[_SCSI_TITLE("after add")]["data"]
-    # An assigned server slot that changed is seen if the baseline still shows it.
-    native[native.index(slot)] = slot.replace("98", "99")
-    code, output = recover(hmc, state, rows)
+    # A server slot that changed is seen if the baseline still shows it.
+    first, last = OPEN_SLOTS.splitlines(keepends=True)[::99]
     changed = "they disagree after the add: the server slots assigned to the client"
-    assert (code, changed in output) == ((2, True) if shown else (0, False)), output
-    native[native.index(slot.replace("98", "99"))] = slot
+    for old, new, seen in (
+        (slot, slot.replace("98", "99"), shown),
+        (slot, "", shown),
+        (first, first.replace("any,any", "3,99"), True),
+        (last, last.replace("any,any", "3,99"), False),
+    ):
+        place = native.index(old)
+        native[place : place + 1] = [new] if new else []
+        code, output = recover(hmc, state, rows)
+        assert (code, changed in output) == ((2, True) if seen else (0, False)), output
+        native[place : place + bool(new)] = [old]
     # An adapter of the baseline that was gone after the add is still seen.
     native.remove(f"{LPAR},3,2,client,1,11\n")
     native.remove(f"{VIOS},1,11,server,3,2\n")
