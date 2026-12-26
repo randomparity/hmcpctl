@@ -7,17 +7,18 @@ partition by name on any system. The media tests choose the VIOS by the rule of 
 record that differs. On a system with two VIOSs a run can so record a wrong target, and the media
 tests then refuse to start (#2532).
 
-The rule moves from the media arm to `scripts/live_test/inventory.py`, which ST0, ST1 and the media
-arm already share. All three call it. No second copy stays, and the saved record gets no new field.
+The rule stays in the media arm, `scripts/live_test/arms/vmedia.py`. ST0 and ST1 now call it there,
+through `record_vios` and `record_partition`. There is no second copy, and the saved record gets no
+new field. Moving the rule to `inventory.py` was considered: it only moves code, about 140 lines.
 
 ## The rule and the record
 
-`select_vios` takes the VIOS listing that its caller has read and recorded. It returns the only VIOS
-listed, or the only one whose volume groups include `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, as today.
-With two or more VIOSs it reads the volume groups of each. It raises `TargetRefused` with the reason
-when no single VIOS follows. The media arm records each group read as a row, as today. ST0 and ST1
-do not: the release checks of `storage-core` and `round2-core` accept only a fixed set of ST0 rows,
-so a new row would make the evidence of a good run invalid.
+`_intended_vios` takes the VIOS listing that its caller has read. It returns the only VIOS listed, or
+the only one whose volume groups include `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, as today. With two or
+more VIOSs it reads the volume groups of each. It raises `_Refused` with the reason when no single
+VIOS follows. The media arm records each group read as a row, as today. ST0 and ST1 do not: the
+release checks of `storage-core` and `round2-core` accept only a fixed set of ST0 rows, so a new row
+would make the evidence of a good run invalid.
 
 - **ST0** records what the rule gives. When it gives none, ST0 records none, and the note of its row
   `hmc_list_vios (baseline)` holds the reason. The status of that row stays that of the listing.
@@ -68,10 +69,11 @@ restored partition before the `storage` group goes away, because ST0 now does th
 | ST42 | SKIP | not used |
 | ST78 | SKIP | not used |
 | `round2` snapshot | the run stops before a change | `round2-core` stops |
+| evidence readers (`hardware_matrix.py`, `st42_history.py`) | only the skip of ST42 is accepted | ST40 has no applied client |
 | recovery | each check that needs the VIOS is unread: exit 2, not CLEAN. `vg-if-match` is CLEAN, rightly: ST42 skipped before any write | `round2-core` file refused; other checks use the name on the configured system |
 
-ST2, ST9 and the arms that make their own partition choose a VIOS themselves (no owner). The `profiles`
-arm uses neither record. The group `vg-lifecycle` runs ST0 but takes its VIOS from its own setting.
+ST2, ST9, ST10 of the `profiles` arm (which changes the first VIOS's `msp` flag), ST37 and the arms that
+make their own partition choose a VIOS themselves (no owner). The group `vg-lifecycle` runs ST0 but takes its VIOS from its own setting.
 
 ## Verification
 
