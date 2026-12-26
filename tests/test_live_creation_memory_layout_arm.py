@@ -695,6 +695,28 @@ async def test_a_detail_reply_for_another_partition_is_refused(target, vios):
 
 
 @pytest.mark.asyncio
+async def test_recovery_refuses_a_malformed_vios_uuid(target, monkeypatch):
+    from live_test.recovery import memory as recovery
+    from live_test.recovery.common import StateUnreadable
+
+    await run(target)
+    monkeypatch.setattr(recovery, "HMCConfig", lambda: target.state.hmc_config)
+
+    async def call(tool, **args):
+        if tool == "hmc_get_system":
+            return "PASS", {"UUID": SYSTEM, "Resource": {"SystemName": "system"}}
+        if tool == "hmc_list_vios":
+            row = {"UUID": "not-a-uuid", "Resource": {"PartitionName": "existing"}}
+            return "PASS", [row]
+        return "PASS", "1,1"
+
+    journal = target.state.artifacts.creation_memory_layout
+    inputs = recovery.CreationMemoryLayoutInputs(SYSTEM, journal)
+    with pytest.raises(StateUnreadable, match="VIOS identity unreadable"):
+        await recovery.check_creation_memory_layout(call, inputs)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["lpar", "vios"])
 async def test_ambiguous_uuid_case_pair_refuses_the_deletion(target, kind):
     method = "list_vios" if kind == "vios" else "list_logical_partitions"
