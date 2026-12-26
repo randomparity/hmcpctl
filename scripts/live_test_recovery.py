@@ -36,15 +36,16 @@ data or scope mismatches fail closed. Every other
 subtask the run dispatched is listed as NOT WITNESSED, to be checked by hand
 (docs/live-testing.md, step 4).
 
-Exit 0 means every dispatched subtask was witnessed and nothing is stranded,
+Exit 0 means every dispatched subtask was witnessed and nothing is stranded in
+what was checked (a NOT CHECKED line names what was not),
 or a complete unarmed ST58 record was classified SKIPPED with no fixture work.
 That SKIPPED disposition is not independent baseline or live verification.
 Exit 1 means something is, and the output names it with the command that
 clears it. Exit 2 means some state could not be read, or the run dispatched a
 subtask this script does not witness, which is not the same as clean. An incomplete
 run also exits 2 whatever the checks found. A PARTIAL header indicates an
-interruption, early stop or unconfirmed completion. The round2 core group
-requires explicit `run.partial=false` to confirm completion.
+interruption, early stop or unconfirmed completion. Only an explicit
+`run.partial=false` confirms completion.
 
 **This never remediates.** It issues no mutating call: a remediator acting on
 a partial read strands exactly what the arm's cleanup guards exist to refuse.
@@ -111,6 +112,7 @@ from live_test.recovery.baseline import (
 from live_test.recovery.common import (
     VOLUME_LISTING,
     Finding,
+    NotChecked,
     StateUnreadable,
 )
 from live_test.recovery.memory import (
@@ -650,7 +652,7 @@ def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     if unread or unwitnessed or reporting.is_partial(document):
         print("The system was NOT confirmed clean.", file=sys.stderr)
         return 2
-    return 1 if findings else 0
+    return int(any(not isinstance(finding, NotChecked) for finding in findings))
 
 
 def _guest_settings():

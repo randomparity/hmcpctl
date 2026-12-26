@@ -14,6 +14,7 @@ from typing import Any
 
 from hmcpctl.config import HMCConfig
 from live_test import runner
+from live_test.recovery import reporting
 
 
 def _paging_recovery(path: Path) -> int:
@@ -248,7 +249,14 @@ def recover_document_group(
     except Exception as error:  # noqa: BLE001 — incomplete evidence never attests CLEAN
         print(f"{error_label} unconfirmed: {type(error).__name__}", file=sys.stderr)
         return 2
-    if storage_unresolved:
+    unmarked = reporting.is_unmarked(document)
+    if unmarked:
+        print(
+            f"{error_label}: completion is unconfirmed, because the file has no "
+            "run.partial marker",
+            file=sys.stderr,
+        )
+    if storage_unresolved or unmarked:
         print(f"OBSERVED: {success.removeprefix('CLEAN: ')}")
         return 2
     print(success)

@@ -354,12 +354,9 @@ def test_a_partial_run_is_marked_and_does_not_claim_what_ran(tmp_path, capsys, p
     assert "a" * 40 in output
 
 
-@pytest.mark.parametrize("partial", [False, None])
-def test_a_complete_or_older_run_renders_as_before(tmp_path, capsys, partial):
-    """`None` stands for a document written before #1336, which has no key."""
+def test_a_complete_run_renders_as_before(tmp_path, capsys):
     document = _document()
-    if partial is not None:
-        document["run"]["partial"] = partial
+    document["run"]["partial"] = False
 
     assert evidence.main([str(_write(tmp_path, document))]) == 0
 
@@ -368,6 +365,20 @@ def test_a_complete_or_older_run_renders_as_before(tmp_path, capsys, partial):
     assert "PARTIAL" not in output
     assert "Subtasks dispatched: `[24]`" in output
     assert "Finished: `2026-09-21T10:00:00+00:00`" in output
+
+
+def test_a_missing_marker_renders_unconfirmed_completion(tmp_path, capsys):
+    """A document written before #1336 has no `partial` key."""
+    document = _document()
+    document["run"].pop("partial", None)
+
+    assert evidence.main([str(_write(tmp_path, document))]) == 0
+
+    output = capsys.readouterr().out
+    assert output.startswith("**PARTIAL run** — completion unconfirmed")
+    assert "Subtasks selected: `[24]`" in output
+    assert "Recorded: `2026-09-21T10:00:00+00:00`" in output
+    assert "Interrupted" not in output and "Finished" not in output
 
 
 @pytest.mark.parametrize("marker", [True, None])

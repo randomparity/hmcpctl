@@ -594,7 +594,7 @@ def test_every_kept_backup_reads_as_off_baseline_in_recovery(
     assert vios.backups and "rmviosbk" not in _mutations(vios)
     vios.snapshot_read_fails_after_restore = False  # readable again by recovery time
     document = {
-        "run": {"subtasks": [37]},
+        "run": {"partial": False, "subtasks": [37]},
         "config": {"system_name": SYSTEM, "lp3_name": LPAR},
         "artifacts": dataclasses.asdict(state.artifacts),
         "results": state.results,

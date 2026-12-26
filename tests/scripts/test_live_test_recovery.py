@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import shlex
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -463,6 +464,58 @@ async def test_profile_drift_to_an_unrelated_value_is_still_reported():
     assert "still listed" not in drift[0].detail
 
 
+@pytest.mark.parametrize("extra", ["", " two", ";echo x", "'s", "$(id)", '"'])
+@pytest.mark.asyncio
+async def test_printed_commands_are_quoted(monkeypatch, extra):
+    """One shell must hand each value back whole; plain names print as before."""
+    inputs = pcie_recovery.RecoveryInputs(
+        system_name=f"sys{extra}",
+        run_marker=_MARKER,
+        fixture_lpar=f"lpar{extra}",
+        drc_index=f"slot{extra}",
+        baseline_io_slots=f"base{extra}",
+        profile_name=f"prof{extra}",
+    )
+    monkeypatch.setattr(pcie_recovery, "select_profile_io_slots", lambda *_: "none")
+    monkeypatch.setattr(
+        pcie_recovery, "profile_io_slot_rows_command", lambda _: "lssyscfg -r prof"
+    )
+    items = [{"drc_index": inputs.drc_index, "owner_lpar": f"owner{extra}"}]
+    findings = await pcie_recovery.check(
+        _caller(
+            _responses(
+                hmc_get_lpar_description=_stamped(_MARKER),
+                hmc_get_lpar_state="Running",
+                hmc_list_dedicated_pcie_slots={"items": items},
+            )
+        ),
+        inputs,
+    )
+    fixture, stranded, drift = (finding.remedy for finding in findings)
+    shutdown, _, remove = fixture.partition("; once it is Not Activated, ")
+
+    def parsed(command):
+        script = "hmc() { printf '%s\\n' \"$@\"; }; " + command
+        shell = subprocess.run(
+            ["sh", "-c", script], capture_output=True, text=True, check=True
+        )
+        return shell.stdout.splitlines()
+
+    target = ["-m", f"sys{extra}", "-r", "lpar", "-n", f"lpar{extra}"]
+    assert parsed(shutdown) == ["chsysstate", *target, "-o", "shutdown", "--immed"]
+    assert parsed(remove) == ["rmsyscfg", *target]
+    change = ["chsyscfg", "-m", f"sys{extra}", "-r", "prof", "-i"]
+    prefix = f"name=prof{extra},lpar_name="
+    freed = f"{prefix}owner{extra},io_slots-=slot{extra}//0"
+    restored = f"{prefix}lpar{extra},io_slots=base{extra}"
+    assert parsed(stranded) == [*change, freed]
+    assert parsed(drift) == [*change, restored]
+    if not extra:
+        assert remove == "hmc rmsyscfg -m sys -r lpar -n lpar"
+        assert stranded == f'hmc chsyscfg -m sys -r prof -i "{freed}"'
+        assert drift == f'hmc chsyscfg -m sys -r prof -i "{restored}"'
+
+
 @pytest.mark.asyncio
 async def test_a_deleted_fixture_is_not_asked_for_its_profile():
     """A profile dies with its partition; asking answers HSCL8012.
@@ -765,7 +818,7 @@ async def test_the_checks_run_through_the_live_runs_served_client(monkeypatch):
 
 def _document(**artifact_overrides) -> dict:
     return {
-        "run": {"subtasks": [24]},
+        "run": {"partial": False, "subtasks": [24]},
         "config": {
             "dedicated_pcie_system_name": _SYSTEM,
             "dedicated_pcie_profile_name": "default",
@@ -935,7 +988,7 @@ def _row(subtask: int, tool: str, status: str = "PASS", data=None) -> dict:
 
 def _lpar_document(subtasks, rows=(), **artifacts) -> dict:
     return {
-        "run": {"subtasks": list(subtasks), "group": "vmedia"},
+        "run": {"partial": False, "subtasks": list(subtasks), "group": "vmedia"},
         "config": {
             "system_name": _TEST_SYSTEM,
             "lp3_name": _TEST_LPAR,
@@ -1632,20 +1685,64 @@ def test_a_partial_run_exits_two_whatever_it_found(
     assert "NOT confirmed clean" in captured.err
 
 
-@pytest.mark.parametrize("partial", [False, None])
-def test_a_complete_or_older_run_is_judged_on_its_findings(
-    tmp_path, monkeypatch, capsys, partial
-):
-    """`None` stands for a document written before #1336, which has no key."""
+def test_a_complete_run_is_judged_on_its_findings(tmp_path, monkeypatch, capsys):
     document = _lpar_document(range(16, 23), _VMEDIA_ROWS)
-    if partial is not None:
-        document["run"]["partial"] = partial
 
     assert _main(tmp_path, monkeypatch, document) == (0, True)
     output = capsys.readouterr().out
     assert output.startswith("recovery check for")
     assert "PARTIAL" not in output
     assert "CLEAN" in output
+
+
+@pytest.mark.parametrize(
+    ("group", "subtasks"),
+    [
+        ("vmedia", [16, 17, 22]),
+        ("dedicated", [24]),
+        ("dedicated-core", [29]),
+        ("lpar-power", [41]),
+        ("provision-boot", [72]),
+        ("users", [11]),
+        (None, [2]),
+    ],
+)
+def test_a_missing_marker_leaves_completion_unconfirmed(
+    tmp_path, monkeypatch, capsys, group, subtasks
+):
+    """A document written before #1336 has no `partial` key."""
+    document = _lpar_document(subtasks)
+    document["config"]["vdisk_volume_group_name"] = "datavg"
+    document["run"].update(group=group, finished="2026-10-01T00:00:00")
+    if group == "dedicated-core":
+        document["results"] = [_row(29, "hmc_list_io_slots")]
+    assert _main(tmp_path, monkeypatch, document)[0] == 0
+    assert "CLEAN" in capsys.readouterr().out
+
+    del document["run"]["partial"]
+    assert _main(tmp_path, monkeypatch, document)[0] == 2
+    output = capsys.readouterr().out
+    assert "completion unconfirmed at 2026-10-01T00:00:00" in output
+    assert "interrupted 2026" not in output and "CLEAN" not in output
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_group_procedure_needs_the_marker_to_confirm_completion(
+    tmp_path, monkeypatch, capsys, marked
+):
+    from live_test.arms import profile_contract_run
+
+    async def confirmed(_config, _document):
+        return {}
+
+    monkeypatch.setattr(profile_contract_run, "recover_document", confirmed)
+    document = {"run": {"group": "partition-profile-contract", "subtasks": [45]}}
+    if marked:
+        document["run"]["partial"] = False
+    assert _main(tmp_path, monkeypatch, document) == (0 if marked else 2, False)
+    captured = capsys.readouterr()
+    assert ("CLEAN" in captured.out) == marked
+    assert ("completion is unconfirmed" in captured.err) == (not marked)
 
 
 # ---------------------------------------------------------------------------
@@ -1709,7 +1806,7 @@ async def test_a_user_list_it_cannot_map_is_not_clean():
 
 def _users_document(**artifacts) -> dict:
     return {
-        "run": {"subtasks": [11], "group": "users"},
+        "run": {"partial": False, "subtasks": [11], "group": "users"},
         "config": {},
         "artifacts": artifacts,
         "results": [_row(11, "hmc_create_user")],
@@ -1903,7 +2000,7 @@ async def test_lpar_config_unreadable_listing_is_not_clean():
 )
 def test_lpar_config_run_is_witnessed(tmp_path, monkeypatch, capsys, subtask, group):
     document = {
-        "run": {"subtasks": [subtask], "group": group},
+        "run": {"partial": False, "subtasks": [subtask], "group": group},
         "config": {"system_name": _SYSTEM},
         "artifacts": {},
         "results": [],
@@ -2046,7 +2143,7 @@ def test_the_guard_admits_only_the_exact_volume_listing():
 @pytest.mark.parametrize("detach_probe", [False, True])
 def test_lpar_power_run_is_witnessed(tmp_path, monkeypatch, capsys, detach_probe):
     document = {
-        "run": {"subtasks": [41], "group": "lpar-power"},
+        "run": {"partial": False, "subtasks": [41], "group": "lpar-power"},
         "config": {"system_name": _SYSTEM, "vdisk_volume_group_name": "datavg"},
         "artifacts": {},
         "results": [],
@@ -2073,7 +2170,7 @@ def test_lpar_power_run_is_witnessed(tmp_path, monkeypatch, capsys, detach_probe
 def _recover_power_file(tmp_path, monkeypatch, partitions="", **sections) -> int:
     """Recover a saved ST41 file through the real checks and an offline system."""
     document = {
-        "run": {"subtasks": [41], "group": "lpar-power"},
+        "run": {"partial": False, "subtasks": [41], "group": "lpar-power"},
         "config": {"system_name": _SYSTEM, "vdisk_volume_group_name": "datavg"},
         "artifacts": {},
         "results": [{"subtask": 41, "tool": "hmc_create_lpar", "status": "PASS"}],
@@ -2107,7 +2204,7 @@ def test_every_power_route_is_recovered(
     name = "hmcpctl-live-pwr-0a1b2c3d"
     left = f"{name},Running,aixlinux,9\n" if code else ""
     rows = [{"subtask": 41, "tool": tool, "status": "PASS"} for tool in tools]
-    run = {"subtasks": [41], "group": group}
+    run = {"subtasks": [41], "group": group, "partial": False}
     assert (
         _recover_power_file(tmp_path, monkeypatch, left, run=run, results=rows) == code
     )
@@ -2119,12 +2216,12 @@ def test_every_power_route_is_recovered(
 @pytest.mark.parametrize(
     "sections",
     [
-        {"run": {"subtasks": [41], "group": ["lpar-power"]}},
-        {"run": {"subtasks": [41], "group": {}}},
+        {"run": {"partial": False, "subtasks": [41], "group": ["lpar-power"]}},
+        {"run": {"partial": False, "subtasks": [41], "group": {}}},
         {"results": [{"subtask": 41, "tool": ["hmc_create_lpar"], "status": "PASS"}]},
         {"results": [{"subtask": {}, "tool": "hmc_create_lpar", "status": "PASS"}]},
-        {"run": {"subtasks": [3], "group": "lpar-power-core"}},
-        {"run": {"subtasks": [3, 41], "group": "lpar-power"}},
+        {"run": {"partial": False, "subtasks": [3], "group": "lpar-power-core"}},
+        {"run": {"partial": False, "subtasks": [3, 41], "group": "lpar-power"}},
         {"config": None},
         *(
             {
@@ -2146,6 +2243,64 @@ def test_a_damaged_power_file_is_never_clean(tmp_path, monkeypatch, capsys, sect
     selected = 41 in sections.get("run", {"subtasks": [41]})["subtasks"]
     if named == _SYSTEM and selected:
         assert "partition hmcpctl-live-pwr-0a1b2c3d" in out
+
+
+@pytest.mark.parametrize("subtask", [41, 72, 73])
+@pytest.mark.parametrize(
+    "lost", [(), ("system_name",), ("vdisk_volume_group_name",), None]
+)
+def test_a_power_file_must_name_its_system_and_group(
+    tmp_path, monkeypatch, capsys, subtask, lost
+):
+    names = {"system_name": _SYSTEM, "vdisk_volume_group_name": "datavg"}
+    missing = tuple(names) if lost is None else lost
+    config = {key: value for key, value in names.items() if key not in missing}
+    code = _recover_power_file(
+        tmp_path,
+        monkeypatch,
+        run={"subtasks": [subtask], "group": None, "partial": False},
+        config=config,
+        results=[_row(subtask, "x")],
+    )
+    out = capsys.readouterr().out
+    assert code == (2 if missing else 0)
+    assert ("CLEAN" in out) == (not missing)
+    if missing:
+        assert f"ST{subtask} file is damaged" in out
+        assert f"it has no readable {' or '.join(missing)}" in out
+
+
+@pytest.mark.parametrize(
+    ("run", "config", "left", "code"),
+    [
+        ({"subtasks": [41], "group": "lpar-power-core"}, "gonevg", "", 0),
+        ({"subtasks": [41], "group": "lpar-power-core"}, "gonevg", "x", 1),
+        ({"subtasks": [70], "group": "lpar-reconfigure"}, "gonevg", "", 0),
+        ({"subtasks": [70], "group": "lpar-reconfigure"}, "", "", 0),
+        ({"subtasks": [41], "group": "lpar-power-core"}, "datavg", "", 0),
+    ],
+)
+def test_an_unlisted_group_leaves_the_volumes_unchecked(
+    tmp_path, monkeypatch, capsys, run, config, left, code
+):
+    partition = "hmcpctl-live-pwr-0a1b2c3d,Running,aixlinux,9\n" if left else ""
+    assert (
+        _recover_power_file(
+            tmp_path,
+            monkeypatch,
+            partition,
+            run=run | {"partial": False},
+            config={"system_name": _SYSTEM, "vdisk_volume_group_name": config},
+        )
+        == code
+    )
+    out = capsys.readouterr().out
+    unlisted = config != "datavg"
+    assert ("NOT CHECKED  volumes" in out) == unlisted
+    assert ("no VIOS lists volume group 'gonevg'" in out) == (config == "gonevg")
+    assert ("the file names no volume group" in out) == (not config)
+    assert ("nothing this run dispatched was left behind" in out) == (not unlisted)
+    assert ("CLEAN" in out) == (code == 0)
 
 
 def _recover_media_file(
@@ -2222,7 +2377,7 @@ def test_a_release_media_file_is_checked_for_what_its_rows_made(
 def test_a_full_media_file_is_still_read_by_its_record_alone(
     tmp_path, monkeypatch, capsys
 ):
-    run = {"subtasks": list(range(16, 23)), "group": "vmedia"}
+    run = {"subtasks": list(range(16, 23)), "group": "vmedia", "partial": False}
     rows = [_row(16, _CREATE, "SKIP"), *_MEDIA_ROWS]
     sections = {"run": run, "results": rows}
     assert _recover_media_file(tmp_path, monkeypatch, left=_BLANK, **sections) == 0
@@ -2256,7 +2411,7 @@ _FAILED_UPLOAD = _row(18, "hmc_upload_iso (round trip)", "FAIL") | {
     "sections",
     [
         {"run": _MEDIA_RUN | {"group": ["vmedia-core"]}},
-        {"run": {"subtasks": [19], "group": {}}},
+        {"run": {"partial": False, "subtasks": [19], "group": {}}},
         {"run": _MEDIA_RUN | {"group": None}},
         {"run": _MEDIA_RUN | {"group": "vmedia"}},
         {"run": _MEDIA_RUN | {"subtasks": [16, 18]}},
@@ -2593,7 +2748,7 @@ def test_a_media_record_that_is_not_a_list_does_not_stop_the_other_checks(
     tmp_path, monkeypatch, capsys
 ):
     sections = {
-        "run": {"subtasks": [16, 22], "group": "vmedia"},
+        "run": {"partial": False, "subtasks": [16, 22], "group": "vmedia"},
         "artifacts": _media_artifacts()
         | {"vmedia_blank_name": _BLANK, "vmedia_change_names": 5},
     }
@@ -2707,8 +2862,8 @@ def test_a_provision_boot_run_is_witnessed_by_both_checks(
     tmp_path, monkeypatch, capsys
 ):
     document = {
-        "run": {"subtasks": [72], "group": "provision-boot"},
-        "config": {"system_name": _SYSTEM},
+        "run": {"partial": False, "subtasks": [72], "group": "provision-boot"},
+        "config": {"system_name": _SYSTEM, "vdisk_volume_group_name": "datavg"},
         "artifacts": {
             "provision_boot_media": {
                 "vios_uuid": "vios-uuid",
@@ -2732,9 +2887,7 @@ def test_a_provision_boot_run_is_witnessed_by_both_checks(
     assert recovery.main(["--results", str(path)]) == 0
     assert seen == [
         {
-            partition_recovery.check_lpar_power: partition_recovery.LparPowerInputs(
-                _SYSTEM
-            ),
+            partition_recovery.check_lpar_power: _LPAR_POWER,
             storage_recovery.check_provision_boot_media: _BOOT_MEDIA,
         }
     ]
@@ -2778,7 +2931,7 @@ _MAPPED = [{"id": "vhost0/lp3-disk", "backing_name": "lp3-vd1"}]
 
 def _vios_document(subtasks=(37,), **artifacts) -> dict:
     return {
-        "run": {"subtasks": list(subtasks)},
+        "run": {"partial": False, "subtasks": list(subtasks)},
         "config": {"system_name": _SYSTEM, "lp3_name": "sys-R1-lp3"},
         "artifacts": {
             "vios_backup_vios": "vios-A",
@@ -2967,7 +3120,7 @@ def _network_document(**artifacts):
         },
     ]
     return {
-        "run": {"group": "network", "subtasks": [2, 9]},
+        "run": {"partial": False, "group": "network", "subtasks": [2, 9]},
         "config": {"system_name": "sys-one", "lp3_name": "lp-three"},
         "artifacts": {"test_vlan_id": 3101, **artifacts},
         "results": rows,
@@ -4152,7 +4305,7 @@ def test_main_selects_ordered_inputs_once_and_bootstraps_only_when_needed(
 
     monkeypatch.setattr(recovery, "_run_checks", run)
     path = tmp_path / "results.json"
-    path.write_text(json.dumps({"run": {"subtasks": []}}))
+    path.write_text(json.dumps({"run": {"subtasks": [], "partial": False}}))
     assert recovery.main(["--results", str(path)]) == 0
     assert len(decoded) == 7
     assert bootstrapped == ([True] if users or selected else [])
