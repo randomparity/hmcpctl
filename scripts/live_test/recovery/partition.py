@@ -145,6 +145,15 @@ class LparPowerInputs:
 _POWER_SUBTASKS = frozenset(
     {lpar_power.SUBTASK, provision_boot.SUBTASK, logical_workflow.SUBTASK}
 )
+#: The one of them that each group runs, and nothing else.
+_POWER_GROUPS = {
+    lpar_power.GROUP: lpar_power.SUBTASK,
+    lpar_power.CORE_GROUP: lpar_power.SUBTASK,
+    provision_boot.GROUP: provision_boot.SUBTASK,
+    "native-ubuntu-boot-started": provision_boot.SUBTASK,
+    "native-rocky-boot-started": provision_boot.SUBTASK,
+    logical_workflow.GROUP: logical_workflow.SUBTASK,
+}
 
 
 def lpar_power_inputs_from_document(
@@ -169,17 +178,17 @@ def lpar_power_custody_problem(
     """
     run, config = document.get("run"), document.get("config")
     group = run.get("group") if isinstance(run, dict) else None
-    named = group in (lpar_power.GROUP, lpar_power.CORE_GROUP)
-    ran = sorted(_POWER_SUBTASKS & set(subtasks))
-    if not named and not ran:
+    task = _POWER_GROUPS.get(group) if isinstance(group, str) else None
+    ran = sorted(_POWER_SUBTASKS & {task, *subtasks})
+    if not ran:
         return None
     settings = config if isinstance(config, dict) else {}
     if isinstance(group, (list, dict)) or (
         without_damaged_rows(document).get("results") != document.get("results")
     ):
         problem = "its group or a row label is a list or an object"
-    elif named and subtasks != [lpar_power.SUBTASK]:
-        problem = f"group {group} runs only subtask {lpar_power.SUBTASK}"
+    elif task and subtasks != [task]:
+        problem = f"group {group} runs only subtask {task}"
     elif missing := [
         key
         for key in ("system_name", "vdisk_volume_group_name")
@@ -189,8 +198,7 @@ def lpar_power_custody_problem(
     else:
         return None
     return (
-        f"the ST{'/'.join(map(str, ran or [lpar_power.SUBTASK]))} file is damaged: "
-        f"{problem}; check the system by hand for "
+        f"the ST{'/'.join(map(str, ran))} file is damaged: {problem}; check the system by hand for "
         f"{lpar_power.NAME_PREFIX}* partitions and {lpar_power.VOLUME_PREFIX}* volumes"
     )
 

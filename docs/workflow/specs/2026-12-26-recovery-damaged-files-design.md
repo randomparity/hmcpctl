@@ -12,12 +12,12 @@ The present checks grow.
 - `pcie.custody_problem`: a `pcie_*` artifact that is neither text nor null is damage in any file, and
   is never used as a name or slot. A recorded marker or a row that only a slot run writes makes
   the file a slot file, whatever its group and dispatch list say. The damaged-row message names no arm.
-- `partition.lpar_power_custody_problem` also covers 72 and 73. 41, 72 and 73 each need a
-  system name and a volume group name.
+- `partition.lpar_power_custody_problem` also covers 72 and 73 and their groups. Each needs
+  a system name and a volume group name.
 - `reporting.is_partial`: a missing marker counts as unconfirmed completion, in recovery and in the
   evidence matrix. This replaces the older-file rule of
-  [the #1340 spec](1340-partial-results-readers.md). `recover_document_group` applies it too, because
-  `partition-profile-contract` does not check the marker itself.
+  [the #1340 spec](1340-partial-results-readers.md). `recover_document_group` needs a true or
+  false marker, because `partition-profile-contract` checks none.
 - When no VIOS lists the volume group, or the file names none, the storage check returns a
   `NotChecked` note. The report prints `NOT CHECKED` and limits the `CLEAN` line to what was checked.
   The exit code does not change.

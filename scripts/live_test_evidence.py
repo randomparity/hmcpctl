@@ -18,8 +18,8 @@ a tree nobody exercised.
 
 **Marks incomplete runs PARTIAL.** A run can stop between tasks or during a
 call. Its rows remain attributable and `run.subtasks` records the selection.
-The round2 core group requires explicit `run.partial=false` to report completion.
-Older groups may omit the marker. A non-boolean marker fails closed as partial.
+Only an explicit `run.partial=false` reports completion; a missing or non-boolean
+marker fails closed as partial.
 
 **Renders through a closed allowlist.** Result rows are HMC-derived and are
 *not* uniformly redacted — `RunState.record` applies its redaction pass only

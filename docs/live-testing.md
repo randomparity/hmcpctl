@@ -2148,8 +2148,8 @@ these sets of them:
 | 0, 3, 40 (storage-core) or 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
 | 78 (vdisk-resize) | everything 40 reads: an `hpctl<8 hex>` volume left in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` or mapped. The repository growth is permanent and has nothing to witness |
 | 41 (lpar-power-core, lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command). Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, or that lost its system name or volume group. It still runs every check the file allows. A volume group that no VIOS lists gives a `NOT CHECKED` line |
-| 72 (provision-boot and the native boot-started groups) | everything 41 reads, with the same exit 2 for a damaged label or a lost system name or volume group, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
-| 73 (logical-workflow) | everything 41 reads, with the same exit 2 for a damaged label or a lost system name or volume group |
+| 72 (provision-boot and the native boot-started groups) | everything 41 reads, with the same exit 2 for a damaged file, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
+| 73 (logical-workflow) | everything 41 reads, with the same exit 2 for a damaged file |
 | 2, 9 (network) | a network on the run's test VLAN, the test partition's client adapters off the run's baseline, the serving VIOS's FC-port labels off their originals, and a vFC group label named `hmcl-*` |
 
 A complete current round2 run carries a fresh producer baseline. Recovery validates
@@ -2233,11 +2233,16 @@ A file saved before #1336 has no `partial` marker, so it cannot show that its ru
 finished. Recovery then says `completion unconfirmed` and exits 2, for every group.
 To settle such a file by hand:
 
-1. Require a report without a STRANDED, NOT READ, NOT WITNESSED or NOT CHECKED line.
+1. Require a report without a STRANDED, NOT READ or NOT CHECKED line. For a NOT WITNESSED line,
+   check the named subtasks by hand, as described above for the profiles and pcm arms.
 2. In the file's `results`, look for the rows of the arm's last step, such as its
    deletes and its final comparison. If they are missing, treat the run as interrupted.
 3. Look on the system for what the table above lists for the file's subtasks, and
    record what you read. Do not add the marker to the file.
+
+An arm with its own recovery procedure prints its own messages instead of this report; follow that
+arm's section. `partition-profile-contract` settles an interrupted run from its journal, so its file
+can exit 0 when `partial` is `true`, but not when the marker is missing.
 
 It identifies the PCIe arms' leftovers by the run marker recorded in the results
 document. A partition sharing the fixture's name but carrying a different

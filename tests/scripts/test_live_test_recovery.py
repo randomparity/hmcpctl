@@ -1726,9 +1726,19 @@ def test_a_missing_marker_leaves_completion_unconfirmed(
     assert "interrupted 2026" not in output and "CLEAN" not in output
 
 
-@pytest.mark.parametrize("marked", [True, False])
+@pytest.mark.parametrize(
+    ("marker", "marked"),
+    [
+        ({"partial": False}, True),
+        # The arm settles an interrupted run from its own journal.
+        ({"partial": True}, True),
+        ({"partial": None}, False),
+        ({"partial": "false"}, False),
+        ({}, False),
+    ],
+)
 def test_a_group_procedure_needs_the_marker_to_confirm_completion(
-    tmp_path, monkeypatch, capsys, marked
+    tmp_path, monkeypatch, capsys, marker, marked
 ):
     from live_test.arms import profile_contract_run
 
@@ -1736,9 +1746,8 @@ def test_a_group_procedure_needs_the_marker_to_confirm_completion(
         return {}
 
     monkeypatch.setattr(profile_contract_run, "recover_document", confirmed)
-    document = {"run": {"group": "partition-profile-contract", "subtasks": [45]}}
-    if marked:
-        document["run"]["partial"] = False
+    run = {"group": "partition-profile-contract", "subtasks": [45]} | marker
+    document = {"run": run}
     assert _main(tmp_path, monkeypatch, document) == (0 if marked else 2, False)
     captured = capsys.readouterr()
     assert ("CLEAN" in captured.out) == marked
@@ -2268,6 +2277,24 @@ def test_a_power_file_must_name_its_system_and_group(
     if missing:
         assert f"ST{subtask} file is damaged" in out
         assert f"it has no readable {' or '.join(missing)}" in out
+
+
+def test_a_power_file_must_dispatch_the_subtask_of_its_group(
+    tmp_path, monkeypatch, capsys
+):
+    groups = {
+        group: tasks[0]
+        for group, tasks in recovery.runner.SUBTASK_GROUPS.items()
+        if len(tasks) == 1 and tasks[0] in partition_recovery._POWER_SUBTASKS
+    }
+    assert groups == partition_recovery._POWER_GROUPS
+    for group, task in groups.items():
+        for subtasks, code in (([task], 0), ([], 2), ([3, task], 2)):
+            run = {"subtasks": subtasks, "group": group, "partial": False}
+            assert _recover_power_file(tmp_path, monkeypatch, run=run) == code
+            out = capsys.readouterr().out
+            assert (f"{group} runs only subtask {task}" in out) == (code == 2)
+            assert ("CLEAN" in out) == (code == 0)
 
 
 @pytest.mark.parametrize(
