@@ -16,7 +16,7 @@ from hmcpctl.ssh.lpar import apply_lpar_profile_via_cli
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure
-from ..results import field, resource
+from ..results import field, resource, same_resource
 from . import lpar_config as fixture
 
 if TYPE_CHECKING:
@@ -39,7 +39,7 @@ async def _read_current(
         raise ValueError("Independent memory oracle could not read the owned fixture")
     value = resource(data)
     if (
-        str(data.get("UUID", "")).casefold() != str(run.uuid).casefold()
+        not same_resource(data.get("UUID"), run.uuid)
         or value.get("PartitionName") != run.name
         or value.get("PartitionState") != "not activated"
         or value.get("PartitionType") != "AIX/Linux"

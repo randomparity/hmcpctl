@@ -8,11 +8,13 @@ import shlex
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.config import HMCConfig
 from live_test import artifacts as live_artifacts
 from live_test import config as live_config
 from live_test.arms import creation_memory, creation_memory_layout, lpar_config
 from live_test.config import hmc_identity
+from live_test.results import same_resource
 
 from .common import Finding, StateUnreadable
 
@@ -235,7 +237,7 @@ async def check_creation_memory(call, inputs: CreationMemoryInputs) -> list[Find
     )
     if (
         status != "PASS"
-        or creation_memory._canonical(lpar_config._uuid_of(entry)) != j["system_uuid"]
+        or not same_resource(lpar_config._uuid_of(entry), j["system_uuid"])
         or not isinstance(name, str)
         or not name
     ):
@@ -286,16 +288,21 @@ async def check_creation_memory(call, inputs: CreationMemoryInputs) -> list[Find
             raise StateUnreadable("ST65 complete partition inventory unreadable")
         rows = []
         for row in raw:
-            uid = creation_memory._canonical(lpar_config._uuid_of(row))
+            uid = lpar_config._uuid_of(row)
             part_name = (
                 (row.get("Resource") or {}).get("PartitionName")
                 if isinstance(row, dict)
                 else None
             )
-            if not uid or not isinstance(part_name, str) or not part_name:
+            if (
+                not uid
+                or not is_uuid(uid)
+                or not isinstance(part_name, str)
+                or not part_name
+            ):
                 raise StateUnreadable("ST65 partition identity unreadable")
-            rows.append({"uuid": uid, "name": part_name})
-        if len({r["uuid"] for r in rows}) != len(rows) or len(
+            rows.append({"uuid": resource_uuid_key(uid), "name": part_name})
+        if len({resource_uuid_key(r["uuid"]) for r in rows}) != len(rows) or len(
             {r["name"] for r in rows}
         ) != len(rows):
             raise StateUnreadable("ST65 partition inventory ambiguous")
@@ -304,7 +311,9 @@ async def check_creation_memory(call, inputs: CreationMemoryInputs) -> list[Find
     if sorted(r["name"] for r in all_rows) != current["partitions"]:
         raise StateUnreadable("ST65 independent inventories disagree")
     findings = []
-    residual = any(r["uuid"] == j["uuid"] or r["name"] == j["name"] for r in all_rows)
+    residual = any(
+        same_resource(r["uuid"], j["uuid"]) or r["name"] == j["name"] for r in all_rows
+    )
     if (
         residual
         or current != j["baseline"]["pools"]
@@ -353,8 +362,7 @@ async def check_creation_memory_layout(
     )
     if (
         status != "PASS"
-        or creation_memory_layout._canonical_uuid(lpar_config._uuid_of(entry))
-        != journal["system_uuid"]
+        or not same_resource(lpar_config._uuid_of(entry), journal["system_uuid"])
         or not isinstance(name, str)
         or not name
     ):
@@ -388,15 +396,20 @@ async def check_creation_memory_layout(
         raise StateUnreadable("ST58 VIOS feed unreadable")
     rows = []
     for row in raw:
-        identity = creation_memory_layout._canonical_uuid(lpar_config._uuid_of(row))
+        identity = lpar_config._uuid_of(row)
         name = (
             (row.get("Resource") or {}).get("PartitionName")
             if isinstance(row, dict)
             else None
         )
-        if not identity or not isinstance(name, str) or not name:
+        if (
+            not identity
+            or not is_uuid(identity)
+            or not isinstance(name, str)
+            or not name
+        ):
             raise StateUnreadable("ST58 VIOS identity unreadable")
-        rows.append({"uuid": identity, "name": name})
+        rows.append({"uuid": resource_uuid_key(identity), "name": name})
     rows.sort(key=lambda row: row["uuid"])
     findings = []
     if current != journal["baseline"]["pools"] or rows != journal["baseline"]["vios"]:

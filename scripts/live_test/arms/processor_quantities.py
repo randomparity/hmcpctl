@@ -19,7 +19,7 @@ from hmcpctl.ssh.processors import read_lpar_processor_quantities
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure
-from ..results import field, resource
+from ..results import field, resource, same_resource
 from . import lpar_config as fixture
 
 if TYPE_CHECKING:
@@ -88,7 +88,7 @@ async def _read_current(
         )
     value = resource(data)
     if (
-        str(data.get("UUID", "")).casefold() != str(run.uuid).casefold()
+        not same_resource(data.get("UUID"), run.uuid)
         or value.get("PartitionName") != run.name
         or value.get("PartitionState") != "not activated"
         or value.get("PartitionType") != "AIX/Linux"
@@ -238,7 +238,7 @@ async def _admit_fixture(
     system = await hmc.get_managed_system(system_uuid)
     value = resource(system or {})
     if (
-        str((system or {}).get("UUID", "")).lower() != system_uuid.lower()
+        not same_resource((system or {}).get("UUID"), system_uuid)
         or value.get("SystemName") != run.system
         or value.get("State") != "operating"
     ):

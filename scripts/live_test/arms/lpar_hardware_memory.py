@@ -13,6 +13,7 @@ from hmcpctl.operations.lpar.memory.hardware import (
 from hmcpctl.resource_identity import is_uuid, resolve_lpar_uuid, resolve_system_uuid
 
 from ..observation import Assertion
+from ..results import same_resource
 from .lpar_config import (
     NAME_PREFIX,
     RESOURCES,
@@ -69,7 +70,7 @@ async def _read(client: Client, state: RunState, run: _Run, system_uuid: str) ->
     async with HMCClient(state.hmc_config) as hmc:
         await resolve_lpar_uuid(hmc, run.uuid, system_name_or_uuid=system_uuid)
         entry = await hmc.get_logical_partition(run.uuid)
-        if _uuid_of(entry) != run.uuid:
+        if not same_resource(_uuid_of(entry), run.uuid):
             raise ValueError("Independent current partition identity unconfirmed")
         step = await created_hardware_memory_step(
             hmc, system_uuid, entry, run.name, "AIX/Linux", True, True

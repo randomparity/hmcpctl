@@ -16,7 +16,7 @@ from hmcpctl.operations.lpar.creation.core import LparCreation, create_and_stamp
 from hmcpctl.resource_identity import resolve_system_uuid
 
 from ..observation import Assertion, CallFailure
-from ..results import field, resource
+from ..results import comparable_record, field, resource, same_resource
 from . import lpar_config as fixture
 
 if TYPE_CHECKING:
@@ -49,7 +49,7 @@ async def _read(client: Client, state: RunState, run: fixture._Run) -> dict[str,
     value = resource(entry)
     if (
         status != "PASS"
-        or str(field(entry, "UUID")).casefold() != str(run.uuid).casefold()
+        or not same_resource(field(entry, "UUID"), run.uuid)
         or tuple(value.get(key) for key in _IDENTITY)
         != (run.name, "AIX/Linux", "not activated")
     ):
@@ -60,14 +60,13 @@ async def _read(client: Client, state: RunState, run: fixture._Run) -> dict[str,
     async with HMCClient(state.hmc_config) as hmc:
         system = await resolve_system_uuid(hmc, run.system)
         contained = await hmc.list_logical_partitions(system)
-        if not any(
-            str(item.get("UUID")).casefold() == str(run.uuid).casefold()
-            for item in contained
-        ):
-            raise ValueError("Sharing fixture is not contained in the selected system")
+        if sum(same_resource(item.get("UUID"), run.uuid) for item in contained) != 1:
+            raise ValueError(
+                "Sharing fixture is not contained exactly once in the selected system"
+            )
         document, _ = await hmc.read_logical_partition_document(run.uuid or "")
     observed = sharing_observation(document, _IDENTITY)
-    if observed["uuid"].casefold() != str(run.uuid).casefold() or tuple(
+    if not same_resource(observed["uuid"], run.uuid) or tuple(
         observed["requested"][key] for key in _IDENTITY
     ) != (run.name, "AIX/Linux", "not activated"):
         raise ValueError(
@@ -126,7 +125,8 @@ async def _case(
             and result.exception_type == "ToolError"
             and result.message
             == "ToolError: Error calling tool 'hmc_dlpar_proc': " + refusal
-            and after == before
+            and comparable_record(after, {"uuid"})
+            == comparable_record(before, {"uuid"})
         )
     else:
         held = (

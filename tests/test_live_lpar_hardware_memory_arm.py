@@ -51,7 +51,10 @@ def target(monkeypatch):
         env.events.append("current")
         if env.fault == "current-unavailable":
             raise ValueError("unavailable")
-        return entry()
+        found = entry()
+        if env.fault == "respelled":
+            found["UUID"] = found["UUID"].upper()
+        return found
 
     async def detail(path, kind, *, uuid_path_arguments):
         env.events.append(kind)
@@ -75,9 +78,9 @@ def target(monkeypatch):
             )
             identity = SYSTEM
         else:
-            assert kind == "LogicalPartition" and uuid_path_arguments == {
-                "uuid": PARTITION
-            }
+            asked = PARTITION.upper() if env.fault == "respelled" else PARTITION
+            assert kind == "LogicalPartition"
+            assert uuid_path_arguments == {"uuid": asked}
             value = "false" if env.fault == "mismatch" else "true"
             state = "running" if env.fault == "active" else "not activated"
             name = "foreign" if env.fault == "detail-name" else env.name
@@ -227,7 +230,9 @@ async def test_baseline_before_creation(target, fault):
 
 
 @pytest.mark.asyncio
-async def test_single_create_independent_read_and_guarded_cleanup(target):
+@pytest.mark.parametrize("fault", ["", "respelled"])
+async def test_single_create_independent_read_and_guarded_cleanup(target, fault):
+    target.fault = fault
     await target.arm.exercise_lpar_hardware_memory(object(), target.state)
     creates = [
         call

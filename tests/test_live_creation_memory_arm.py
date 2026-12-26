@@ -1,5 +1,6 @@
 """ST65 fixed cases and single-use mutation boundaries."""
 
+import re
 import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -112,11 +113,11 @@ async def test_unarmed_skip_before_effects():
 
 # Synthetic raw Atom/UOM bodies follow the retained schemas in ADR 0299's spec.
 # No fixture is a copied native capture and no product verifier supplies the oracle.
-SYSTEM = "11111111-1111-4111-8111-111111111111"
-FRESH = "22222222-2222-4222-8222-222222222222"
-PRIMARY = "33333333-3333-4333-8333-333333333333"
-SECONDARY = "44444444-4444-4444-8444-444444444444"
-PROFILE = "55555555-5555-4555-8555-555555555555"
+SYSTEM = "aaaaaaaa-1111-4111-8111-111111111111"
+FRESH = "bbbbbbbb-2222-4222-8222-222222222222"
+PRIMARY = "cccccccc-3333-4333-8333-333333333333"
+SECONDARY = "dddddddd-4444-4444-8444-444444444444"
+PROFILE = "eeeeeeee-5555-4555-8555-555555555555"
 
 
 def xml_entry(identity, name, kind, fields=""):
@@ -320,7 +321,8 @@ def native_target(monkeypatch):
         if env.fault == "wrong-provider":
             fields = fields.replace(PRIMARY, SECONDARY)
         xml = f'<LogicalPartitionProfile xmlns="{UOM_NS}"><ProfileMemory>{fields}</ProfileMemory></LogicalPartitionProfile>'
-        return SimpleNamespace(uuid=PROFILE, name="default_profile", raw=xml)
+        found = PRIMARY if env.fault == "other-profile" else PROFILE
+        return SimpleNamespace(uuid=found, name="default_profile", raw=xml)
 
     monkeypatch.setattr(arm.client_profiles, "read_native_profile", native)
 
@@ -509,6 +511,182 @@ async def test_one_fixed_case_independent_oracle_cleanup_and_no_runtime(
     assert not any("apply" in t or "activate" in t or "stamp" in t for t, _ in e.calls)
 
 
+def respelled(value):
+    """A copy of an HMC reply with every UUID in upper case."""
+    if isinstance(value, str):
+        pattern = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+        return re.sub(pattern, lambda found: found[0].upper(), value)
+    if isinstance(value, dict):
+        return {key: respelled(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [respelled(item) for item in value]
+    return value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "shared-lpar",
+        "redundant-lpar",
+        "ame-zero-vios",
+        "ame-positive-vios",
+        "controller-shared-lpar",
+    ],
+)
+async def test_uuid_letter_case_in_every_reply_changes_no_step(
+    native_target, monkeypatch, case
+):
+    e = native_target
+    secondary = "paging-b" if case == "redundant-lpar" else ""
+    e.state.config = replace(
+        armed(case, creation_memory_secondary_vios_name=secondary),
+        system_name=SYSTEM.upper(),
+    )
+    get, call = e.hmc._get.side_effect, e.state.call
+    inventory = e.arm.profiles.list_partition_profiles
+    native = e.arm.client_profiles.read_native_profile
+
+    async def upper_get(path, **kwargs):
+        return respelled(await get(path, **kwargs))
+
+    async def upper_call(client, tool, **args):
+        status, data = await call(client, tool, **args)
+        if case == "controller-shared-lpar" and tool == "hmc_create_lpar":
+            # The two copies of one reply differ in letter case.
+            return status, {**data, "lpar": respelled(data["lpar"])}
+        return status, respelled(data)
+
+    async def upper_inventory(*args, **kwargs):
+        found = await inventory(*args, **kwargs)
+        found.partition_uuid = found.partition_uuid.upper()
+        found.system_uuid = found.system_uuid.upper()
+        return found
+
+    async def upper_native(hmc, kind, parent, profile, system):
+        assert (parent, system) == (FRESH.upper(), SYSTEM.upper())
+        found = await native(hmc, kind, parent.lower(), profile, system.lower())
+        found.uuid, found.raw = found.uuid.upper(), respelled(found.raw)
+        return found
+
+    e.hmc._get = AsyncMock(side_effect=upper_get)
+    e.state.call = upper_call
+    monkeypatch.setattr(e.arm.profiles, "list_partition_profiles", upper_inventory)
+    monkeypatch.setattr(e.arm.client_profiles, "read_native_profile", upper_native)
+    await e.arm.exercise_creation_memory(None, e.state)
+    j = e.state.artifacts.creation_memory
+    assert (j["system_uuid"], j["uuid"]) == (SYSTEM, FRESH)
+    assert [row["uuid"] for row in j["baseline"]["vios"]] == [PRIMARY, SECONDARY]
+    if case == "controller-shared-lpar":
+        assert j["outcome"] == "unavailable"
+        return
+    assert j["phase"] == "complete"
+    deleted = [args for tool, args in e.calls if tool.startswith("hmc_delete_")]
+    selector = "vios" if "vios" in case else "lpar"
+    assert deleted == [
+        {"system_name_or_uuid": SYSTEM, f"{selector}_name_or_uuid": FRESH}
+    ]
+
+
+async def ready_to_delete(e, case):
+    """Create one fixture and mark it verified, as the arm does before cleanup."""
+    e.state.config = replace(armed(case), system_name=SYSTEM)
+    kind, memory = e.arm.configured(e.state.config)
+    await e.arm._prepare(None, e.state, e.hmc, kind, memory)
+    assert await e.arm._create(None, e.state, e.hmc, memory)
+    e.state.artifacts.creation_memory["outcome"] = "created-verified"
+    return kind, e.state.artifacts.creation_memory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["shared-lpar", "ame-zero-vios"])
+async def test_ambiguous_uuid_case_pair_refuses_the_deletion(native_target, case):
+    e = native_target
+    kind, j = await ready_to_delete(e, case)
+    rows = [
+        xml_entry(FRESH, j["name"], kind),
+        xml_entry(FRESH.upper(), "second", kind),
+    ]
+    e.hmc._get = AsyncMock(return_value=feed(rows))
+    with pytest.raises(ValueError, match="ambiguous"):
+        await e.arm._delete(None, e.state, e.hmc)
+    assert not any(t.startswith("hmc_delete_") for t, _ in e.calls)
+    assert j["deletion"] == "not-attempted"
+
+
+@pytest.mark.asyncio
+async def test_a_vios_of_the_baseline_is_never_deleted(native_target):
+    e = native_target
+    _, j = await ready_to_delete(e, "ame-zero-vios")
+    j["baseline"]["vios"].insert(0, {"uuid": FRESH, "name": "earlier"})
+    with pytest.raises(ValueError, match="overlaps baseline"):
+        await e.arm._delete(None, e.state, e.hmc)
+    assert not any(t.startswith("hmc_delete_") for t, _ in e.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_leftover_in_another_letter_case_is_not_gone(native_target):
+    e = native_target
+    _, j = await ready_to_delete(e, "shared-lpar")
+    get = e.hmc._get.side_effect
+
+    async def leftover(path, **kwargs):
+        if any(t == "hmc_delete_lpar" for t, _ in e.calls):
+            row = xml_entry(FRESH.upper(), "renamed", "LogicalPartition")
+            return feed([row])
+        return await get(path, **kwargs)
+
+    e.hmc._get = AsyncMock(side_effect=leftover)
+    assert not await e.arm._delete(None, e.state, e.hmc)
+    assert (j["deletion"], j["phase"]) == ("unknown", "stopped-uncertain")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["", "residual", "pair", "malformed", "other-system"])
+async def test_recovery_ignores_only_the_letter_case_of_uuids(
+    native_target, monkeypatch, fault
+):
+    from live_test.recovery import memory as recovery
+    from live_test.recovery.common import StateUnreadable
+
+    e = native_target
+    await e.arm.exercise_creation_memory(None, e.state)
+    j = e.state.artifacts.creation_memory
+    assert j["phase"] == "complete"
+    monkeypatch.setattr(recovery, "HMCConfig", lambda: e.state.hmc_config)
+    rows = {"paging-a": PRIMARY.upper(), "paging-b": SECONDARY.upper()}
+    leftover = {"renamed": FRESH.upper()} if fault in {"residual", "pair"} else {}
+    if fault == "pair":
+        leftover["second"] = FRESH
+    if fault == "malformed":
+        leftover["second"] = "not-a-uuid"
+
+    async def call(tool, **args):
+        if tool == "hmc_get_system":
+            found = PRIMARY if fault == "other-system" else SYSTEM
+            resource = {"SystemName": "system-test"}
+            return "PASS", {"UUID": found.upper(), "Resource": resource}
+        listed = leftover if tool == "hmc_list_lpars" else rows
+        if tool.startswith("hmc_list_"):
+            return "PASS", [
+                {"UUID": found, "Resource": {"PartitionName": name}}
+                for name, found in listed.items()
+            ]
+        if args["cmd"].endswith("-F name"):
+            # Only the UUID can show that the run's own partition is still there.
+            j["baseline"]["pools"]["partitions"] = sorted([*rows, *leftover])
+            return "PASS", "\n".join([*rows, *leftover])
+        return "PASS", "10.0" if "proc" in args["cmd"] else "8192,256"
+
+    inputs = recovery.CreationMemoryInputs(SYSTEM, j)
+    if fault in {"pair", "malformed", "other-system"}:
+        with pytest.raises(StateUnreadable):
+            await recovery.check_creation_memory(call, inputs)
+        return
+    findings = await recovery.check_creation_memory(call, inputs)
+    assert bool(findings) is (fault == "residual")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault",
@@ -531,6 +709,7 @@ async def test_one_fixed_case_independent_oracle_cleanup_and_no_runtime(
         "wrong-provider",
         "duplicate-leaf",
         "ambiguous-profile",
+        "other-profile",
         "mode-drift",
         "checkpoint-create-returned",
         "checkpoint-delete-pending",
@@ -780,6 +959,22 @@ async def test_raw_partition_inventory_requires_complete_unique_typed_atom(
     e.hmc._get = AsyncMock(return_value=raw)
     with pytest.raises(ValueError):
         await e.arm._feed(e.hmc, SYSTEM, "LogicalPartition")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("controller", [False, True])
+async def test_a_detail_reply_for_another_partition_is_refused(
+    native_target, controller
+):
+    e = native_target
+    other = xml_entry(PRIMARY, "other", "LogicalPartition")
+    e.hmc._get = AsyncMock(return_value=feed([other]))
+    journal = {"kind": "LogicalPartition", "system_uuid": SYSTEM, "uuid": FRESH}
+    with pytest.raises(ValueError, match="identity differs"):
+        if controller:
+            await e.arm._oracle(e.hmc, journal, controller=True)
+        else:
+            await e.arm._feed(e.hmc, SYSTEM, "LogicalPartition", FRESH)
 
 
 @pytest.mark.asyncio

@@ -9,8 +9,8 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
-from hmcpctl.resource_identity import is_uuid
 
 from .config import LiveTestConfig
 
@@ -29,6 +29,11 @@ _CREATION_MEMORY_LAYOUT_PHASES = frozenset(
         "stopped-uncertain",
     }
 )
+
+
+def _canonical(value: Any) -> bool:
+    """A journal spells every UUID in lowercase; another spelling is refused."""
+    return is_uuid(value) and value == resource_uuid_key(value)
 
 
 def _validate_creation_memory_layout(value: Any) -> None:
@@ -75,11 +80,7 @@ def _validate_creation_memory_layout(value: Any) -> None:
         identity = value[key]
         if identity is None and key != "system_uuid":
             continue
-        if (
-            not isinstance(identity, str)
-            or not is_uuid(identity)
-            or identity != identity.lower()
-        ):
+        if not isinstance(identity, str) or not _canonical(identity):
             raise ValueError(f"creation memory layout {key} must be a canonical UUID")
     hmc = value["hmc_identity"]
     if (
@@ -176,8 +177,7 @@ def _validate_creation_memory_layout(value: Any) -> None:
         not isinstance(row, dict)
         or set(row) != {"uuid", "name"}
         or not isinstance(row["uuid"], str)
-        or not is_uuid(row["uuid"])
-        or row["uuid"] != row["uuid"].lower()
+        or not _canonical(row["uuid"])
         or not isinstance(row["name"], str)
         or not row["name"]
         for row in rows
@@ -185,7 +185,7 @@ def _validate_creation_memory_layout(value: Any) -> None:
         raise ValueError("creation memory layout VIOS baseline is invalid")
     if (
         rows != sorted(rows, key=lambda row: row["uuid"])
-        or len({r["uuid"] for r in rows}) != len(rows)
+        or len({resource_uuid_key(r["uuid"]) for r in rows}) != len(rows)
         or len({r["name"] for r in rows}) != len(rows)
     ):
         raise ValueError("creation memory layout VIOS baseline is ambiguous")
@@ -230,7 +230,7 @@ def _validate_creation_memory(value: Any) -> None:
         item = value[key]
         if item is None and key == "uuid":
             continue
-        if not isinstance(item, str) or not is_uuid(item) or item != item.lower():
+        if not isinstance(item, str) or not _canonical(item):
             raise ValueError("creation memory UUID is not canonical")
     for key in ("preabsence", "create_returned", "fresh_delete_authorized"):
         if type(value[key]) is not bool:
@@ -351,8 +351,7 @@ def _validate_creation_memory(value: Any) -> None:
         not isinstance(row, dict)
         or set(row) != {"uuid", "name"}
         or not isinstance(row["uuid"], str)
-        or not is_uuid(row["uuid"])
-        or row["uuid"] != row["uuid"].lower()
+        or not _canonical(row["uuid"])
         or not isinstance(row["name"], str)
         or not row["name"]
         for row in rows
@@ -360,7 +359,7 @@ def _validate_creation_memory(value: Any) -> None:
         raise ValueError("creation memory VIOS baseline is invalid")
     if (
         rows != sorted(rows, key=lambda r: r["uuid"])
-        or len({r["uuid"] for r in rows}) != len(rows)
+        or len({resource_uuid_key(r["uuid"]) for r in rows}) != len(rows)
         or len({r["name"] for r in rows}) != len(rows)
     ):
         raise ValueError("creation memory VIOS baseline is ambiguous")
