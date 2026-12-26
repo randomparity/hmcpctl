@@ -79,12 +79,12 @@ and the operator's copy of the file carry it.
 ## Recovery
 
 One function decides whether a repository is the run's. A file with the `vmedia_repo_pending` key
-is judged by its artifacts alone. An older file keeps today's rule, under which any create or
-delete row counts as a claim. That rule can call a later repository the old run's; changing it is
-an open question to the operator, and this function is the one place to change.
+is judged by its artifacts alone. An older file is judged by its rows, as the next section says.
 
 - Claimed and present: `media repository left` with its commands, as today.
 - Pending and present: `media repository unconfirmed`, with a listing command only.
+- Claimed or pending, and the VIOS or the group is not recorded, or the read fails: NOT READ. The
+  line says to look in every volume group of the VIOS by hand.
 - `vmedia_powered_on` is true: recovery reads the partition state, as it does for a power-on row.
 
 For a file of either new group recovery exits 2, and still makes every check it can, when:
@@ -98,7 +98,45 @@ For a file of either new group recovery exits 2, and still makes every check it 
 - the run finished, and one of the group's subtasks has no row.
 
 These are the checks of the release route's file, now by group. That file must also hold no
-pending create and no power record.
+pending create and no power record. A test fails when that file could lead to a repository delete
+command (also from #2526).
+
+### A file saved before this change
+
+Such a file can hold a claim that its run did not earn, and it has no pending mark. Before this
+change, any create or delete row counted as a claim. Now recovery reads the create and delete rows
+of subtasks 16 to 22 and 71 in their saved order, and ends in one state:
+
+| Row | State after it |
+|---|---|
+| none, or a SKIP row of a call that was not made | unchanged; `none` at the start |
+| a create that passed | `made`, or `unclear` when the state was `unclear` |
+| a create with any other status | `unclear` |
+| a delete that passed, or a SKIP row that says the repository was already gone | `gone` |
+| a delete with any other status | `unclear` |
+
+A create that passed after an unclear step proves nothing, because the product also returns PASS
+for a repository that was already there. An unclear delete may have worked, so it ends the proof.
+
+| The file | Result when the group holds a repository |
+|---|---|
+| `made`, `vmedia_repo_created` true, the claimed group is the one the calls used | the run's own |
+| `made` without that claim, or with a claim on another group, or with damaged rows | unconfirmed |
+| `unclear`: a create or a delete that failed or gave no clear reply | unconfirmed |
+| `gone`: the repository was made after the run's own was deleted | unconfirmed |
+| `none` with the claim true: its rows are missing | unconfirmed |
+| `none`, and subtask 16 ran but left no create row of any status: it was interrupted | unconfirmed |
+| `none` otherwise: the run changed no repository | not read, no finding |
+
+- The calls used the configured group, which these files keep in `vg_uuid`. So a file with calls
+  is read there, and in `vmedia_vg_uuid` when `vg_uuid` is empty. A file with a claim alone is read
+  in the group of the claim, and in `vg_uuid` when it names none, as files from before #1347 do.
+- When the group holds no repository there is no finding. No case ends without a read, a finding
+  or a NOT READ line, except the last row.
+- `made` needs the claim too. The old arm claimed after it had read the repository back, and it
+  kept the group of an earlier file when that read failed.
+- An operator's repository that was made after an old run now reads as unconfirmed, with exit 1,
+  where it read as the run's own. The guide says to record who made it and to accept the line.
 
 ## Release
 
@@ -115,7 +153,9 @@ list of earlier files and in the messages that name it. Preflight marks `vmedia-
 runnable by the check that its ST16 makes: no ISO, or a protected partition.
 
 The guide's check before a release window asks for recovery of the latest `vmedia` file. It now
-also names the files of both new groups. Its hand checks for a run that saved no file gain the
+also names the files of both new groups, and what to do when recovery cannot list the media of a
+group whose repository is gone (from the #2526 reviews). Its hand checks for a run that saved no file
+gain the
 repository, the power state, the boot order and the optical mappings.
 
 ## Global Constraints
@@ -132,6 +172,7 @@ sanitized doubles only. No packaged code changes. No change to ST71's steps or t
   - the arm deletes a repository only after its own create in that group returned PASS
   - a failed, lost or interrupted create never reads as clean while a repository is in its group
   - an interrupted boot test leaves a file that shows a changed boot order and a running partition
+  - for an older file, recovery prints a repository delete command only on the proof of its rows
   - neither new group qualifies a release
 - Accepted failure classes
   - a killed process that saves no file: the guide gives the hand checks
@@ -142,6 +183,9 @@ sanitized doubles only. No packaged code changes. No change to ST71's steps or t
   - another writer that replaces the run's repository with its own between two calls
   - a run refused before the VIOS is confirmed: recovery exits 2 although nothing was written
   - a file edited by hand
+  - an older file whose run was interrupted during a delete, after a create that passed: no row
+    shows the delete, so a repository in that group still reads as the run's own
+  - an older file whose create passed because another writer had just made the same repository
 - Covered elsewhere
   - target checks #2525; release route #2526; whole route #2354; selective reruns #2343;
     replay and runbook #2344; hardware runs #2279 and the operator
