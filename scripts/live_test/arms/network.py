@@ -584,9 +584,10 @@ def placement_drift(baseline: Adapters, after: Adapters | None) -> str:
         f"new UUIDs {new} are not proven to be the run's: delete by hand only an "
         "adapter the run's results prove is its own (only a MANUAL RECOVERY REQUIRED row "
         "reporting an unconfirmed deletion, or a client network adapter that was not "
-        "deleted, does; a row that says 'ownership not proven' names an adapter left in "
-        "place, but only by the UUID its creation reply claimed: first find that adapter "
-        f"in both listings); restore each of {off} to its "
+        "deleted, does; a row that says 'ownership not proven' may name an adapter left "
+        "in place, but only by the UUID its creation reply claimed: that one is the run's "
+        "only if both listings show it now and neither baseline listing does); "
+        f"restore each of {off} to its "
         f"baseline placement ({fields}) {[baseline[k] for k in off]}"
     )
 

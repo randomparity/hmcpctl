@@ -1033,8 +1033,10 @@ baseline port pair, or if ST9 tried to add an adapter and its baseline is not sa
 message names the partition, kind and moment. Inspect both listings before any repair. If
 only the fresh pair disagrees, another user may have changed an adapter between the two
 reads, so run recovery again. A saved pair that disagrees keeps that file at exit 2.
-An adapter whose `MANUAL RECOVERY REQUIRED` row says `ownership not proven` is known only
-by the UUID in its creation reply. Find it in both listings before you delete it.
+A `MANUAL RECOVERY REQUIRED` row that says `ownership not proven` may name an adapter left
+in place, but only by the UUID its creation reply claimed. That adapter is the run's only
+if both listings show it now and neither baseline listing does. Check this before you
+delete it.
 
 ### The vmedia arm
 

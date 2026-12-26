@@ -348,7 +348,11 @@ def _listing_read(
             if isinstance(text, str)
             else None
         )
-    return network_native.checked(data, added)
+    rows = network_native.checked(data, added)
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row.get("wwpns", ""), str | None):
+            raise network_native.BadListing(f"row {number}: wwpns is not text")
+    return rows
 
 
 def _joined(lines: list) -> str | None:

@@ -572,6 +572,21 @@ def test_recovery_changed_ports(st9, recover, ports):
     assert code == 2 and "ports differ from the baseline" in output
 
 
+@pytest.mark.parametrize("value", [[], ["c" * 16], 7])
+def test_recovery_unusable_ports(st9, recover, value):
+    """A row that is not usable is named, and hides no other finding."""
+    hmc = _hmc()
+    state = asyncio.run(st9(hmc))
+    rows = _saved(state)
+    (final,) = (row for row in rows if row["tool"] == _FC_TITLE("final"))
+    final["data"][1]["wwpns"] = value
+    (present,) = hmc.adapters[_SCSI_KIND].values()
+    hmc.adapters[_SCSI_KIND][OWN] = {**present, "VirtualSlotNumber": "44"}
+    code, output = recover(hmc, state, rows)
+    assert code == 2 and "row 2: wwpns is not text" in output
+    assert f"{_SCSI_KIND} off its baseline" in output
+
+
 def test_recovery_reordered(st9, recover, monkeypatch):
     """The serving VIOS is not the first one either."""
     hmc = _hmc(reorder=True)
@@ -599,19 +614,22 @@ def test_recovery_later_server_slot(st9, recover):
     assert (code, recover(hmc, state)[0]) == (0, 0)
 
 
-def test_recovery_older_owners(st9, recover, monkeypatch):
-    """An older file has no owner inventory, and its VIOS has another name today."""
+@pytest.mark.parametrize("vios_saved", [False, True])
+def test_recovery_older_owners(st9, recover, monkeypatch, vios_saved):
+    """An older file lacks owner rows, and its VIOS has another name today."""
     hmc = _hmc()
     state = asyncio.run(st9(hmc))
     older = (
         "hmc_list_adapters",
         "hmc_run_command (vSCSI adapters, ",
         _FC_TITLE("")[:-1],
+        *ADD_TOOL.values(),
+        *(["hmc_list_vios (trunk adapters)"] if vios_saved else []),
     )
     rows = [
         row
         for row in _saved(state)
-        if row["tool"].startswith((*older, *ADD_TOOL.values()))
+        if row["tool"].startswith(older)
         and "label" not in row["tool"]
         and row["tool"] not in _AFTER_ADD
     ]

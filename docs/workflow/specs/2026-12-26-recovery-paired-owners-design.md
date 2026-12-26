@@ -82,9 +82,9 @@ operator may.
 A disagreement names the slots or partitions that differ, and asks for both listings to be
 inspected before any repair. Recovery prints no delete command for a storage adapter. The hint of
 `placement_drift` points to the `MANUAL RECOVERY REQUIRED` rows. One that reports an unconfirmed
-deletion proves that the adapter is the run's. One that says `ownership not proven` names an
-adapter left in place, but only by the UUID that the creation reply claimed. The operator must
-find it in both listings before deleting it.
+deletion proves that the adapter is the run's. One that says `ownership not proven` may name an
+adapter left in place, but only by the UUID that the creation reply claimed. It is the run's only
+if both listings show it now and neither baseline listing does.
 
 ## Failure model
 
