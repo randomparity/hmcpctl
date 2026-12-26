@@ -12,12 +12,14 @@ import asyncio
 import itertools
 import os
 import threading
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, patch
 
+import asyncssh
 import httpx
 import pytest
 from conftest import (
@@ -28,7 +30,8 @@ from conftest import (
 )
 
 from hmcpctl.documents.lpar import LparResources
-from hmcpctl.documents.lpar_io import SriovLogicalPortAssignment
+from hmcpctl.documents.lpar_io import LparPhysicalIO, SriovLogicalPortAssignment
+from hmcpctl.errors import HMCTransportError
 from hmcpctl.jobs import JobOutcome, PollSchedule, PowerOnActivation
 from hmcpctl.operations.affinity.rest import (
     AffinityAssessmentResult,
@@ -1493,7 +1496,7 @@ def test_provision_lpar_reports_created_resource_without_uuid(monkeypatch, mock_
     assert result.ownership_stamped is None
     assert result.operation is not None
     assert result.operation.outcome == "needs_attention"
-    assert result.operation.warnings == ("HMCError: HTTP status unavailable",)
+    assert "returned no partition UUID" in result.operation.warnings[0]
 
 
 def test_provision_lpar_dry_run_issues_no_mutating_request(monkeypatch, mock_hmc):
@@ -2105,24 +2108,182 @@ def test_a_stamp_that_does_not_land_fails_the_operation(monkeypatch, mock_hmc):
     ]
 
 
-def test_a_refused_create_with_no_partition_fails_the_operation(monkeypatch, mock_hmc):
+def _error_response(status: int, message: str) -> httpx.Response:
+    return httpx.Response(
+        status,
+        text=(
+            "<HttpErrorResponse><ReasonCode>Unknown internal error.</ReasonCode>"
+            f"<Message> {message}</Message></HttpErrorResponse>"
+        ),
+    )
+
+
+def _process_error(status: int | None, signal=None) -> asyncssh.ProcessError:
+    return asyncssh.ProcessError(
+        None, "mksyscfg", None, status, signal, status, "", "HSCL1234 failed"
+    )
+
+
+def _failed_create(
+    monkeypatch, mock_hmc, *, rest=None, connect=None, run=None, after="absent", **args
+):
+    """Provision with one failing create; *after* is what the name lookup then finds.
+
+    *connect* and *run* fail ``mksyscfg`` at that SSH stage, after a refused REST create.
+    """
     _hmc_env(monkeypatch)
     _mock_preconditions(mock_hmc)
-    mock_hmc.get(f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}").mock(
-        return_value=httpx.Response(200, text=SYSTEM_ENTRY)
-    )
-    mock_system_summary(mock_hmc, SYSTEM_UUID, "sys1")
-    mock_hmc.put(f"/rest/api/uom/ManagedSystem/{SYSTEM_UUID}/LogicalPartition").mock(
-        return_value=httpx.Response(500)
-    )
+    create = _mock_execution_steps(mock_hmc)
+    create.mock(side_effect=[rest or httpx.Response(406)])
+    commands = []
 
-    result = hmc_provision_lpar(**_provision_args())
+    def feed(_request):
+        if not (create.called or commands) or after == "absent":
+            return httpx.Response(200, text=OTHER_LPAR_FEED)
+        if after == "unreadable":
+            return httpx.Response(503)
+        return httpx.Response(200, text=_created_feed())
 
-    operation = result.operation
+    mock_hmc.routes["partitions"].side_effect = feed
+
+    async def execute(command, **_kwargs):
+        commands.append(command)
+        if isinstance(run, Exception):
+            raise run
+        return run
+
+    @asynccontextmanager
+    async def session(**_kwargs):
+        if connect is not None:
+            commands.append("connect")
+            raise connect
+        yield SimpleNamespace(run=execute)
+
+    monkeypatch.setattr("hmcpctl.ssh.transport.asyncssh.connect", session)
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.creation.core.resolve_system_cli_name",
+        AsyncMock(return_value="sys1"),
+    )
+    for module in ("creation", "provisioning"):
+        monkeypatch.setattr(
+            f"hmcpctl.operations.lpar.{module}.core.admit_creation_io", AsyncMock()
+        )
+    operation = hmc_provision_lpar(**_provision_args(**args)).operation
     assert operation is not None
+    return operation, create, commands
+
+
+_IBMI = {
+    "partition_type": "OS400",
+    "physical_io": LparPhysicalIO(console_slot="hmc"),
+}
+_NOT_CREATED = [
+    pytest.param({"rest": _error_response(400, "REST0002 Refused")}, id="http-400"),
+    pytest.param({"rest": _error_response(500, "REST0126 Refused")}, id="rest0126"),
+    pytest.param({"rest": httpx.ConnectError("refused")}, id="rest-connect"),
+    pytest.param({"run": _process_error(1)}, id="cli-exit-1"),
+    pytest.param({"run": _process_error(1), **_IBMI}, id="native-exit-1"),
+    pytest.param({"connect": asyncssh.PermissionDenied("no")}, id="ssh-login"),
+    pytest.param({"connect": ConnectionRefusedError("no")}, id="ssh-refused"),
+    pytest.param({"connect": FileNotFoundError("key")}, id="ssh-key-file"),
+    # The mksyscfg fallback refuses an IBM i create without a console by itself.
+    pytest.param({"partition_type": "OS400"}, id="refused-input"),
+]
+_UNKNOWN = [
+    pytest.param({"rest": httpx.ReadTimeout("slow")}, id="rest-timeout"),
+    pytest.param({"rest": httpx.RemoteProtocolError("lost")}, id="rest-lost"),
+    pytest.param({"rest": _error_response(500, "REST9999 Other")}, id="other-500"),
+    pytest.param({"rest": httpx.Response(503)}, id="http-503"),
+    pytest.param({"rest": httpx.Response(200, text="<cut")}, id="unreadable-reply"),
+    pytest.param({"rest": httpx.Response(201)}, id="empty-reply"),
+    pytest.param({"run": TimeoutError()}, id="cli-timeout"),
+    pytest.param({"run": asyncssh.ConnectionLost("lost")}, id="cli-lost"),
+    pytest.param({"run": SimpleNamespace(exit_status=None)}, id="cli-no-status"),
+    pytest.param({"run": _process_error(None, "KILL")}, id="cli-signal"),
+    pytest.param({"run": _process_error(137)}, id="cli-shell-signal"),
+    pytest.param({"run": TimeoutError(), **_IBMI}, id="native-timeout"),
+]
+
+
+def _create_status(operation) -> list[tuple[str, str]]:
+    return [(effect.key, effect.status) for effect in operation.effects]
+
+
+@pytest.mark.parametrize("failure", _NOT_CREATED)
+def test_a_proven_refusal_is_not_applied(monkeypatch, mock_hmc, failure):
+    operation, _create, _commands = _failed_create(monkeypatch, mock_hmc, **failure)
+
     assert (operation.state, operation.outcome) == ("terminal", "failed")
-    assert result.resource_created is False
-    assert [(e.key, e.status) for e in operation.effects] == [("create", "not_applied")]
+    assert _create_status(operation) == [("create", "not_applied")]
+    assert "did not create the partition" in operation.warnings[0]
+
+
+@pytest.mark.parametrize("after", ["absent", "unreadable"])
+@pytest.mark.parametrize("failure", _UNKNOWN)
+def test_an_unknown_completion_stays_uncertain(monkeypatch, mock_hmc, failure, after):
+    operation, _create, _commands = _failed_create(
+        monkeypatch, mock_hmc, after=after, **failure
+    )
+
+    assert (operation.state, operation.outcome) == ("paused", "needs_attention")
+    assert _create_status(operation) == [("create", "uncertain")]
+    assert "the partition may still appear. Look for it" in operation.warnings[0]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"rest": _error_response(400, "REST0002 Refused")},
+        {"rest": httpx.ReadTimeout("slow")},
+    ],
+    ids=["refused", "unknown"],
+)
+def test_a_listed_partition_stays_uncertain(monkeypatch, mock_hmc, failure):
+    operation, _create, _commands = _failed_create(
+        monkeypatch, mock_hmc, after="listed", **failure
+    )
+
+    assert operation.outcome == "needs_attention"
+    assert _create_status(operation) == [("create", "uncertain")]
+    assert "HTTP" in operation.warnings[0]
+
+
+def test_an_unread_lookup_after_a_refusal_stays_uncertain(monkeypatch, mock_hmc):
+    operation, _create, _commands = _failed_create(
+        monkeypatch, mock_hmc, rest=httpx.Response(400), after="unreadable"
+    )
+
+    assert _create_status(operation) == [("create", "uncertain")]
+    assert operation.warnings == ("HMCError: HTTP 503",)
+
+
+def test_a_failed_read_before_the_create_is_not_applied(monkeypatch, mock_hmc):
+    """The same error type as a create that timed out, but nothing was sent."""
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.creation.core.require_memory_within_system",
+        AsyncMock(side_effect=HMCTransportError("timed out")),
+    )
+
+    operation, create, commands = _failed_create(monkeypatch, mock_hmc)
+
+    assert not create.called and not commands
+    assert operation.outcome == "failed"
+    assert _create_status(operation) == [("create", "not_applied")]
+
+
+def test_a_later_error_stays_uncertain(monkeypatch, mock_hmc):
+    """A ValueError after the create succeeded is no proof that none was sent."""
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.creation.core.stamp_created_lpar_ownership",
+        AsyncMock(side_effect=ValueError("unexpected")),
+    )
+
+    operation, _create, _commands = _failed_create(
+        monkeypatch, mock_hmc, rest=httpx.Response(201, text=CREATED_LPAR_FEED)
+    )
+
+    assert _create_status(operation) == [("create", "uncertain")]
+    assert "the partition may still appear" in operation.warnings[0]
 
 
 # A new disk's volume group is named by canonical UUID.

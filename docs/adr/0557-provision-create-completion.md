@@ -19,7 +19,8 @@ partitions.
    no partition, and no create was sent or the HMC refused it.
 2. These count as a refusal: an HTTP 4xx; an HTTP 500 whose message starts with `REST0126`,
    seen for refused create values (ADR 0178, P38); a CLI exit status from 1 to 127 without a
-   signal. An SSH failure that comes before the command can be sent proves that none was.
+   signal. A connection or login failure that comes before the create
+   can be sent proves that none was.
 3. Any other error after the create was sent ends `uncertain`, and the run needs attention. The
    message says that the partition may still appear and to look for it first.
 4. The creation module records whether the partition may exist, around the two calls that send a

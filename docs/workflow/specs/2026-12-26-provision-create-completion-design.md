@@ -17,7 +17,8 @@ partition can appear after the journal says that it was not created.
 | --- | --- | --- |
 | Validate and admit | `ValueError`, `TypeError`, `HMCError` or `HMCTransportError` from reads | no |
 | REST create | HTTP 4xx, or 500 whose message starts with `REST0126` | refused |
-| REST create | `HMCTransportError`; any other HTTP status; a success reply without a partition | unknown |
+| REST create | the connection was never opened (`httpx.ConnectError`, `ConnectTimeout`) | no |
+| REST create | any other `HMCTransportError`; any other HTTP status; a success reply without a partition | unknown |
 | After a refused REST create, before `mksyscfg` | `ValueError` from local checks | refused, then nothing |
 | `mksyscfg` | `ValueError` from the command builder or the SSH settings | no |
 | `mksyscfg` | exit status 1 to 127 without a signal | refused |
@@ -33,7 +34,7 @@ physical-I/O path also replaces the CLI error with a plain `HMCError`.
 
 `creation/core.py` sends the create, so it keeps the evidence. `CreateAttempt.may_exist` starts
 true, because an attempt that says nothing proves nothing. `_create_and_stamp_lpar` clears it on
-entry. `CreateAttempt.sending()` wraps the two calls that send a create: it sets the field, and
+entry. `CreateAttempt.sending()` wraps the REST and the `mksyscfg` send: it sets the field, and
 clears it again only for a `ValueError`, or an error that the table marks "refused" or "no". In
 both wrapped calls, a `ValueError` can only come before the send: the client and the transport
 turn later ones into `HMCError`. `create_lpar_via_cli` passes on `remote_nonzero_completed`, which
@@ -50,7 +51,7 @@ it drops today. A shell reports a command killed by a signal as 128 or more, so 
 
 A failed lookup when `may_exist` is false re-raises, as today. A TLS fingerprint error, from the
 create or the lookup, re-raises unchanged. A create that returns no partition UUID, `uncertain`
-today, shows the same advice. The facade route and other callers do not change.
+today, gives the same advice after `the create returned no partition UUID`. The facade route and other callers do not change.
 
 ## Failure model
 

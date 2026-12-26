@@ -279,6 +279,7 @@ async def create_lpar_via_cli(
             raise HMCCLIError(
                 f"Creation outcome unknown for {name!r}: {error}. Inspect whether the partition exists before retrying; ownership stamping has not run.",
                 remote_refusal_code=code,
+                remote_nonzero_completed=error.remote_nonzero_completed,
             ) from error
     except Exception:
         if not memory_pairs:
