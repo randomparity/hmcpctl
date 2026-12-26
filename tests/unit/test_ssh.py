@@ -11,6 +11,7 @@ from conftest import make_config
 
 from hmcpctl.config import HMCConfig, load_profile
 from hmcpctl.errors import HMCError
+from hmcpctl.ssh.commands import hmc_error_code
 from hmcpctl.ssh.transport import HMCCLIError, open_hmc_connection, run_hmc_command
 
 
@@ -350,6 +351,70 @@ async def test_run_hmc_command_signal_failure_names_signal_and_command():
     assert "lssyscfg -r sys" in message
     assert "signal TERM" in message
     assert "exit status None" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_stderr", [False, True])
+async def test_run_hmc_command_missing_status_is_unknown(include_stderr):
+    """The peer closed before reporting a status: neither a success nor a refusal."""
+    connection = _make_ssh_mock("HSCL1234 partial")
+    connection.run.return_value.stderr = "HSCL5678 partial"
+    connection.run.return_value.exit_status = None
+
+    with (
+        patch("hmcpctl.ssh.transport.asyncssh.connect", return_value=connection),
+        pytest.raises(HMCCLIError) as caught,
+    ):
+        await run_hmc_command(
+            make_config(), "chsysstate -o on", include_stderr=include_stderr
+        )
+
+    error = caught.value
+    assert "completion is unknown" in str(error)
+    assert "Read back before retrying" in str(error)
+    assert "chsysstate -o on" in str(error)
+    # A caller must not read cut-off text as an answer or its code as a refusal.
+    assert "partial" not in str(error)
+    assert hmc_error_code(error) is None
+    assert error.remote_refusal_code is None
+    assert error.remote_nonzero_completed is False
+    assert error.__cause__ is None
+    connection.run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closes", ["channel", "connection"])
+async def test_loopback_close_without_status_is_unknown(closes, monkeypatch):
+    """A real SSH peer that answers and then closes without an exit status."""
+
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return False
+
+    async def serve(process):
+        process.stdout.write("partial\n")
+        await process.stdout.drain()
+        if closes == "channel":
+            process.channel.close()
+        else:
+            process.channel.get_connection().close()
+
+    async with asyncssh.create_server(
+        Server,
+        "127.0.0.1",
+        0,
+        server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+        process_factory=serve,
+    ) as listener:
+        connect = asyncssh.connect
+        monkeypatch.setattr(
+            asyncssh,
+            "connect",
+            lambda **kwargs: connect(port=listener.get_port(), config=None, **kwargs),
+        )
+        config = make_config(host="127.0.0.1", ssh_verify_host_key=False, ssh_timeout=5)
+        with pytest.raises(HMCCLIError, match="no exit status; completion is unknown"):
+            await run_hmc_command(config, "lshmc -V")
 
 
 @pytest.mark.asyncio

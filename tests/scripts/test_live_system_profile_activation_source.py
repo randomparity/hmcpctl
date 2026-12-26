@@ -1465,7 +1465,7 @@ async def test_inventory_success_stderr_stops_before_proof_or_later_effects(
         if "-F name:lpar_ids:profile_names" not in command:
             return stdout
         connection.run.return_value = SimpleNamespace(
-            stdout=stdout, stderr="inventory may be incomplete\n"
+            exit_status=0, stdout=stdout, stderr="inventory may be incomplete\n"
         )
         return await native_transport.run_hmc_command(
             config.model_copy(update={"password": "p"}), command, **kwargs
@@ -1597,7 +1597,7 @@ def stderr_boundary(monkeypatch):
 
     async def execute(config, command, stdout, **kwargs):
         connection.run.return_value = SimpleNamespace(
-            stdout=stdout, stderr="observation may be incomplete\n"
+            exit_status=0, stdout=stdout, stderr="observation may be incomplete\n"
         )
         return await native_transport.run_hmc_command(
             config.model_copy(update={"password": "p"}), command, **kwargs
@@ -1803,6 +1803,7 @@ async def test_validation_real_transport_refuses_later_effects(
             )
         else:
             connection.run.return_value = SimpleNamespace(
+                exit_status=0,
                 stdout="System Profile Validation warnings:\n",
                 stderr="warning\n" if fault == "stderr" else "",
             )

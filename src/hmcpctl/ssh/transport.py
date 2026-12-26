@@ -157,6 +157,8 @@ async def _run_hmc_command(
                         result = await connection.run(
                             cmd, check=True, timeout=config.ssh_timeout
                         )
+                        if result.exit_status is None:
+                            raise _missing_status_error(shown)
                     else:
                         result = await _run_bounded_command(connection, cmd, budget)
                     stdout = _command_stdout(result.stdout)
@@ -340,6 +342,17 @@ def _command_timeout_error(config: HMCConfig, cmd: str) -> HMCCLIError:
     return HMCCLIError(
         f"SSH command timed out after {config.ssh_timeout:.0f}s: {cmd!r}. "
         "The HMC CLI may be hung or the HMC may be under load."
+    )
+
+
+def _missing_status_error(cmd: str) -> HMCCLIError:
+    """Build the error for a command whose session closed before it reported a status.
+
+    ``check=True`` accepts this case. The returned text is left out: it may be cut short.
+    """
+    return HMCCLIError(
+        f"SSH command {cmd!r} supplied no exit status; completion is unknown. "
+        "Read back before retrying."
     )
 
 

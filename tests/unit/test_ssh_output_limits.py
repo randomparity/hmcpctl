@@ -182,7 +182,9 @@ async def test_invalid_limit_precedes_io(monkeypatch, limit):
 async def test_omitted_limit_compatibility(monkeypatch):
     conn, _ = bounded_connection(monkeypatch)
     conn.run.side_effect = None
-    conn.run.return_value = SimpleNamespace(stdout="old\n", stderr="detail")
+    conn.run.return_value = SimpleNamespace(
+        exit_status=0, stdout="old\n", stderr="detail"
+    )
     for kwargs in [{}, {"max_output_bytes": None}]:
         assert (
             await run_hmc_command(
