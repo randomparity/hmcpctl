@@ -46,8 +46,9 @@ Today ST0 replaces that record, and a failed read keeps it. Both can be wrong no
   found: ST0 stops the run before anything is changed. Otherwise recovery would look on the wrong VIOS
   and could report CLEAN. The stop is `RecordedTargetConflict`. The runner prints it and exits 1, and
   it is the one stop for which no results file is written, because the earlier file is still the
-  right record. The message says so: after a failed read, rerun; for a different target, run recovery
-  on the saved file, and move the saved files aside when nothing is left.
+  right record. The message names what is left and where. After a failed read, rerun. For a
+  different target, run recovery on the file of the run that made it, or check by hand: recovery on a
+  file that only copied the record does not look for it. Then move the files that name it aside.
 
 Left on a VIOS: a medium of the run, a claimed or pending repository, a disk or a volume group of the
 storage arm. Left on a partition: a saved boot order, or a power-on that was not undone.

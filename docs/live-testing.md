@@ -1081,8 +1081,10 @@ The former `vmedia` group and the bare `scripts/live_vmedia.py` command are gone
   the test partition on the configured system (#2532). When no single VIOS follows, they
   record none: the note of `hmc_list_vios (baseline)` or the row `recorded VIOS` says why, and
   the steps that need a VIOS are skipped or fail. Subtask 0 also replaces what a saved file
-  recorded. If that file names something left on another VIOS or partition, the run stops with
-  exit 1 before any change, writes no results file, and its message says what to do.
+  recorded. If that file names something left, and the VIOS or partition found is another one or
+  none, also after a failed read, the run stops with exit 1 before any change and writes no
+  results file. Its message names what is left and where. Run recovery on the file of the run
+  that made it: a CLEAN result for a file that only copied the record proves nothing.
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
   subtasks 17 and 22 delete it again. It reads that group once more right before the create, and

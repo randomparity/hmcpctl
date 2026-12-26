@@ -17,6 +17,7 @@ FIRST, SECOND, OURS, NAMESAKE = (
     f"{n}1111111-1111-4111-8111-111111111111" for n in "1234"
 )
 CONFIG = runner.RunState().config
+BLANK = f"{vmedia.BLANK_PREFIX}12345678"
 GROUP = CONFIG.vdisk_volume_group_name
 st0, st1 = inventory.capture_lpar_baseline, connectivity.inventory_connectivity
 
@@ -111,19 +112,24 @@ async def test_st0_replaces_a_restored_record_that_names_nothing_left(run):
 
 
 @pytest.mark.parametrize(
-    ("target", "left", "value"),
+    ("target", "left", "value", "named"),
     [
-        ("vios_uuid", "vmedia_blank_name", f"{vmedia.BLANK_PREFIX}12345678"),
-        ("vios_uuid", "vmedia_repo_created", True),
-        ("vios_uuid", "vmedia_repo_pending", "rootvg"),
-        ("vios_uuid", "storage_disk_name", "hpctl12345678"),
-        ("vios_uuid", "storage_volume_group_name", "hpvg12345678"),
-        ("lp3_uuid", "vmedia_orig_boot_order", ["disk"]),
-        ("lp3_uuid", "vmedia_powered_on", True),
+        ("vios_uuid", "vmedia_blank_name", BLANK, f"medium {BLANK}"),
+        ("vios_uuid", "vmedia_repo_created", True, "a media repository"),
+        ("vios_uuid", "vmedia_repo_pending", "rootvg", "a media repository"),
+        ("vios_uuid", "storage_disk_name", "hpctl12345678", "disk hpctl12345678"),
+        (
+            "vios_uuid",
+            "storage_volume_group_name",
+            "hpvg12345678",
+            "group hpvg12345678",
+        ),
+        ("lp3_uuid", "vmedia_orig_boot_order", ["disk"], "a saved boot order"),
+        ("lp3_uuid", "vmedia_powered_on", True, "a power-on"),
     ],
 )
 async def test_st0_stops_when_something_is_left_on_another_target(
-    run, target, left, value
+    run, target, left, value, named
 ):
     state = run[0]
     setattr(state.artifacts, left, value)
@@ -131,8 +137,15 @@ async def test_st0_stops_when_something_is_left_on_another_target(
     await st0(None, state)
 
     setattr(state.artifacts, target, FIRST)
-    with pytest.raises(vmedia.RecordedTargetConflict, match="live_test_recovery"):
+    with pytest.raises(
+        vmedia.RecordedTargetConflict, match="live_test_recovery"
+    ) as stop:
         await st0(None, state)
+    message = str(stop.value)
+    assert FIRST in message and named in message
+    assert "on the file of the run that made it" in message
+    assert "only copied the record proves nothing when it is CLEAN" in message
+    assert "the earlier run's file" not in message
     assert getattr(state.artifacts, target) == FIRST
 
 

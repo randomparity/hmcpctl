@@ -463,17 +463,19 @@ def _require_recorded(
 
 
 def _keep_what_is_left(
-    left: bool, recorded: str | None, found: str | None, what: str, why: str
+    left: list[str], recorded: str | None, found: str | None, what: str, why: str
 ) -> None:
     """Stop when a restored record names something left on another target than *found*."""
     if left and not same_resource(recorded, found):
         raise RecordedTargetConflict(
-            f"the restored results name something left on {what} {recorded or '(missing)'}, "
-            f"but this run found {found or 'none'}{why}. Nothing was changed and no results "
-            "were written. If a read failed, rerun. Otherwise run "
-            "scripts/live_test_recovery.py on the earlier run's file. It is never clean for "
-            "a file without a VIOS or with a scratch volume group: then check by hand. When "
-            "nothing is left, move aside that file, test-results-vmedia.json and "
+            f"the restored results name something left on {what} {recorded or '(missing)'}: "
+            f"{', '.join(left)}. This run found {found or 'none'}{why}. Nothing was changed "
+            "and no results were written. If a read failed, rerun. Otherwise run "
+            "scripts/live_test_recovery.py on the file of the run that made it. A file that "
+            "only copied the record proves nothing when it is CLEAN: recovery looks only for "
+            "what the subtasks of that file make. Check by hand when the first file is gone, "
+            "or for a missing VIOS or a scratch volume group. When nothing is left, move "
+            "aside each file that names it, also test-results-vmedia.json and "
             "test-results-round2.json, then rerun"
         )
 
@@ -488,13 +490,13 @@ async def record_vios(
         uuid, number = await _intended_vios(client, state, (status, data), None)
     except _Refused as refusal:
         why = f"no VIOS is recorded: {refusal}"
-    left = bool(
-        run_media_names(state)
-        or artifacts.vmedia_repo_created
-        or artifacts.vmedia_repo_pending is not None
-        or artifacts.storage_disk_name
-        or artifacts.storage_volume_group_name
-    )
+    left = [f"medium {name}" for name in sorted(run_media_names(state))]
+    if artifacts.vmedia_repo_created or artifacts.vmedia_repo_pending is not None:
+        left.append("a media repository")
+    if artifacts.storage_disk_name:
+        left.append(f"disk {artifacts.storage_disk_name}")
+    if artifacts.storage_volume_group_name:
+        left.append(f"scratch volume group {artifacts.storage_volume_group_name}")
     _keep_what_is_left(
         left, artifacts.vios_uuid, uuid, "VIOS", f" ({why})" if why else ""
     )
@@ -508,7 +510,9 @@ async def record_vios(
 def record_partition(state: RunState, found: str | None) -> None:
     """Record the test partition read on the configured system, or none."""
     artifacts = state.artifacts
-    left = bool(artifacts.vmedia_orig_boot_order or artifacts.vmedia_powered_on)
+    left = ["a saved boot order"] if artifacts.vmedia_orig_boot_order else []
+    if artifacts.vmedia_powered_on:
+        left.append("a power-on that was not undone")
     _keep_what_is_left(left, artifacts.lp3_uuid, found, "test partition", "")
     artifacts.lp3_uuid = found
 
