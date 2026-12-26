@@ -1358,25 +1358,10 @@ class _Run:
         except Exception as exc:
             if self.ctx.inline:
                 raise
-            try:
-                entries = await self.hmc.list_logical_partitions(system_uuid)
-            except HMCTLSFingerprintError:
+            failure = await self._create_failure(system_uuid, attempt, exc)
+            if failure is None:
                 raise
-            except HMCError:
-                if not attempt.may_exist:
-                    raise
-                entries = []
-            if _named(entries, request.name):
-                raise
-            if attempt.may_exist:
-                raise OperationFailed(
-                    f"the outcome of the create is unknown ({type(exc).__name__}); "
-                    f"{_LOOK_FIRST}"
-                ) from exc
-            raise EffectNotApplied(
-                f"the HMC did not create the partition ({type(exc).__name__}); "
-                "no partition of the requested name exists"
-            ) from exc
+            raise failure from exc
         uuid = (creation.lpar or {}).get("UUID")
         if not isinstance(uuid, str) or not is_uuid(uuid):
             problem = "the create returned no partition UUID"
@@ -1397,6 +1382,29 @@ class _Run:
             "name": request.name,
             "follow_ups": follow_ups,
         }
+
+    async def _create_failure(
+        self, system_uuid: str, attempt: CreateAttempt, exc: Exception
+    ) -> Exception | None:
+        """What a failed create ends as, or ``None`` when its partition is listed."""
+        try:
+            entries = await self.hmc.list_logical_partitions(system_uuid)
+        except HMCTLSFingerprintError:
+            raise
+        except HMCError:
+            if not attempt.may_exist:
+                raise
+            entries = []
+        if _named(entries, self.request.name):
+            return None
+        if attempt.may_exist:
+            return OperationFailed(
+                f"the outcome of the create is unknown ({type(exc).__name__}); {_LOOK_FIRST}"
+            )
+        return EffectNotApplied(
+            f"the HMC did not create the partition ({type(exc).__name__}); "
+            "no partition of the requested name exists"
+        )
 
     async def _write_stamp(self, system_uuid: str, lpar_uuid: str) -> dict[str, Any]:
         token = self.request.caller_token

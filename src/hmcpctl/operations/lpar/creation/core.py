@@ -557,7 +557,7 @@ async def _create_and_stamp_lpar(
         hmc, system_name_or_uuid, creation, inputs, preflight_assignments, evidence
     )
     submission = await _submit_lpar_creation(
-        hmc, system_name_or_uuid, creation, features, attempt, evidence
+        hmc, system_name_or_uuid, creation, features, evidence, attempt=attempt
     )
     return await _complete_lpar_creation(
         hmc,
@@ -644,8 +644,9 @@ async def _submit_lpar_creation(
     system_name_or_uuid: str,
     creation: LparCreation,
     features: _CreationFeatureCoordinator,
-    attempt: CreateAttempt,
     evidence: CreationEvidence | None = None,
+    *,
+    attempt: CreateAttempt,
 ) -> _CreationSubmission:
     """Select native creation or REST with only the established refusal fallback."""
     system_uuid = features.system_uuid
