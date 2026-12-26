@@ -5,44 +5,6 @@
 #2382	scripts/live_test/arms/lpar_power.py	_decommission_cases	fold	2	client_uuid.casefold()
 #2382	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	(run.p_uuid or "").lower()
 #2382	scripts/live_test/arms/lpar_power.py	_mapped	fold	1	client_uuid.lower()
-#2381	scripts/live_test/arms/creation_memory.py	_canonical	fold	1	value.lower()
-#2381	scripts/live_test/arms/creation_memory.py	_current_system	compare	1	actual != state.artifacts.creation_memory["system_uuid"]
-#2381	scripts/live_test/arms/creation_memory.py	_delete	compare	1	_canonical(_uuid_of(r)) != j["uuid"]
-#2381	scripts/live_test/arms/creation_memory.py	_identity	compare	1	_canonical(_uuid_of(r)) == j["uuid"]
-#2381	scripts/live_test/arms/creation_memory.py	_identity	compare	1	r["uuid"] == j["uuid"]
-#2381	scripts/live_test/arms/creation_memory.py	_oracle	compare	1	native.uuid != selected[0].uuid
-#2381	scripts/live_test/arms/creation_memory_layout.py	_canonical_uuid	fold	1	value.lower()
-#2381	scripts/live_test/arms/creation_memory_layout.py	_canonical_uuid	wrapper	1	value.lower() if isinstance(value, str) and is_uuid(value) else None
-#2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	journal["system_uuid"] != system_uuid
-#2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	journal["vios_uuid"] != returned_uuid
-#2381	scripts/live_test/arms/creation_memory_layout.py	_delete_fresh_vios	compare	1	row["uuid"] == returned_uuid
-#2381	scripts/live_test/arms/creation_memory_layout.py	_identity	compare	1	_canonical_uuid(_uuid_of(entry)) != identity
-#2381	scripts/live_test/arms/creation_memory_layout.py	_vios_baseline	key	1	row["uuid"]
-#2381	scripts/live_test/arms/creation_memory_layout.py	_vios_fixture	compare	1	row["uuid"] == identity
-#2381	scripts/live_test/arms/lpar_hardware_memory.py	_read	compare	1	_uuid_of(entry) != run.uuid
-#2381	scripts/live_test/arms/memory_quantities.py	_read_current	fold	1	str(data.get("UUID", "")).casefold()
-#2381	scripts/live_test/arms/memory_quantities.py	_read_current	fold	1	str(run.uuid).casefold()
-#2381	scripts/live_test/arms/processor_quantities.py	_admit_fixture	fold	1	str((system or {}).get("UUID", "")).lower()
-#2381	scripts/live_test/arms/processor_quantities.py	_admit_fixture	fold	1	system_uuid.lower()
-#2381	scripts/live_test/arms/processor_quantities.py	_read_current	fold	1	str(data.get("UUID", "")).casefold()
-#2381	scripts/live_test/arms/processor_quantities.py	_read_current	fold	1	str(run.uuid).casefold()
-#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	1	observed["uuid"].casefold()
-#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	1	str(item.get("UUID")).casefold()
-#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	1	str(run.uuid).casefold()
-#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	2	str(run.uuid).casefold()
-#2381	scripts/live_test/arms/processor_sharing_weight.py	_read	fold	3	str(run.uuid).casefold()
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	compare	1	row["uuid"] != row["uuid"].lower()
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	fold	1	item.lower()
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	fold	1	row["uuid"].lower()
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory	key	1	r["uuid"]
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	compare	1	row["uuid"] != row["uuid"].lower()
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	fold	1	identity.lower()
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	fold	1	row["uuid"].lower()
-#2381	scripts/live_test/creation_journals.py	_validate_creation_memory_layout	key	1	r["uuid"]
-#2381	scripts/live_test/recovery/memory.py	check_creation_memory	compare	1	creation_memory._canonical(lpar_config._uuid_of(entry)) != j["system_uuid"]
-#2381	scripts/live_test/recovery/memory.py	check_creation_memory	compare	1	r["uuid"] == j["uuid"]
-#2381	scripts/live_test/recovery/memory.py	check_creation_memory	key	1	r["uuid"]
-#2381	scripts/live_test/recovery/memory.py	check_creation_memory_layout	compare	1	creation_memory_layout._canonical_uuid(lpar_config._uuid_of(entry))\n        != journal["system_uuid"]
 #2382	scripts/live_test/arms/detach_probe.py	_Probe.context	compare	1	await power._adopt(self.client, self.state, run, run.p_name) != run.p_uuid
 #2382	scripts/live_test/arms/detach_probe.py	_Probe.cycle	fold	1	run.p_uuid.lower()
 #2382	scripts/live_test/arms/lpar_reconfigure.py	_mapped_here	fold	1	(run.uuid or "").lower()

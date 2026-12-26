@@ -45,7 +45,11 @@ class ScriptedSystem:
 
     def entry(self):
         entry = processor_entry()
-        entry["UUID"] = UUID
+        entry["UUID"] = {
+            "respelled": UUID.upper(),
+            "other-uuid": UUID.replace("a", "b"),
+            "bad-uuid": None,
+        }.get(self.fault, UUID)
         value = entry["Resource"]
         value.update(
             PartitionName=self.name,
@@ -137,11 +141,16 @@ async def run_arm(monkeypatch, system, group="lpar-processor-quantities"):
             system_entry["Resource"]["AssociatedSystemProcessorConfiguration"][
                 "MinimumProcessorUnitsPerVirtualProcessor"
             ] = "0.20"
+        listed = system_entry["UUID"]
+        if system.fault == "respelled":
+            system_entry["UUID"] = listed.upper()
+        if system.fault == "other-system":
+            system_entry["UUID"] = UUID
         yield SimpleNamespace(
             config=config,
             get_managed_system=AsyncMock(return_value=system_entry),
             list_system_summaries=AsyncMock(
-                return_value=[{"UUID": system_entry["UUID"], "SystemName": "sys-R1"}]
+                return_value=[{"UUID": listed, "SystemName": "sys-R1"}]
             ),
         )
 
@@ -203,8 +212,9 @@ async def run_arm(monkeypatch, system, group="lpar-processor-quantities"):
 
 
 @pytest.mark.asyncio
-async def test_owned_processor_sequence_and_cleanup(monkeypatch):
-    system = ScriptedSystem()
+@pytest.mark.parametrize("fault", ["none", "respelled"])
+async def test_owned_processor_sequence_and_cleanup(monkeypatch, fault):
+    system = ScriptedSystem(fault=fault)
     state = await run_arm(monkeypatch, system)
     assert [
         (c["operation"], Decimal(str(c["processing_units"]))) for c in system.changes
@@ -259,6 +269,8 @@ async def test_inactive_set_rejection_never_becomes_positive_evidence(
     [
         "foreign",
         "active",
+        "other-uuid",
+        "bad-uuid",
         "stamp",
         "mixed",
         "setup-refused",
@@ -285,7 +297,16 @@ async def test_processor_faults_never_pass_and_cleanup_is_guarded(monkeypatch, f
         assert not system.deleted
     else:
         assert system.deleted
-    if fault in {"foreign", "active", "stamp", "mixed", "setup-refused", "native-read"}:
+    if fault in {
+        "foreign",
+        "active",
+        "other-uuid",
+        "bad-uuid",
+        "stamp",
+        "mixed",
+        "setup-refused",
+        "native-read",
+    }:
         assert not system.changes
     elif fault not in {"wrong-refusal", "delete"}:
         assert len(system.changes) == 1
@@ -308,6 +329,7 @@ async def test_processor_setup_is_once_and_requires_all_zero_cpu_and_memory(
         ("stranded", "lpar-processor-quantities"),
         ("unavailable", "lpar-processor-quantities"),
         ("floor", "lpar-processor-quantities"),
+        ("other-system", "lpar-processor-quantities"),
         ("none", "all"),
     ],
 )

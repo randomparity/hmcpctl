@@ -102,7 +102,11 @@ class ScriptedSystem:
             ):
                 return "FAIL", CallFailure("HMCError", "lost read", "", None, False)
             return "PASS", {
-                "UUID": UUID,
+                "UUID": {
+                    "respelled": UUID.upper(),
+                    "other-uuid": UUID.replace("a", "b"),
+                    "bad-uuid": None,
+                }.get(self.fault, UUID),
                 "Resource": {
                     "PartitionName": self.name,
                     "PartitionState": "running"
@@ -216,10 +220,11 @@ async def run_arm(monkeypatch, system, group="lpar-memory-quantities"):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["none", "respelled"])
 async def test_inactive_removal_sequence_independently_reads_and_cleans(
-    monkeypatch,
+    monkeypatch, fault
 ):
-    system = ScriptedSystem()
+    system = ScriptedSystem(fault=fault)
     state = await run_arm(monkeypatch, system)
     assert system.deleted
     assert system.current == 1792
@@ -250,6 +255,8 @@ async def test_inactive_removal_sequence_independently_reads_and_cleans(
         "apply",
         "foreign",
         "active",
+        "other-uuid",
+        "bad-uuid",
         "uninitialized",
         "malformed",
         "ignored",
@@ -281,7 +288,16 @@ async def test_failed_or_uncertain_arm_never_promotes_success_and_guards_cleanup
         assert "MANUAL RECOVERY REQUIRED" in str(state.results)
     else:
         assert system.deleted
-    if fault in {"stamp", "apply", "foreign", "active", "uninitialized", "malformed"}:
+    if fault in {
+        "stamp",
+        "apply",
+        "foreign",
+        "active",
+        "other-uuid",
+        "bad-uuid",
+        "uninitialized",
+        "malformed",
+    }:
         assert system.native_calls == 0
 
 

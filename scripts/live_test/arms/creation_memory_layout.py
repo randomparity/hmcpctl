@@ -10,24 +10,20 @@ from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_memory_layout import LparMemoryLayout
 from hmcpctl.documents.native_records import build_filter
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.linux_roles import read_role_capabilities
-from hmcpctl.resource_identity import (
-    is_uuid,
-    resolve_lpar_uuid,
-    resolve_system_name,
-    resolve_system_uuid,
-    resolve_vios_uuid,
-)
+from hmcpctl.resource_identity import resolve_system_name, resolve_system_uuid
 from hmcpctl.ssh.commands import parse_hmc_result_rows
 
 from .. import evidence
 from ..config import hmc_identity
 from ..creation_journals import _validate_creation_memory_layout
 from ..observation import Assertion
+from ..results import same_resource
 from .lpar_config import (
     NAME_PREFIX,
     RESOURCES,
@@ -102,21 +98,22 @@ def _checkpoint(state: RunState, phase: str) -> None:
     state.checkpoint()
 
 
-def _canonical_uuid(value: object) -> str | None:
-    return value.lower() if isinstance(value, str) and is_uuid(value) else None
-
-
 async def _vios_baseline(hmc, system_uuid: str) -> list[dict]:
     rows = []
     for entry in await hmc.list_vios(system_uuid):
         identity, name = (
-            _canonical_uuid(_uuid_of(entry)),
+            _uuid_of(entry),
             (entry.get("Resource") or {}).get("PartitionName"),
         )
-        if not identity or not isinstance(name, str) or not name:
+        if (
+            not identity
+            or not is_uuid(identity)
+            or not isinstance(name, str)
+            or not name
+        ):
             raise ValueError("VIOS feed identity unavailable")
-        rows.append({"uuid": identity, "name": name})
-    if len({row["uuid"] for row in rows}) != len(rows) or len(
+        rows.append({"uuid": resource_uuid_key(identity), "name": name})
+    if len({resource_uuid_key(row["uuid"]) for row in rows}) != len(rows) or len(
         {row["name"] for row in rows}
     ) != len(rows):
         raise ValueError("VIOS feed identity ambiguous")
@@ -126,8 +123,11 @@ async def _vios_baseline(hmc, system_uuid: str) -> list[dict]:
 async def _identity(
     hmc, system_uuid: str, identity: str, name: str, *, vios: bool
 ) -> None:
-    resolver = resolve_vios_uuid if vios else resolve_lpar_uuid
-    await resolver(hmc, identity, system_name_or_uuid=system_uuid)
+    contained = (
+        await hmc.list_vios(system_uuid)
+        if vios
+        else await hmc.list_logical_partitions(system_uuid)
+    )
     entry = (
         await hmc.get_vios(identity)
         if vios
@@ -135,7 +135,8 @@ async def _identity(
     )
     resource = (entry or {}).get("Resource") or {}
     if (
-        _canonical_uuid(_uuid_of(entry)) != identity
+        sum(same_resource(_uuid_of(row), identity) for row in contained) != 1
+        or not same_resource(_uuid_of(entry), identity)
         or resource.get("PartitionName") != name
         or resource.get("PartitionType")
         != ("Virtual IO Server" if vios else "AIX/Linux")
@@ -289,11 +290,14 @@ async def _delete_fresh_vios(
         state.config.creation_memory_layout_fresh_vios_delete_authorized is not True
         or not journal["preabsence"]["vios"]
         or not journal["create_returned"]["vios"]
-        or journal["system_uuid"] != system_uuid
-        or journal["vios_uuid"] != returned_uuid
+        or not same_resource(journal["system_uuid"], system_uuid)
+        or not same_resource(journal["vios_uuid"], returned_uuid)
         or journal["vios_name"] != fresh_name
         or not is_uuid(returned_uuid)
-        or any(row["uuid"] == returned_uuid for row in journal["baseline"]["vios"])
+        or any(
+            same_resource(row["uuid"], returned_uuid)
+            for row in journal["baseline"]["vios"]
+        )
         or journal["deletion"]["vios"] != "not-attempted"
     ):
         raise ValueError(
@@ -354,10 +358,10 @@ async def _lpar_fixture(
             if current is not None and run.name not in current[0].names:
                 journal["outcome"]["lpar"] = "rejected"
         return False
-    identity = _canonical_uuid(_uuid_of(data.get("lpar")))
-    if not identity:
+    returned_uuid = _uuid_of(data.get("lpar"))
+    if not returned_uuid or not is_uuid(returned_uuid):
         return False
-    run.uuid = identity
+    run.uuid = identity = resource_uuid_key(returned_uuid)
     journal["lpar_uuid"], journal["create_returned"]["lpar"] = identity, True
     journal["outcome"]["lpar"] = "partial"
     _checkpoint(state, "lpar-create-returned")
@@ -409,15 +413,17 @@ async def _vios_fixture(client: Client, state: RunState, system_uuid: str) -> bo
     )
     state.record(SUBTASK, "hmc_create_vios", status, data)
     journal["outcome"]["vios"] = "unknown"
-    identity = (
-        _canonical_uuid(_uuid_of(data))
-        if status == "PASS" and isinstance(data, dict)
-        else None
-    )
-    if not identity or any(
-        row["uuid"] == identity for row in journal["baseline"]["vios"]
+    returned_uuid = _uuid_of(data) if status == "PASS" else None
+    if (
+        not returned_uuid
+        or not is_uuid(returned_uuid)
+        or any(
+            same_resource(row["uuid"], returned_uuid)
+            for row in journal["baseline"]["vios"]
+        )
     ):
         return False
+    identity = resource_uuid_key(returned_uuid)
     journal["vios_uuid"], journal["create_returned"]["vios"] = identity, True
     journal["outcome"]["vios"] = "partial"
     _checkpoint(state, "vios-create-returned")
@@ -469,11 +475,9 @@ async def exercise_creation_memory_layout(client: Client, state: RunState) -> No
                 "served tools/policy must permit the finite create/read/delete sequence"
             )
         async with HMCClient(state.hmc_config) as hmc:
-            system_uuid = _canonical_uuid(
+            system_uuid = resource_uuid_key(
                 await resolve_system_uuid(hmc, state.config.system_name)
             )
-            if system_uuid is None:
-                raise ValueError("selected-system UUID unavailable")
             system = await resolve_system_name(hmc, system_uuid)
             vios = await _vios_baseline(hmc, system_uuid)
         baseline = await _read_pools(client, state, system)

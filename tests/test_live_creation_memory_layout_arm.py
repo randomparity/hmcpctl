@@ -353,6 +353,7 @@ def effects(target):
             "system",
             "baseline",
             "lpar-return",
+            "lpar-list",
             "lpar-detail",
             "vios-return",
             "vios-detail",
@@ -379,6 +380,7 @@ async def test_uuid_ingest_is_canonical_before_journal_and_comparison(
         method = {
             "system": "list_system_summaries",
             "baseline": "list_vios",
+            "lpar-list": "list_logical_partitions",
             "lpar-detail": "get_logical_partition",
             "vios-detail": "get_vios",
         }[boundary]
@@ -679,8 +681,45 @@ async def test_finite_matrix_has_no_unrelated_effects(target):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["lpar", "vios"])
+async def test_ambiguous_uuid_case_pair_refuses_the_deletion(target, kind):
+    method = "list_vios" if kind == "vios" else "list_logical_partitions"
+    listing = getattr(target.hmc, method)
+
+    async def pair(system):
+        rows = list(await listing(system))
+        if f"hmc_create_{kind}" in effects(target):
+            created = dict(next(r for r in rows if r["UUID"] in {LPAR, VIOS}))
+            rows.append({**created, "UUID": created["UUID"].upper()})
+        return rows
+
+    setattr(target.hmc, method, AsyncMock(side_effect=pair))
+    await run(target)
+    assert f"hmc_create_{kind}" in effects(target)
+    assert f"hmc_delete_{kind}" not in effects(target)
+    if kind == "lpar":
+        return
+    # The deletion refuses the pair itself, not only the readback before it.
+    with pytest.raises(ValueError, match="identity unconfirmed"):
+        await target.arm._delete_fresh_vios(
+            object(), target.state, SYSTEM, VIOS, target.vname
+        )
+    assert "hmc_delete_vios" not in effects(target)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fault", ["old", "invocation", "candidate", "hmc", "system", "grant"]
+    "fault",
+    [
+        "old",
+        "invocation",
+        "candidate",
+        "hmc",
+        "system",
+        "grant",
+        "vios",
+        "baseline",
+    ],
 )
 async def test_restored_authority_never_authorizes_current_delete(target, fault):
     await run(target)
@@ -698,6 +737,10 @@ async def test_restored_authority_never_authorizes_current_delete(target, fault)
         journal["hmc_identity"]["host"] = "foreign.test"
     elif fault == "system":
         journal["system_uuid"] = OLD
+    elif fault == "vios":
+        journal["vios_uuid"] = LPAR
+    elif fault == "baseline":
+        journal["baseline"]["vios"].insert(0, {"uuid": VIOS, "name": "earlier"})
     else:
         target.state.config = replace(
             target.state.config,
