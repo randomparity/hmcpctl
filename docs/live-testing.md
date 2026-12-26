@@ -2197,7 +2197,7 @@ Check it before you change anything:
    second value. Then read the same resource again without changing it. For
    `vios-ame-source` and `vios-boot-source`, compare the last snapshot that the capture or
    recovery saved. If only the second preflight stopped, a new first preflight, with its own
-   packet and no approved digest, saves one. If you cannot see both values, treat the
+   packet, its own window directory and no approved digest, saves one. If you cannot see both values, treat the
    difference as real.
 2. Compare them again with the letter case of the UUIDs ignored. Names, numbers, slots and
    the rest of each link must be equal as they are.
@@ -2207,7 +2207,11 @@ Check it before you change anything:
    inspect only, or there is no command, leave the resource and ask its owner.
    For `vios-backup`, the line `VIOS off baseline, backup kept` starts with
    `rstviosbk … -r`, which restores the I/O configuration and can restart the VIOS. Do not run
-   that part. Only the `rmviosbk` part at the end of the line applies.
+   that part. Run the `rmviosbk` part at the end of the line only if the row
+   `backup kept: VIOS not proven at baseline` says `settled` is true and no check after the
+   restore failed except the two REST mapping comparisons. Otherwise the restore may still
+   be running, or the VIOS may differ: keep the backup and recover the VIOS through its HMC
+   console first.
 4. The recovery check can report the same difference again, and the run still counts as
    failed. Report the finding with both spellings redacted.
 5. If anything else differs, the difference is real. Follow the section above.
