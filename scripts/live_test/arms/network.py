@@ -419,7 +419,11 @@ async def inventory_network(client: Client, state: RunState) -> None:
 
 
 class _Stop(Exception):
-    """No further ST9 round trip may run; the text is the reason its SKIP row gives."""
+    """No further ST9 round trip may run; `reason` completes the SKIP row's note."""
+
+    def __init__(self, what: str, reason: str = "a reversal was not confirmed"):
+        super().__init__(what)
+        self.reason = reason
 
 
 class _SwitchMoved(_Stop):
@@ -1059,7 +1063,7 @@ class _Arm:
             "FAIL",
             f"MANUAL RECOVERY REQUIRED: {what} ({command})",
         )
-        raise _Stop("a reversal was not confirmed")
+        raise _Stop(what)
 
     def baseline(self, label: str, reread: Callable[[], Any], value: object) -> None:
         self.baselines[label] = (reread, value)
@@ -1171,7 +1175,8 @@ class _Arm:
             network_target.check_switch(self.target, listing, self.switch[1])
         except network_target.Refused as error:
             self.refused(error)
-            raise _SwitchMoved("the approved switch moved") from None
+            reason = "the approved switch moved"
+            raise _SwitchMoved(reason, reason) from None
 
     async def partition_unchanged(self, label: str) -> bool:
         """Whether fresh reads show the same test partition, inactive and applied."""
@@ -1843,7 +1848,10 @@ class _Arm:
             and after_keys is not None
             and after_keys.keys() == baseline_keys.keys()
         ):
-            raise _Stop("the adapter add failed and added nothing")
+            raise _Stop(
+                "N1 add failed with unchanged adapter identities",
+                "the adapter add failed and added nothing",
+            )
         if added != "PASS" or after is None or fixture is None:
             self.manual(
                 "N1 creation identity is unverified",
@@ -1856,7 +1864,8 @@ class _Arm:
             baseline, fixture, vlan, switch, after
         )
         if not await self.partition_unchanged("after removal"):
-            raise _Stop("the partition was not shown inactive and applied")
+            reason = "the partition was not shown inactive and applied"
+            raise _Stop(reason, reason)
         self.state.record_verified(
             SUBTASK,
             "hmc_add_network_adapter",
@@ -2503,7 +2512,7 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
             await arm.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
             await arm.label_round_trips(boundary)
     except _Stop as stop:
-        arm.skip("remaining round trips", f"stopped after {stop}")
+        arm.skip("remaining round trips", f"stopped after {stop.reason}")
     except network_target.Refused as error:
         arm.refused(error)
     await arm.compare_baselines()
