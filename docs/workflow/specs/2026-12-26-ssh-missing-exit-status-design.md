@@ -51,8 +51,9 @@ No ADR: the issue fixes the behavior, and it extends the rule the output-limited
    - A read that loses its status now fails even if its text was complete. Completeness cannot
      be shown without a status, and a read can be repeated.
    - Caller text in a command, such as a description or selector, can put an `HSCL` code in the
-     error, as in the timeout error today. Write outcomes are sorted by the fields and the cause;
-     the two callers in `src/` that match message text only read.
+     error, as in the timeout error today. Write outcomes are sorted by the fields, the cause or a
+     readback (the provisioning create, ADR 0313); the two callers in `src/` that match message
+     text only read.
 4. **Covered elsewhere:** the output-limited path (existing check), the console (its own
    sentinel), hardware runs (#2279).
 
