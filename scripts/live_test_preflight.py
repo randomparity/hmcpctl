@@ -504,11 +504,11 @@ def _lpar_power_verdict(group: str, config: live_config.LiveTestConfig) -> ArmVe
     return _static_verdict(group, config)
 
 
-def _release_media_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
-    """Predict the release media route by the check its first subtask makes."""
+def _iso_media_verdict(group: str, config: live_config.LiveTestConfig) -> ArmVerdict:
+    """Predict a group that needs the ISO by the check its first subtask makes."""
     if refusal := vmedia.core_refusal(config):
-        return ArmVerdict(vmedia.CORE_GROUP, False, refusal)
-    return _static_verdict(vmedia.CORE_GROUP, config)
+        return ArmVerdict(group, False, refusal)
+    return _static_verdict(group, config)
 
 
 def _logical_workflow_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
@@ -1223,25 +1223,35 @@ _STATIC_VERDICTS = {
             "existing users, roles and LDAP/Kerberos settings: read only",
         ),
     ),
-    "vmedia": ArmVerdict(
-        "vmedia",
+    vmedia.REPOSITORY_GROUP: ArmVerdict(
+        vmedia.REPOSITORY_GROUP,
         True,
         "configuration validated",
         (
             "managed system {config.system_name}",
             (
-                "the VIOS's media repository: created, and deleted again, only when the VIOS has "
-                "none; an existing one is never resized or deleted"
+                "a media repository in volume group {config.vdisk_volume_group_name}, only when "
+                "the VIOS has none: created, deleted, created small, deleted, created again and "
+                "deleted. The run exits 1 when the VIOS has one, and leaves that one alone"
+            ),
+            "no medium, mapping, boot order or power state",
+        ),
+        "{config.system_name}",
+    ),
+    vmedia.BOOT_GROUP: ArmVerdict(
+        vmedia.BOOT_GROUP,
+        True,
+        "configuration validated",
+        (
+            "managed system {config.system_name}",
+            (
+                "in the VIOS's one media repository, which is never created, resized or "
+                "deleted: the ISO at {config.iso_path}, uploaded under a per-run name and deleted"
             ),
             (
-                "in that repository, one blank 1 GiB medium {vmedia.BLANK_PREFIX}<8 hex>: "
-                "created, mounted to {config.lp3_name} only while Not Activated (the HMC adds a "
-                "vSCSI adapter pair), a delete while mounted expected refused, unmounted, deleted"
-            ),
-            (
-                "the ISO at {config.iso_path}, only when that file exists: uploaded under a "
-                "per-run name and deleted; then mounted for a boot test that powers "
-                "{config.lp3_name} on and off and restores its pending boot order"
+                "{config.lp3_name}: powered off when it runs, the ISO mounted (the HMC adds a "
+                "vSCSI adapter pair), its pending boot order written and restored, powered on "
+                "and left powered off"
             ),
             "no other medium or mapping is unmounted or deleted",
         ),
@@ -1365,7 +1375,10 @@ _ARM_VERDICTS = {
         group: functools.partial(_lpar_power_verdict, group)
         for group in (lpar_power.GROUP, lpar_power.CORE_GROUP)
     },
-    vmedia.CORE_GROUP: _release_media_verdict,
+    **{
+        group: functools.partial(_iso_media_verdict, group)
+        for group in (vmedia.CORE_GROUP, vmedia.BOOT_GROUP)
+    },
     "profile-artifacts": _profile_artifacts_verdict,
     "system-profiles": _system_profiles_verdict,
     "partition-profiles": _partition_profiles_verdict,
@@ -1448,10 +1461,13 @@ _ARM_TEMPLATE_FIELDS = {
     "storage": _STORAGE_FIELDS,
     storage_lifecycle.CORE_GROUP: _STORAGE_FIELDS,
     **dict.fromkeys(
-        (vmedia.GROUP, vmedia.CORE_GROUP),
+        (vmedia.CORE_GROUP, vmedia.BOOT_GROUP),
         (*_STORAGE_FIELDS, "iso_path", "iso_media_name", "iso_advertised_host"),
     ),
-    "vmedia-media-change": (*_STORAGE_FIELDS, "iso_media_name"),
+    **dict.fromkeys(
+        (vmedia.REPOSITORY_GROUP, "vmedia-media-change"),
+        (*_STORAGE_FIELDS, "iso_media_name"),
+    ),
     "vg-lifecycle": ("lp3_name",),
     "vg-if-match": ("lp3_name",),  # ST0 captures this partition's baseline.
     storage_resize.GROUP: ("lp3_name", "vdisk_volume_group_name"),
