@@ -51,11 +51,15 @@ _DEDICATED_SHARING_MODES = (
 )
 
 
-class CreationMemorySubmissionError(HMCCLIError):
+class CreateSubmissionError(HMCCLIError):
+    """A native create failed after it entered transport submission."""
+
+
+class CreationMemorySubmissionError(CreateSubmissionError):
     """A native C07 create requires scoped identity reconciliation."""
 
 
-class LayoutCreateSubmissionError(HMCCLIError):
+class LayoutCreateSubmissionError(CreateSubmissionError):
     """A native layout create failed after entering transport submission."""
 
 
@@ -279,6 +283,7 @@ async def create_lpar_via_cli(
             raise HMCCLIError(
                 f"Creation outcome unknown for {name!r}: {error}. Inspect whether the partition exists before retrying; ownership stamping has not run.",
                 remote_refusal_code=code,
+                remote_nonzero_completed=error.remote_nonzero_completed,
             ) from error
     except Exception:
         if not memory_pairs:
@@ -290,7 +295,7 @@ async def create_lpar_via_cli(
         )
     if layout_error is not None:
         raise LayoutCreateSubmissionError(layout_error, remote_refusal_code=code)
-    raise HMCCLIError(
+    raise CreateSubmissionError(
         f"{'Affinity group' if affinity_group_id is not None else 'Hardware memory'} creation outcome unknown. Inspect whether the partition exists before retrying; ownership stamping has not run.",
         remote_refusal_code=code,
     )

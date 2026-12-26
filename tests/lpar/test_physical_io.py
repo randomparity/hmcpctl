@@ -769,14 +769,15 @@ async def test_provision_unknown_create_preserves_uncertainty_and_stops_legs(
     monkeypatch.setattr(provision_operation, "_add_network", network)
     found = [{"UUID": "new", "Resource": {"PartitionName": "new"}}] if exists else []
     record = await asyncio.to_thread(_run_provision_body, request, found)
-    # A partition of the name may be this create: unknown, so it pauses. None found
-    # proves the create did not happen, so the operation fails.
-    effect = record.effects[0]
+    # Nothing shows whether the create took effect, so it pauses either way.
+    assert (record.effects[0].status, record.outcome) == (
+        "uncertain",
+        "needs_attention",
+    )
     if exists:
-        assert (effect.status, record.outcome) == ("uncertain", "needs_attention")
         assert record.warnings == ("HMCError: HTTP status unavailable",)
     else:
-        assert (effect.status, record.outcome) == ("not_applied", "failed")
+        assert "the partition may still appear" in record.warnings[0]
     create.assert_awaited_once()
     network.assert_not_awaited()
 

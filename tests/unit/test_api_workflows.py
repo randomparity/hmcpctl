@@ -794,6 +794,23 @@ async def test_dedicated_target(mock_hmc, monkeypatch, fault):
 
 
 @pytest.mark.asyncio
+async def test_create_without_an_identity_keeps_the_facade_error(mock_hmc, monkeypatch):
+    created = (SimpleNamespace(lpar=None), None)
+    monkeypatch.setattr(
+        provision, "_create_and_stamp_lpar", AsyncMock(return_value=created)
+    )
+    async with client() as hmc:
+
+        async def create(ctx):
+            run = provision._Run(ctx, hmc, SYSTEM, _PROVISION)
+            await run._write_create(SYSTEM)
+
+        record = await workflows._run(hmc, _REQUEST, "none", create, {})
+        assert record.outcome == "needs_attention"
+        assert record.warnings == ("HMCError: HTTP status unavailable",)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault", [None, "renamed", "duplicate", "changed", "unguarded"]
 )
