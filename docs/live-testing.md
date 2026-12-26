@@ -1154,8 +1154,8 @@ file's claim is treated in this way too, so subtask 22 no longer deletes on it. 
 
 1. List the media with `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>`,
    and find out who made the repository. In the copy of the file, a create row that passed with no
-   delete row after it means that the run made one and may have stopped while it deleted it. One
-   that is there now can still be a later one. If no run made it, keep it and go to step 3.
+   passed delete row after it means that the run made one and may have stopped while it deleted
+   it. One that is there now can still be a later one. If no run made it, keep it and go to step 3.
 2. If a run made it, delete each medium of the run with
    `hmcpctl storage delete-media <VIOS> --vg <group> --name <medium> --system <system>`, and then the
    repository with `hmcpctl storage delete-media-repo <VIOS> --vg <group> --system <system>`.

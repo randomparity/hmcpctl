@@ -54,14 +54,16 @@ A claim that names no group, or that stands beside a pending mark, proves nothin
   Otherwise it reports the marked group, or the claimed one, or the empty mark that names no group,
   as pending.
 - `_unreadable_claims` also calls a claim beside a mark damaged, so recovery exits 2.
-- When a run restores such a record, the mark wins over the claim: in the runner's step for another
-  run's file, and in `_settle_restored_claim`. So the marked group is not lost.
+- When a run restores a claim beside a mark, it keeps the empty mark, because either group can hold
+  the repository. One function decides this for the runner's step for another run's file and for
+  `_settle_restored_claim`. ST16 then marks the group that holds one, and recovery of a file with
+  the empty mark is never CLEAN.
 
 Files from before #2527 have no mark, and their rows decide as today.
 
 ## Text
 
-The preflight text of both groups says that subtask 22 also removes a medium and mapping that a
+The preflight text of the groups with subtask 22, other than the release route, says that subtask 22 also removes a medium and mapping that a
 restored earlier file names, and that of `vmedia-repository` says that a boot order is written only
 when the run's own file saved one. The guide
 says that an interrupted delete leaves an unconfirmed repository and which rows of the copy show

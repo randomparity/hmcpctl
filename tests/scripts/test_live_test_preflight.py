@@ -496,6 +496,7 @@ def test_the_vmedia_media_change_verdict_names_each_change_it_makes(
     assert "two raw ViosSCSIMapping POSTs" in output
     assert "chhwres -o r" in output
     assert "powered on and immediately off once" in output
+    assert "a medium of an earlier run, and its mapping" in " ".join(output.split())
 
 
 def test_the_storage_verdict_names_each_change_it_makes(workspace, monkeypatch, capsys):

@@ -2392,32 +2392,64 @@ def test_a_claim_copied_from_another_file_never_deletes_a_repository(
     hmc.repository_vg = CONFIGURED_VG  # Someone else makes one.
 
     report = _recovered(hmc, monkeypatch, copy, capsys)[1]
-    assert "media repository unconfirmed" in report
+    assert "media repository unconfirmed" in report and "is damaged" not in report
     assert "delete-media-repo" not in report
     _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
     assert hmc.repository_vg == CONFIGURED_VG
 
 
-@pytest.mark.parametrize(("copied", "task"), [(False, 16), (True, 22)])
-def test_a_pending_mark_wins_over_a_claim_beside_it(
-    arm, monkeypatch, tmp_path, capsys, copied, task
+@pytest.mark.parametrize("holder", [CONFIGURED_VG, ROOTVG])
+@pytest.mark.parametrize("claimed", [CONFIGURED_VG, " "])
+@pytest.mark.parametrize(("copied", "task"), [(False, 16), (True, 16), (True, 22)])
+def test_a_claim_beside_a_pending_mark_restores_as_a_doubt_about_either_group(
+    arm, monkeypatch, tmp_path, capsys, copied, task, claimed, holder
 ):
-    """#2560. The marked group would be lost if the claim replaced it."""
+    """#2560. The repository can be in the claimed or in the marked group."""
     state, hmc = arm
     _without_repository(hmc)
     _at_call(monkeypatch, hmc, READ, 4)
     _, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
     saved = json.loads(results.read_text())
     assert saved["artifacts"]["vmedia_repo_created"]
-    saved["artifacts"]["vmedia_repo_pending"] = hmc.repository_vg = ROOTVG
+    saved["artifacts"]["vmedia_vg_uuid"] = claimed
+    if claimed.strip():
+        saved["artifacts"]["vmedia_repo_pending"] = ROOTVG
+    hmc.repository_vg = holder
     results.write_text(json.dumps(saved))
     if copied:
         results.rename(tmp_path / "test-results-vmedia.json")
 
     _, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, task)
 
-    report = _recovered(hmc, monkeypatch, results, capsys)[1]
-    assert "media repository unconfirmed" in report and f"--vg {ROOTVG}" in report
+    code, report = _recovered(hmc, monkeypatch, results, capsys)
+    assert "delete-media-repo" not in report and "CLEAN" not in report
+    if task == 16:
+        assert code == 1 and "media repository unconfirmed" in report
+        assert f"--vg {holder}" in report
+    else:
+        assert code == 2 and "in every volume group" in report
+
+
+def test_a_delete_is_not_sent_when_the_file_cannot_be_saved(arm, monkeypatch, tmp_path):
+    """#2560. The file on disk could still hold the claim."""
+    state, hmc = arm
+    _without_repository(hmc)
+    write, failures = runner.evidence.write_results, [OSError("disk full")]
+
+    def failing(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(runner.evidence, "write_results", failing)
+    with pytest.raises(OSError, match="disk full"):
+        _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+
+    assert DELETE not in {tool for tool, _ in hmc.calls}
+    (file,) = tmp_path.glob("test-results-*.json")
+    record = json.loads(file.read_text())["artifacts"]
+    assert record["vmedia_repo_pending"] == CONFIGURED_VG
+    assert not record["vmedia_repo_created"]
 
 
 @pytest.mark.parametrize(

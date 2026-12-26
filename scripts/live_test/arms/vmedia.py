@@ -59,6 +59,7 @@ _REPOSITORY_ALREADY_GONE = ExpectedOutcome(
 )
 
 if TYPE_CHECKING:
+    from live_test.artifacts import LiveTestArtifacts
     from live_test.config import LiveTestConfig
     from live_test.runner import RunState
 
@@ -531,19 +532,28 @@ async def _repository_holders(
     return holders
 
 
+def doubtful_group(artifacts: LiveTestArtifacts) -> str | None:
+    """The group whose repository a restored record leaves in doubt; "" when unnamed.
+
+    A claim beside a pending mark is contradictory, so neither group is trusted.
+    """
+    if not artifacts.vmedia_repo_created:
+        return artifacts.vmedia_repo_pending
+    if artifacts.vmedia_repo_pending is not None:
+        return ""
+    return (artifacts.vmedia_vg_uuid or "").strip()
+
+
 def _settle_restored_claim(state: RunState, holders: list[tuple[str, object]]) -> None:
     """Turn what a restored file claims into a pending mark, or drop it.
 
     A repository found before this run's own create is never the run's. The mark stays on
-    the group that the file named, and only while that group holds a repository. A mark that
-    the file already has wins over its claim.
+    the group that the file named, and only while that group holds a repository.
     """
     artifacts = state.artifacts
-    recorded = artifacts.vmedia_repo_pending
-    if artifacts.vmedia_repo_created and recorded is None:
-        recorded = artifacts.vmedia_vg_uuid or ""
+    recorded = doubtful_group(artifacts)
     if recorded == "":
-        # An older file could name no group.
+        # An older file could name no group, and a contradictory one names two.
         recorded = holders[0][0] if holders else None
     held = any(same_resource(recorded, uuid) for uuid, _ in holders)
     artifacts.vmedia_repo_created = False

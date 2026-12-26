@@ -1431,10 +1431,8 @@ async def _execute_run(
                 # pending.
                 copied = state.artifacts
                 copied.vmedia_powered_on = False
-                if copied.vmedia_repo_created:
-                    copied.vmedia_repo_created = False
-                    if copied.vmedia_repo_pending is None:
-                        copied.vmedia_repo_pending = copied.vmedia_vg_uuid or ""
+                copied.vmedia_repo_pending = vmedia.doubtful_group(copied)
+                copied.vmedia_repo_created = False
                 if copied.vmedia_orig_boot_order:
                     copied.vmedia_orig_boot_order = []
                     print(

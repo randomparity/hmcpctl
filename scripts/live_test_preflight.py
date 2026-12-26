@@ -808,7 +808,7 @@ def _profile_contract_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     )
 
 
-#: Subtask 22 of both media integration groups cleans up after a file that the run restored.
+#: Subtask 22 of the three media integration groups cleans up after a file that the run restored.
 _RESTORED_MEDIA = (
     "a medium of an earlier run, and its mapping to {config.lp3_name}, when the results file "
     "that the run restores names it: unmounted and deleted"
@@ -1311,6 +1311,7 @@ _STATIC_VERDICTS = {
                 "{config.lp3_name} powered on and immediately off once, then on again for an "
                 "unmount while it runs (Q5) and off"
             ),
+            _RESTORED_MEDIA,
             "every HMC call recorded to a git-ignored hmc-captures/ file",
         ),
         "{config.system_name}",
