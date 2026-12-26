@@ -12,6 +12,7 @@ from xml.etree.ElementTree import ParseError  # nosec B405 — exception class o
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client import client_profiles
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_creation_memory import LparCreationMemory
@@ -19,13 +20,14 @@ from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.linux_roles import read_role_capabilities
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_caller_token
 from hmcpctl.operations.lpar.profiles import core as profiles
-from hmcpctl.resource_identity import is_uuid, resolve_system_name, resolve_system_uuid
+from hmcpctl.resource_identity import resolve_system_name, resolve_system_uuid
 from hmcpctl.xmlutil import parse_feed
 
 from ..config import hmc_identity
 from ..creation_journals import _validate_creation_memory
 from ..observation import Assertion, judge_create_result
 from ..results import field as result_field
+from ..results import link_key, same_resource
 from .creation_memory_layout import _candidate
 from .lpar_config import (
     NAME_PREFIX,
@@ -104,10 +106,6 @@ def _tool_memory(memory: LparCreationMemory) -> dict:
     return result
 
 
-def _canonical(value: object) -> str | None:
-    return value.lower() if isinstance(value, str) and is_uuid(value) else None
-
-
 def _xml(raw: str):
     if not isinstance(raw, str) or len(raw.encode("utf-8")) > LIMIT:
         raise ValueError("native evidence exceeds 5 MiB or is not text")
@@ -137,14 +135,14 @@ async def _feed(
             or contents[0][0].tag != N + kind
             or len(ids) != 1
             or len(ids[0])
-            or _canonical((ids[0].text or "").removeprefix("urn:uuid:")) is None
+            or not is_uuid((ids[0].text or "").removeprefix("urn:uuid:"))
         ):
             raise ValueError("Atom resource kind/identity is malformed")
     rows = parse_feed(raw)
     if len(rows) != len(entries):
         raise ValueError("Atom partition inventory is incomplete")
     if identity is not None and (
-        len(rows) != 1 or _canonical(_uuid_of(rows[0])) != identity
+        len(rows) != 1 or not same_resource(_uuid_of(rows[0]), identity)
     ):
         raise ValueError("fixed detail identity differs")
     identities, names = [], []
@@ -152,10 +150,10 @@ async def _feed(
         resource = row.get("Resource")
         if not isinstance(resource, dict):
             raise ValueError("partition resource unavailable")  # noqa: TRY004 — malformed remote evidence
-        uid, name = _canonical(_uuid_of(row)), resource.get("PartitionName")
-        if uid is None or not isinstance(name, str) or not name:
+        uid, name = _uuid_of(row), resource.get("PartitionName")
+        if not uid or not is_uuid(uid) or not isinstance(name, str) or not name:
             raise ValueError("partition inventory identity unavailable")
-        identities.append(uid)
+        identities.append(resource_uuid_key(uid))
         names.append(name)
     if len(set(identities)) != len(rows) or len(set(names)) != len(rows):
         raise ValueError("partition inventory is ambiguous")
@@ -166,7 +164,7 @@ async def _vios(hmc, system: str) -> list[dict]:
     return sorted(
         [
             {
-                "uuid": _canonical(_uuid_of(row)),
+                "uuid": resource_uuid_key(_uuid_of(row)),
                 "name": row["Resource"]["PartitionName"],
             }
             for row in await _feed(hmc, system, "VirtualIOServer")
@@ -215,7 +213,7 @@ async def _identity(client: Client, state: RunState, hmc) -> None:
     if not j["create_returned"] or not j["preabsence"] or not j["uuid"]:
         raise ValueError("successful fresh returned UUID required")
     contained = await _feed(hmc, j["system_uuid"], j["kind"])
-    matching = [r for r in contained if _canonical(_uuid_of(r)) == j["uuid"]]
+    matching = [r for r in contained if same_resource(_uuid_of(r), j["uuid"])]
     if len(matching) != 1:
         raise ValueError("created UUID is not contained")
     row = (await _feed(hmc, j["system_uuid"], j["kind"], j["uuid"]))[0]
@@ -229,7 +227,7 @@ async def _identity(client: Client, state: RunState, hmc) -> None:
     ):
         raise ValueError("fresh UUID/name/kind/inactive identity differs")
     if j["name"] in j["baseline"]["pools"]["partitions"] or any(
-        r["uuid"] == j["uuid"] for r in j["baseline"]["vios"]
+        same_resource(r["uuid"], j["uuid"]) for r in j["baseline"]["vios"]
     ):
         raise ValueError("created identity overlaps baseline")
     if j["kind"] == "LogicalPartition":
@@ -282,17 +280,16 @@ async def _provider(hmc, system: str, element, expected: str | None) -> object:
     if not href or not href.isprintable() or any(c.isspace() for c in href):
         raise ValueError("designated provider link malformed")
     url = urlsplit(href)
-    identity = _canonical(url.path.rsplit("/", 1)[-1])
+    identity = resource_uuid_key(url.path.rsplit("/", 1)[-1])
     if (
-        not identity
-        or url.scheme != "https"
+        url.scheme != "https"
         or url.hostname != hmc.config.host
         or (url.port if url.port is not None else 443) != hmc.config.port
         or url.username
         or url.password
         or url.query
         or url.fragment
-        or url.path
+        or link_key(url.path)
         not in {
             f"/rest/api/uom/VirtualIOServer/{identity}",
             f"/rest/api/uom/ManagedSystem/{system}/VirtualIOServer/{identity}",
@@ -301,7 +298,7 @@ async def _provider(hmc, system: str, element, expected: str | None) -> object:
     ):
         raise ValueError("provider link is foreign or malformed")
     inventory = await _feed(hmc, system, "VirtualIOServer")
-    selected = [r for r in inventory if _canonical(_uuid_of(r)) == identity]
+    selected = [r for r in inventory if same_resource(_uuid_of(r), identity)]
     detail = (await _feed(hmc, system, "VirtualIOServer", identity))[0]
     resource = detail["Resource"]
     pid = resource.get("PartitionID")
@@ -332,7 +329,7 @@ async def _oracle(hmc, journal: dict, *, controller: bool) -> dict:
         entries = parse_feed(raw)
         if (
             len(entries) != 1
-            or _canonical(_uuid_of(entries[0])) != identity
+            or not same_resource(_uuid_of(entries[0]), identity)
             or entries[0].get("ResourceType") != kind
         ):
             raise ValueError("controller current identity differs")
@@ -347,15 +344,18 @@ async def _oracle(hmc, journal: dict, *, controller: bool) -> dict:
         selected = [p for p in inventory.profiles if p.name == "default_profile"]
         if (
             len(selected) != 1
-            or _canonical(inventory.partition_uuid) != identity
-            or _canonical(inventory.system_uuid) != system
+            or not same_resource(inventory.partition_uuid, identity)
+            or not same_resource(inventory.system_uuid, system)
             or inventory.partition_type != kind
         ):
             raise ValueError("independent default profile identity unavailable")
         native = await client_profiles.read_native_profile(
             hmc, kind, inventory.partition_uuid, selected[0].uuid, inventory.system_uuid
         )
-        if native.uuid != selected[0].uuid or native.name != "default_profile":
+        if (
+            not same_resource(native.uuid, selected[0].uuid)
+            or native.name != "default_profile"
+        ):
             raise ValueError("independent native profile selection differs")
         root = _xml(native.raw)
         containers = root.findall(".//" + N + "ProfileMemory")
@@ -442,9 +442,7 @@ async def _prepare(
     memory: LparCreationMemory,
 ) -> tuple[str, bool]:
     assert state.hmc_config is not None
-    system = _canonical(await resolve_system_uuid(hmc, state.config.system_name))
-    if system is None:
-        raise ValueError("selected-system UUID unavailable")
+    system = resource_uuid_key(await resolve_system_uuid(hmc, state.config.system_name))
     name = await resolve_system_name(hmc, system)
     mode = await read_role_capabilities(
         hmc, system, need_kvm=False, need_management=False
@@ -487,8 +485,8 @@ async def _prepare(
 
 
 async def _current_system(state: RunState, hmc) -> None:
-    actual = _canonical(await resolve_system_uuid(hmc, state.config.system_name))
-    if actual != state.artifacts.creation_memory["system_uuid"]:
+    actual = await resolve_system_uuid(hmc, state.config.system_name)
+    if not same_resource(actual, state.artifacts.creation_memory["system_uuid"]):
         raise ValueError("current selected system differs from intent")
 
 
@@ -537,10 +535,8 @@ async def _create(
                         },
                         {"step": "apply_profile", "status": "skipped"},
                     ],
-                } if (
-                    status == "PASS"
-                    and _canonical(_uuid_of(returned)) is not None
-                    and _canonical(_uuid_of(returned)) == _canonical(_uuid_of(created))
+                } if status == "PASS" and same_resource(
+                    _uuid_of(returned), _uuid_of(created)
                 ):
                     result_status, entry = "PASS", returned
     else:
@@ -553,7 +549,12 @@ async def _create(
             creation_memory=_tool_memory(memory),
         )
         result_status, entry = status, data
-    identity = _canonical(_uuid_of(entry)) if result_status == "PASS" else None
+    returned_uuid = _uuid_of(entry) if result_status == "PASS" else None
+    identity = (
+        resource_uuid_key(returned_uuid)
+        if returned_uuid and is_uuid(returned_uuid)
+        else None
+    )
     # Report only bounded classification; raw product errors can contain private remote text.
     state.record(
         SUBTASK,
@@ -595,7 +596,7 @@ async def _delete(client: Client, state: RunState, hmc) -> bool:
         )
     rows = await _feed(hmc, j["system_uuid"], j["kind"]) if status == "PASS" else None
     gone = rows is not None and all(
-        _canonical(_uuid_of(r)) != j["uuid"]
+        not same_resource(_uuid_of(r), j["uuid"])
         and r["Resource"]["PartitionName"] != j["name"]
         for r in rows
     )

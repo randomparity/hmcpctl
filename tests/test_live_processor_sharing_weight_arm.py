@@ -86,7 +86,9 @@ def target(monkeypatch):
     async def contained(system):
         assert system == SYSTEM
         env.events.append("contained")
-        return [] if env.fault == "containment" else [{"UUID": UUID}]
+        if env.fault == "ambiguous":
+            return [{"UUID": UUID}, {"UUID": UUID.upper()}]
+        return [{"UUID": OTHER if env.fault == "containment" else UUID}]
 
     async def create(system, document):
         assert system == SYSTEM
@@ -119,6 +121,8 @@ def target(monkeypatch):
         if env.fault == "post-unavailable" and env.submits:
             raise HMCError("independent read unavailable")
         ident = OTHER if env.fault == "raw-identity" else UUID
+        if env.fault == "respelled" and env.events.count("raw") % 2:
+            ident = ident.upper()
         name = "foreign" if env.fault == "raw-name" else env.name
         state = "running" if env.fault == "active" else "not activated"
         kind = "OS400" if env.fault == "type" else "AIX/Linux"
@@ -329,12 +333,14 @@ async def test_sharing_arm(target, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("case_source", ["entry", "feed"])
+@pytest.mark.parametrize("case_source", ["entry", "feed", "document"])
 @pytest.mark.asyncio
 async def test_sharing_arm_accepts_uuid_case_without_changing_requests(
     target, monkeypatch, case_source
 ):
-    if case_source == "entry":
+    if case_source == "document":
+        target.fault = "respelled"
+    elif case_source == "entry":
         original = runner.RunState.call
 
         async def call(state, client, tool, **args):
@@ -386,6 +392,7 @@ async def test_sharing_observations_match_source_sites_and_actual_invocation(
     "fault",
     [
         "containment",
+        "ambiguous",
         "foreign",
         "entry-identity",
         "entry-unavailable",

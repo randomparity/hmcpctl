@@ -2183,24 +2183,37 @@ two different resources as one because of it.
 | `lpar-power` with `--detach-probe` | a `detach probe stop` row that names a changed mapping or inventory. The scratch partition and its disk are kept |
 | `storage`, `storage-core` | `VIOS storage mappings differ from the baseline`, `the configured volume group now has another UUID`, or a stop that keeps the run's disk |
 | `vdisk-resize` | the volume group's name `now resolves to` the same UUID in another case, and the run's disk is kept |
-| `vios-backup` | the row `baseline compare (REST mappings)` or `final compare (REST mappings)` fails. After the final one the row `backup kept: VIOS not proven at baseline` says that the run's backup stays |
+| `vios-backup` | the row `baseline compare (REST mappings)` or `final compare (REST mappings)` fails. After the final one the row `backup kept: VIOS not proven at baseline` says that the run's backup stays. Recovery then prints one line with two commands: see step 3 |
 | `vmedia`, `vmedia-core`, `vmedia-media-change` | `VIOS storage mappings differ from the baseline` |
 | `network` | a `network baseline compare` row fails, a cleanup stops with a manual recovery row, or recovery reports client adapters off their baseline |
-| `vios-ame-source`, `vios-boot-source` | only `SOURCE ONLY: stopped` or `SOURCE ONLY: held`. The reason is in the snapshots of the private output. A stop before the deletion leaves the run's VIOS in place |
-| `processor-sharing-weight` | the row `hmc_dlpar_proc (sharing case)` fails although the change was refused as expected |
+| `vios-ame-source`, `vios-boot-source` | only `SOURCE ONLY: stopped` or `SOURCE ONLY: held`. Compare the snapshots in the private output. If the second preflight stops at a changed baseline, it saves no snapshot: see step 1. A stop before the deletion leaves the run's VIOS in place |
 | `client-ethernet-update` | the output's `errors` say `ST69 phase stopped` before anything was sent, or its `result` is `observed_drift` after the change |
 | `vnic-creation-policy` | status `MANUAL_RECOVERY`. The `reason` in the private output names a target that is not `uniquely and consistently contained`, or a baseline that differs. The run's vNIC or fixture partition can stay in place |
 
 Check it before you change anything:
 
 1. Take the two values from the failed row, the results file or the private output. For a digest, compare
-   the snapshots that the preflight and the run saved.
+   the snapshots that the preflight and the run saved. Some tests stop before they save the
+   second value. Then read the same resource again without changing it. For
+   `vios-ame-source` and `vios-boot-source`, compare the last snapshot that the capture or
+   recovery saved. If only the second preflight stopped, a new first preflight, with its own
+   packet, its own window directory and no approved digest, saves one. If you cannot see
+   both values, treat the difference as real.
 2. Compare them again with the letter case of the UUIDs ignored. Names, numbers, slots and
    the rest of each link must be equal as they are.
 3. If nothing else differs, it is the same resource. That does not prove that the run
    created it. Remove what the test kept only with a command that the test or the recovery
    check printed for that purpose, after you confirm the run's marker. If a message says to
    inspect only, or there is no command, leave the resource and ask its owner.
+   For `vios-backup`, always keep the backup at first. If only letter case differs, do not run
+   the `rstviosbk … -r` part of the printed `clear with:` line: it restores the I/O
+   configuration and can restart the VIOS. Confirm two things in the HMC console: no restore is
+   running, and the VIOS's `lsmap -all` matches the run's baseline. The baseline is the first
+   row `hmc_run_command (lsmap -all)` in the results file. It holds at most 2000 characters, so
+   a longer listing is cut off there. If you cannot confirm both, leave the backup and stop.
+   Only after you confirm both, run the `rmviosbk` part, and only if it names the backup in
+   `artifacts.vios_backup_name` of the results file. The HMC can add `.tar.gz`. If anything else
+   differs, follow **Cleanup** in [The vios-backup arm](#the-vios-backup-arm).
 4. The recovery check can report the same difference again, and the run still counts as
    failed. Report the finding with both spellings redacted.
 5. If anything else differs, the difference is real. Follow the section above.
