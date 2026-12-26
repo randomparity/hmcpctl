@@ -35,6 +35,7 @@ from hmcpctl.operations.partition_creation import (
 )
 from hmcpctl.ssh.lpar import (
     DEFAULT_PROFILE_NAME,
+    CreateSubmissionError,
     CreationMemorySubmissionError,
     LayoutCreateSubmissionError,
     apply_lpar_profile_via_cli,
@@ -216,6 +217,9 @@ def _proves_no_create(exc: Exception) -> bool:
         # Both calls raise it only for a request they refuse to send.
         return True
     if isinstance(exc, HMCCLIError):
+        if exc.__cause__ is None:
+            # The record builder refused a value, unless a failed send hid its cause.
+            return not isinstance(exc, CreateSubmissionError)
         cause = getattr(exc.__cause__, "__cause__", None)
         if exc.remote_nonzero_completed:
             # A shell reports a command that a signal killed as 128 or more.

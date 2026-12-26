@@ -20,7 +20,7 @@ partition can appear after the journal says that it was not created.
 | REST create | the connection was never opened (`httpx.ConnectError`, `ConnectTimeout`) | no |
 | REST create | any other `HMCTransportError`; any other HTTP status; a success reply without a partition | unknown |
 | After a refused REST create, before `mksyscfg` | `ValueError` from local checks | refused, then nothing |
-| `mksyscfg` | `ValueError` from the command builder or the SSH settings | no |
+| `mksyscfg` | `ValueError` from local checks; `HMCCLIError` without a cause from the record builder | no |
 | `mksyscfg` | exit status 1 to 127 without a signal | refused |
 | `mksyscfg` | SSH login, host key or connection refused; key file or host name not found; unusable key | no |
 | `mksyscfg` | timeout, lost connection, no exit status, signal, exit status 128 or more | unknown |
@@ -35,9 +35,11 @@ physical-I/O path also replaces the CLI error with a plain `HMCError`.
 `creation/core.py` sends the create, so it keeps the evidence. `CreateAttempt.may_exist` starts
 true, because an attempt that says nothing proves nothing. `_create_and_stamp_lpar` clears it on
 entry. `CreateAttempt.sending()` wraps the REST and the `mksyscfg` send: it sets the field, and
-clears it again only for a `ValueError`, or an error that the table marks "refused" or "no". In
+clears it again only for an error that the table marks "refused" or "no". In
 both wrapped calls, a `ValueError` can only come before the send: the client and the transport
-turn later ones into `HMCError`. `create_lpar_via_cli` passes on `remote_nonzero_completed`, which
+turn later ones into `HMCError`. The record builder refuses a value, such as a name with a comma,
+with an `HMCCLIError` that has no cause. The native errors that hide their cause after a send are
+all `CreateSubmissionError`, so they stay unknown. `create_lpar_via_cli` passes on `remote_nonzero_completed`, which
 it drops today. A shell reports a command killed by a signal as 128 or more, so that is unknown.
 
 `_write_create` passes an attempt on the journaled route and, on an error, does the name lookup:

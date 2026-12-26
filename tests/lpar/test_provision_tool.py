@@ -75,6 +75,7 @@ from hmcpctl.operations.lpar.provisioning.core import (
 )
 from hmcpctl.server_tools.lpar.provision import delegated_tools, provision_handler
 from hmcpctl.ssh.affinity import MinimumAffinityPolicy
+from hmcpctl.ssh.lpar import CreateSubmissionError
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.tool_catalog import TOOL_SECURITY
 
@@ -2195,6 +2196,9 @@ _NOT_CREATED = [
     pytest.param({"connect": FileNotFoundError("key")}, id="ssh-key-file"),
     # The mksyscfg fallback refuses an IBM i create without a console by itself.
     pytest.param({"partition_type": "OS400"}, id="refused-input"),
+    # The record builder refuses a comma with an HMCCLIError, before any command.
+    pytest.param({"name": "web,01"}, id="refused-name"),
+    pytest.param({"name": "web,01", **_IBMI}, id="native-refused-name"),
 ]
 _UNKNOWN = [
     pytest.param({"rest": httpx.ReadTimeout("slow")}, id="rest-timeout"),
@@ -2269,15 +2273,15 @@ def test_a_tls_mismatch_in_the_lookup_is_reported_as_itself(monkeypatch, mock_hm
     assert operation.warnings[0].startswith("HMCTLSFingerprintError")
 
 
-def test_a_command_builder_refusal_is_not_applied(monkeypatch, mock_hmc):
+def test_a_submission_error_without_a_cause_stays_uncertain(monkeypatch, mock_hmc):
     monkeypatch.setattr(
         "hmcpctl.operations.lpar.creation.core.create_lpar_via_cli",
-        AsyncMock(side_effect=ValueError("refused before any command")),
+        AsyncMock(side_effect=CreateSubmissionError("outcome unknown")),
     )
 
     operation = _failed_create(monkeypatch, mock_hmc)
 
-    assert _create_status(operation) == [("create", "not_applied")]
+    assert _create_status(operation) == [("create", "uncertain")]
 
 
 def test_a_failed_read_before_the_create_is_not_applied(monkeypatch, mock_hmc):
