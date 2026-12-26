@@ -681,6 +681,20 @@ async def test_finite_matrix_has_no_unrelated_effects(target):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("vios", [False, True])
+async def test_a_detail_reply_for_another_partition_is_refused(target, vios):
+    target.lpar = target.vios = True
+    target.name = target.vname = "fresh"
+    identity = VIOS if vios else LPAR
+    await target.arm._identity(target.hmc, SYSTEM, identity, "fresh", vios=vios)
+    method = "get_vios" if vios else "get_logical_partition"
+    detail = await getattr(target.hmc, method)(identity)
+    setattr(target.hmc, method, AsyncMock(return_value={**detail, "UUID": OLD}))
+    with pytest.raises(ValueError, match="identity unconfirmed"):
+        await target.arm._identity(target.hmc, SYSTEM, identity, "fresh", vios=vios)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["lpar", "vios"])
 async def test_ambiguous_uuid_case_pair_refuses_the_deletion(target, kind):
     method = "list_vios" if kind == "vios" else "list_logical_partitions"

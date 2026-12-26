@@ -642,7 +642,7 @@ async def test_a_renamed_leftover_in_another_letter_case_is_not_gone(native_targ
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["", "residual", "pair", "other-system"])
+@pytest.mark.parametrize("fault", ["", "residual", "pair", "malformed", "other-system"])
 async def test_recovery_ignores_only_the_letter_case_of_uuids(
     native_target, monkeypatch, fault
 ):
@@ -658,6 +658,8 @@ async def test_recovery_ignores_only_the_letter_case_of_uuids(
     leftover = {"renamed": FRESH.upper()} if fault in {"residual", "pair"} else {}
     if fault == "pair":
         leftover["second"] = FRESH
+    if fault == "malformed":
+        leftover["second"] = "not-a-uuid"
 
     async def call(tool, **args):
         if tool == "hmc_get_system":
@@ -677,7 +679,7 @@ async def test_recovery_ignores_only_the_letter_case_of_uuids(
         return "PASS", "10.0" if "proc" in args["cmd"] else "8192,256"
 
     inputs = recovery.CreationMemoryInputs(SYSTEM, j)
-    if fault in {"pair", "other-system"}:
+    if fault in {"pair", "malformed", "other-system"}:
         with pytest.raises(StateUnreadable):
             await recovery.check_creation_memory(call, inputs)
         return
@@ -957,6 +959,22 @@ async def test_raw_partition_inventory_requires_complete_unique_typed_atom(
     e.hmc._get = AsyncMock(return_value=raw)
     with pytest.raises(ValueError):
         await e.arm._feed(e.hmc, SYSTEM, "LogicalPartition")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("controller", [False, True])
+async def test_a_detail_reply_for_another_partition_is_refused(
+    native_target, controller
+):
+    e = native_target
+    other = xml_entry(PRIMARY, "other", "LogicalPartition")
+    e.hmc._get = AsyncMock(return_value=feed([other]))
+    journal = {"kind": "LogicalPartition", "system_uuid": SYSTEM, "uuid": FRESH}
+    with pytest.raises(ValueError, match="identity differs"):
+        if controller:
+            await e.arm._oracle(e.hmc, journal, controller=True)
+        else:
+            await e.arm._feed(e.hmc, SYSTEM, "LogicalPartition", FRESH)
 
 
 @pytest.mark.asyncio

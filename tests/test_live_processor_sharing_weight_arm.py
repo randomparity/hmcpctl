@@ -88,7 +88,7 @@ def target(monkeypatch):
         env.events.append("contained")
         if env.fault == "ambiguous":
             return [{"UUID": UUID}, {"UUID": UUID.upper()}]
-        return [] if env.fault == "containment" else [{"UUID": UUID}]
+        return [{"UUID": OTHER if env.fault == "containment" else UUID}]
 
     async def create(system, document):
         assert system == SYSTEM
