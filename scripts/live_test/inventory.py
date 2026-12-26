@@ -81,33 +81,37 @@ def core_partitions_match(
 
 
 async def _capture_lpar_properties(client: Client, state: RunState) -> None:
+    from .arms.vmedia import record_partition  # The media arm imports this module.
+
     config = state.config
     artifacts = state.artifacts
     # 1. Basic LPAR info
-    if state.group == ROUND2_CORE:
-        st, data = await state.call(
-            client,
-            "hmc_get_lpar",
-            lpar_name_or_uuid=config.lp3_name,
-            system_name_or_uuid=config.system_name,
-        )
-    else:
-        st, data = await state.call(
-            client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
-        )
+    # A restored entry can be that of a partition on another system.
+    artifacts.lp3_baseline.pop("lpars", None)
+    st, data = await state.call(
+        client,
+        "hmc_get_lpar",
+        lpar_name_or_uuid=config.lp3_name,
+        system_name_or_uuid=config.system_name,
+    )
     state.record(0, "hmc_get_lpar (baseline)", st, data)
+    found = None
     if st == "PASS" and isinstance(data, dict):
-        artifacts.lp3_uuid = (
+        found = (
             core_partition_uuid(data, config.lp3_name)
             if state.group == ROUND2_CORE
             else data.get("uuid") or data.get("UUID")
         )
         artifacts.lp3_baseline["lpars"] = data
+    record_partition(state, found)
 
     if state.group != ROUND2_CORE:
         # 2. Composite summary
         st, data = await state.call(
-            client, "hmc_lpar_summary", lpar_name_or_uuid=config.lp3_name
+            client,
+            "hmc_lpar_summary",
+            lpar_name_or_uuid=config.lp3_name,
+            system_name_or_uuid=config.system_name,
         )
         state.record(0, "hmc_lpar_summary (baseline)", st, data)
         if st == "PASS":
@@ -167,6 +171,7 @@ async def _capture_adapter_topology(client: Client, state: RunState) -> None:
         "hmc_list_adapters",
         lpar_name_or_uuid=config.lp3_name,
         adapter_type="ClientNetworkAdapter",
+        system_name_or_uuid=config.system_name,
     )
     state.record(0, "hmc_list_adapters CNA (baseline)", st, data)
     if st == "PASS":
@@ -179,6 +184,7 @@ async def _capture_adapter_topology(client: Client, state: RunState) -> None:
         "hmc_list_adapters",
         lpar_name_or_uuid=config.lp3_name,
         adapter_type="VirtualSCSIClientAdapter",
+        system_name_or_uuid=config.system_name,
     )
     state.record(0, "hmc_list_adapters vSCSI (baseline)", st, data)
     if st == "PASS":
@@ -204,24 +210,14 @@ def _capture_cna_identifiers(data: object, baseline: dict[str, object]) -> None:
 
 
 async def _capture_vios_identity(client: Client, state: RunState) -> None:
-    config = state.config
-    artifacts = state.artifacts
+    from .arms.vmedia import record_vios  # The media arm imports this module.
+
     # 8. VIOS — capture UUID and numeric PartitionID scoped to our managed system
     st, data = await state.call(
-        client, "hmc_list_vios", system_name_or_uuid=config.system_name
+        client, "hmc_list_vios", system_name_or_uuid=state.config.system_name
     )
-    state.record(0, "hmc_list_vios (baseline)", st, data)
-    if st == "PASS":
-        for e in entries(data):
-            resource = get_resource(e)
-            uuid = e.get("UUID") or e.get("uuid")
-            pid = resource.get("PartitionID") or resource.get("partition_id")
-            if uuid:
-                artifacts.vios_uuid = cast(str, uuid)
-                artifacts.vios_partition_id = (
-                    int(cast(str | int, pid)) if pid is not None else None
-                )
-                break
+    why = await record_vios(client, state, st, data)
+    state.record(0, "hmc_list_vios (baseline)", st, data, why or "")
 
 
 async def _capture_lpar_cli_dump(client: Client, state: RunState) -> None:

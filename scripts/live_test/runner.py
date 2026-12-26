@@ -1445,9 +1445,6 @@ async def _execute_run(
             break
 
     full_storage = group == "storage" and subtask_filter is None
-    if full_storage:
-        # A failed ST0 refresh must not leave a previous run's UUID in force.
-        state.artifacts.lp3_uuid = None
 
     def write_results(partial: bool) -> None:
         evidence.write_results(
@@ -1524,6 +1521,10 @@ async def _execute_run(
                     ):
                         stopped_early = n != tasks[-1]
                         break
+    except vmedia.RecordedTargetConflict as conflict:
+        # Nothing was changed, so the earlier file must stay as it is.
+        print(f"❌ {conflict}")
+        return 1
     except BaseException as error:
         # An interrupted run is the one whose operator needs the ST0 baseline and
         # the run marker to restore by hand, so persist what was gathered before
