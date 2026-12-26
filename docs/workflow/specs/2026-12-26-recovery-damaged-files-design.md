@@ -7,7 +7,7 @@ did not look for (#2516).
 
 ## Scope
 
-The present checks grow; none is added.
+The present checks grow.
 
 - `pcie.custody_problem`: a `pcie_*` artifact that is neither text nor null is damage in any file, and
   is never used as a name or slot. A recorded marker or a row that only a slot run writes makes
