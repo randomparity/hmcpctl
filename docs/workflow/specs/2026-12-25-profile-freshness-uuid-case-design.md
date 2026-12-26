@@ -62,9 +62,11 @@ partition whose `PartitionUUID` is malformed or differs from its entry.
     only in case are still refused by the inventory checks.
   - The `system-profiles` live test saves the output of `_stable` in its private results. That
     output already held keys, and its comparison already ignores case.
-  - After a write or a copy, `core.py` compares whole profiles or the `AtomID` as text and can
-    report a difference that is only letter case. The issue names only the check for a changed
-    profile. No issue owns this; it is reported as a follow-up.
+  - After a write or a copy, `core.py` compares whole profiles or the `AtomID` as text. A
+    difference that is only letter case can still be reported as drift after an update or a
+    default change, and can stop a force-save after its recovery copy was made. The issue
+    names only the check for a changed profile. No issue owns this; it is reported as a
+    follow-up.
 - Covered elsewhere: the live tests' comparisons (#2381, #2382, #2383) and hardware runs (#2279).
 
 ## Success
