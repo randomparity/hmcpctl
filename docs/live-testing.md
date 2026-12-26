@@ -1077,6 +1077,14 @@ The former `vmedia` group and the bare `scripts/live_vmedia.py` command are gone
   rerun replaced it; when it is clean, move aside the files the row names. Recovery always
   exits 2 for a file that names no VIOS. If that file names media, look for them on every
   VIOS by hand; if a first run was refused, nothing was written.
+- **Recorded targets.** Subtasks 0 and 1 record the VIOS by the same rule in every arm, and read
+  the test partition on the configured system (#2532). When no single VIOS follows, they
+  record none: the note of `hmc_list_vios (baseline)` or the row `recorded VIOS` says why, and
+  the steps that need a VIOS are skipped or fail. Subtask 0 also replaces what a saved file
+  recorded. If that file names something left, and the VIOS or partition found is another one or
+  none, also after a failed read, the run stops with exit 1 before any change and writes no
+  results file. Its message names what is left and where. Run recovery on the file of the run
+  that made it: a CLEAN result for a file that only copied the record proves nothing.
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
   subtasks 17 and 22 delete it again. It reads that group once more right before the create, and
@@ -1237,7 +1245,7 @@ Fixtures taken from that corpus follow `tests/fixtures/live/README.md`, and
 
 The storage arm verifies the volume-group, virtual-disk, mapping and cluster
 reads and the disk lifecycle (#1348). Subtask 0 resolves the VIOS and the test
-partition. Subtask 3 reads the inventory before the disk and scratch group cycles.
+partition as described under *Recorded targets* of the virtual media arm. Subtask 3 reads the inventory before the disk and scratch group cycles.
 
 - **Inventory (subtask 3).** The volume-group listing is compared with the VIOS's
   own `lsvg`. Clusters and shared storage pools are promoted only when the HMC

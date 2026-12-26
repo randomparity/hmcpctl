@@ -2,6 +2,8 @@
 
 ## Status
 
+> **Partially superseded by [0557](0557-provision-create-completion.md)** (2026-12-26): a create that finds no partition by name is `not_applied` only when its refusal is proven.
+
 > **Partially superseded by [0346](0346-conservative-name-addressed-profile-save-recovery.md)** (2026-11-10): name-addressed profile-save absence and replay.
 
 > **Partially superseded by [0319](0319-provision-mounts-installer-media-before-the-profile-save.md)** (2026-11-03)

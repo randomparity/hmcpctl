@@ -14,6 +14,7 @@ from ..inventory import ROUND2_CORE, core_partition_uuid
 from ..observation import Assertion
 from ..results import entries, field, same_resource
 from ..results import resource as get_resource
+from .vmedia import record_partition, record_vios
 
 if TYPE_CHECKING:
     from live_test.runner import RunState
@@ -217,23 +218,19 @@ async def _discover_partitions(client: Client, state: RunState) -> None:
         data=data,
     )
 
+    st, data = await state.call(
+        client,
+        "hmc_get_lpar",
+        lpar_name_or_uuid=config.lp3_name,
+        system_name_or_uuid=config.system_name,
+    )
+    lpar_uuid = None
     if state.group == ROUND2_CORE:
-        st, data = await state.call(
-            client,
-            "hmc_get_lpar",
-            lpar_name_or_uuid=config.lp3_name,
-            system_name_or_uuid=config.system_name,
-        )
         lpar_uuid = core_partition_uuid(data, config.lp3_name) if st == "PASS" else None
         if not same_resource(lpar_uuid, artifacts.lp3_uuid):
             lpar_uuid = None
-    else:
-        st, data = await state.call(
-            client, "hmc_get_lpar", lpar_name_or_uuid=config.lp3_name
-        )
-        lpar_uuid = None
-        if st == "PASS" and isinstance(data, dict):
-            lpar_uuid = data.get("uuid") or data.get("UUID")
+    elif st == "PASS" and isinstance(data, dict):
+        lpar_uuid = data.get("uuid") or data.get("UUID")
     state.record_verified(
         1,
         "hmc_get_lpar",
@@ -246,7 +243,7 @@ async def _discover_partitions(client: Client, state: RunState) -> None:
         data=data,
     )
     if lpar_uuid and not artifacts.lp3_uuid:
-        artifacts.lp3_uuid = lpar_uuid
+        record_partition(state, lpar_uuid)
 
 
 async def _discover_vios(client: Client, state: RunState) -> None:
@@ -256,37 +253,24 @@ async def _discover_vios(client: Client, state: RunState) -> None:
     st, data = await state.call(
         client, "hmc_list_vios", system_name_or_uuid=config.system_name
     )
-    vios_uuid = None
-    vios_partition_id = None
-    if st == "PASS":
-        for e in entries(data):
-            resource = get_resource(e)
-            uuid = e.get("UUID") or e.get("uuid")
-            pid = resource.get("PartitionID") or resource.get("partition_id")
-            if isinstance(uuid, str) and uuid:
-                if pid is not None and not isinstance(pid, str | int):
-                    raise TypeError(
-                        f"hmc_list_vios entry {uuid} has a PartitionID of type "
-                        f"{type(pid).__name__}; expected a string or integer"
-                    )
-                vios_uuid = uuid
-                vios_partition_id = int(pid) if pid is not None else None
-                break
+    listed = entries(data) if st == "PASS" else []
+    identified = any(
+        isinstance(uuid := e.get("UUID") or e.get("uuid"), str) and uuid for e in listed
+    )
     state.record_verified(
         1,
         "hmc_list_vios",
         operation="vios.list",
         scenario="st1-vios-inventory",
         assertions=[
-            Assertion("vios-list-non-empty", bool(st == "PASS" and entries(data))),
-            Assertion("vios-uuid-present", bool(vios_uuid)),
+            Assertion("vios-list-non-empty", bool(listed)),
+            Assertion("vios-uuid-present", identified),
         ],
         cleanup="not-required",
         data=data,
     )
-    if vios_uuid and not artifacts.vios_uuid:
-        artifacts.vios_uuid = vios_uuid
-        artifacts.vios_partition_id = vios_partition_id
+    if not artifacts.vios_uuid and (why := await record_vios(client, state, st, data)):
+        state.skip(1, "recorded VIOS", why)
     print(
         f"  VIOS UUID: {artifacts.vios_uuid}  PartitionID: {artifacts.vios_partition_id}"
     )
@@ -415,7 +399,10 @@ async def _record_inventory_summaries(client: Client, state: RunState) -> None:
     )
 
     st, data = await state.call(
-        client, "hmc_lpar_summary", lpar_name_or_uuid=config.lp3_name
+        client,
+        "hmc_lpar_summary",
+        lpar_name_or_uuid=config.lp3_name,
+        system_name_or_uuid=config.system_name,
     )
     has_lpar_summary = (
         st == "PASS"

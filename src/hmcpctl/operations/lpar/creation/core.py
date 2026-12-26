@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+import socket
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple, NoReturn
+
+import asyncssh
+import httpx
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar_io import SriovLogicalPortAssignment
@@ -30,6 +35,7 @@ from hmcpctl.operations.partition_creation import (
 )
 from hmcpctl.ssh.lpar import (
     DEFAULT_PROFILE_NAME,
+    CreateSubmissionError,
     CreationMemorySubmissionError,
     LayoutCreateSubmissionError,
     apply_lpar_profile_via_cli,
@@ -193,6 +199,62 @@ def _rest_create_refused(exc: HMCError) -> bool:
     )
 
 
+# Failures that come before the create can be sent, by the library error behind them.
+_REST_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout)
+_SSH_NOT_SENT = (
+    asyncssh.PermissionDenied,
+    asyncssh.HostKeyNotVerifiable,
+    asyncssh.KeyImportError,
+    ConnectionRefusedError,
+    FileNotFoundError,
+    socket.gaierror,
+)
+
+
+def _proves_no_create(exc: Exception) -> bool:
+    """Whether an error of a call that sends a create proves none took effect (ADR 0557)."""
+    if isinstance(exc, ValueError):
+        # Both calls raise it only for a request they refuse to send.
+        return True
+    if isinstance(exc, HMCCLIError):
+        if exc.__cause__ is None:
+            # The record builder refused a value, unless a failed send hid its cause.
+            return not isinstance(exc, CreateSubmissionError)
+        cause = getattr(exc.__cause__, "__cause__", None)
+        if exc.remote_nonzero_completed:
+            # A shell reports a command that a signal killed as 128 or more.
+            return isinstance(cause, asyncssh.ProcessError) and cause.exit_status < 128
+        return isinstance(cause, _SSH_NOT_SENT)
+    if not isinstance(exc, HMCError):
+        return False
+    status = exc.status_code or 0
+    return (
+        isinstance(exc.__cause__, _REST_NOT_SENT)
+        or 400 <= status < 500
+        or (status == 500 and "<Message>REST0126" in (exc.body or ""))
+    )
+
+
+@dataclass
+class CreateAttempt:
+    """Whether the partition may exist after a create raised (ADR 0557).
+
+    The error alone cannot say: a timed-out read before the create and a timed-out
+    create have the same type. An attempt that reports nothing may have created it.
+    """
+
+    may_exist: bool = True
+
+    @contextmanager
+    def sending(self) -> Generator[None]:
+        self.may_exist = True
+        try:
+            yield
+        except Exception as exc:
+            self.may_exist = not _proves_no_create(exc)
+            raise
+
+
 # A V10R3 REST create writes default_profile and a current configuration, and the
 # partition activates without an apply (#1164).
 _REST_CREATE_CONFIGURED = (
@@ -228,6 +290,7 @@ async def _create_via_cli(
     memory_admission: CreationMemoryAdmission | None = None,
     start_admission: StartAdmission | None = None,
     evidence: CreationEvidence | None = None,
+    attempt: CreateAttempt | None = None,
 ) -> _CreationSubmission:
     """Create with ``mksyscfg``, apply its profile, and read the partition back.
 
@@ -253,7 +316,8 @@ async def _create_via_cli(
         await recheck_start_controllers(hmc, start_admission)
         spec = replace(spec, start_settings=start_admission.settings)
     try:
-        await create_lpar_via_cli(hmc.config, system_name, spec)
+        with (attempt or CreateAttempt()).sending():
+            await create_lpar_via_cli(hmc.config, system_name, spec)
     except CreationMemorySubmissionError as error:
         assert memory_admission is not None
         await _raise_creation_memory_failure(hmc, memory_admission, error)
@@ -487,14 +551,17 @@ async def _create_and_stamp_lpar(
     *,
     preflight_assignments: LparPcieAssignments | None = None,
     evidence: CreationEvidence | None = None,
+    attempt: CreateAttempt | None = None,
 ) -> _CreationCompletion:
+    attempt = attempt or CreateAttempt()
+    attempt.may_exist = False
     validate_lpar_creation(creation)
     inputs = _CreationFeatureInputs(creation.to_native_spec(), creation.apply_profile)
     features = await _admit_lpar_creation(
         hmc, system_name_or_uuid, creation, inputs, preflight_assignments, evidence
     )
     submission = await _submit_lpar_creation(
-        hmc, system_name_or_uuid, creation, features, evidence
+        hmc, system_name_or_uuid, creation, features, evidence, attempt=attempt
     )
     return await _complete_lpar_creation(
         hmc,
@@ -582,6 +649,8 @@ async def _submit_lpar_creation(
     creation: LparCreation,
     features: _CreationFeatureCoordinator,
     evidence: CreationEvidence | None = None,
+    *,
+    attempt: CreateAttempt,
 ) -> _CreationSubmission:
     """Select native creation or REST with only the established refusal fallback."""
     system_uuid = features.system_uuid
@@ -616,6 +685,7 @@ async def _submit_lpar_creation(
             defer_apply=defer_apply,
             native_readback=native_readback,
             evidence=evidence,
+            attempt=attempt,
         )
     document = build_lpar_document(
         name=creation.name,
@@ -626,14 +696,15 @@ async def _submit_lpar_creation(
         max_virtual_slots=creation.max_virtual_slots,
     )
     try:
-        if evidence is None:
-            created_lpar = await hmc.create_logical_partition(system_uuid, document)
-        else:
-            created_lpar = await evidence.submit(
-                hmc, system_uuid, document, creation.name
-            )
-            if created_lpar:
-                evidence.uuid = created_lpar["UUID"]
+        with attempt.sending():
+            if evidence is None:
+                created_lpar = await hmc.create_logical_partition(system_uuid, document)
+            else:
+                created_lpar = await evidence.submit(
+                    hmc, system_uuid, document, creation.name
+                )
+        if evidence is not None and created_lpar:
+            evidence.uuid = created_lpar["UUID"]
     except HMCError as exc:
         if not _rest_create_refused(exc):
             raise
@@ -650,6 +721,7 @@ async def _submit_lpar_creation(
             defer_apply=defer_apply,
             native_readback=native_readback,
             evidence=evidence,
+            attempt=attempt,
         )
     if creation.apply_profile is True:
         apply_step = WorkflowStep("apply_profile", "skipped", _REST_CREATE_CONFIGURED)
@@ -667,6 +739,7 @@ async def _submit_native_creation(
     defer_apply: bool,
     native_readback: bool,
     evidence: CreationEvidence | None,
+    attempt: CreateAttempt,
 ) -> _CreationSubmission:
     """Preserve feature-specific ambiguous-submission diagnostics and causes."""
     role_requested = roles_requested(creation.settings)
@@ -684,6 +757,7 @@ async def _submit_native_creation(
             defer_apply=defer_apply,
             native_readback=native_readback,
             evidence=evidence,
+            attempt=attempt,
             controller_mode=features.controller_mode,
             memory_admission=features.memory_admission,
             start_admission=features.start_admission,
