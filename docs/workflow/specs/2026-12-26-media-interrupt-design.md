@@ -61,8 +61,9 @@ Files from before #2527 have no mark, and their rows decide as today.
 
 ## Text
 
-The preflight text of `vmedia-repository` says that subtask 22 also removes a medium and mapping
-that a restored earlier file names, and that it writes no boot order of another file. The guide
+The preflight text of both groups says that subtask 22 also removes a medium and mapping that a
+restored earlier file names, and that of `vmedia-repository` says that a boot order is written only
+when the run's own file saved one. The guide
 says that an interrupted delete leaves an unconfirmed repository and which rows of the copy show
 it, that a boot order is restored only from its own file and holds back the boot test only there,
 that the operator compares it with the present one first, and that saved files are moved aside

@@ -476,7 +476,9 @@ def test_the_repository_verdict_names_each_change_it_makes(
     output = capsys.readouterr().out
     assert "RUNNABLE" in output
     assert "only when the VIOS has none" in " ".join(output.split())
-    assert "no medium, mapping, boot order or power state" in output
+    # #2560. Subtask 22 also acts on what a restored file names.
+    assert "a medium of an earlier run, and its mapping" in " ".join(output.split())
+    assert "a boot order only when" in " ".join(output.split())
 
 
 def test_the_vmedia_media_change_verdict_names_each_change_it_makes(

@@ -284,11 +284,16 @@ def _repository_claim(
     """Whether the repository is the run's, and the group where one may be.
 
     This alone decides ownership. A file from before #2527 has no pending record, so its
-    rows must prove the claim. An empty group is one that the file does not name.
+    rows must prove the claim. An empty group is one that the file does not name. A claim
+    that names no group, or stands beside a pending mark, proves nothing.
     """
-    created = artifacts.get("vmedia_repo_created")
     if "vmedia_repo_pending" in artifacts:
-        return created is True, artifacts["vmedia_repo_pending"]
+        pending = artifacts["vmedia_repo_pending"]
+        if artifacts.get("vmedia_repo_created") is not True or pending is not None:
+            return False, pending
+        group = artifacts.get("vmedia_vg_uuid")
+        named = isinstance(group, str) and group.strip()
+        return (True, None) if named else (False, "")
     state, group = older_repository(artifacts, _media_rows(document))
     proven = state == "made" and not damaged
     return proven, None if proven else group
@@ -302,7 +307,7 @@ def _unreadable_claims(record: dict[str, Any]) -> bool:
     return (
         type(created) is not bool
         or not (group is None or isinstance(group, str) and group.strip())
-        or (created and group is None)
+        or (created and (group is None or pending is not None))
         # "" is the mark of an older file that names no group.
         or not (pending in (None, "") or isinstance(pending, str) and pending.strip())
         or type(record.get("vmedia_powered_on")) is not bool
@@ -791,7 +796,7 @@ async def _repository_unconfirmed(call, inputs: LparResidueInputs) -> Finding | 
         "media repository unconfirmed",
         f"volume group {vg} on VIOS {vios} has a media repository, and the file does not "
         "show that it is the run's. A create that failed or was interrupted may have made "
-        "it, or it was made after the run",
+        "it, an interrupted delete may have left it, or it was made after the run",
         f"hmcpctl storage list-optical-media {_q(vios)} --vg {_q(vg)} "
         f"--system {_q(inputs.system_name)}; find out who made it before you delete it",
     )

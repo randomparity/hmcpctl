@@ -2365,6 +2365,8 @@ def test_a_damaged_file_of_a_split_media_group_is_never_clean(
                 {"vmedia_repo_created": 1},
                 {"vmedia_repo_created": True},  # It names no group.
                 {"vmedia_repo_created": True, "vmedia_vg_uuid": 7},
+                {"vmedia_repo_created": True, "vmedia_vg_uuid": " "},
+                _CLAIM | {"vmedia_repo_pending": _VG},
                 {"vmedia_repo_pending": " "},
                 {"vmedia_repo_pending": 7},
                 {"vmedia_powered_on": None},
@@ -2380,6 +2382,7 @@ def test_a_damaged_file_of_a_split_media_group_is_never_clean(
         )
         out = capsys.readouterr().out
         assert "file is damaged" in out and "CLEAN" not in out, sections
+        assert "delete-media-repo" not in out, sections
 
 
 @pytest.mark.parametrize("subtasks", [[16, 17, 22], [2]])
@@ -2531,12 +2534,15 @@ def test_a_damaged_record_outside_the_media_groups_is_never_clean(
     for change in (
         {"vmedia_repo_created": 1},
         {"vmedia_repo_created": None},
+        {"vmedia_repo_created": True},  # It names no group.
+        _CLAIM | {"vmedia_repo_pending": _VG},
         {"vmedia_repo_pending": 7},
         {"vmedia_powered_on": "true"},
         {"vmedia_orig_boot_order": [7]},
     ):
         code, out = recovered(whole | change)
         assert code == 2 and "power is damaged" in out and "CLEAN" not in out, change
+        assert "delete-media-repo" not in out, change
     del whole["vmedia_repo_pending"]
     assert recovered(whole)[0] == 2
 

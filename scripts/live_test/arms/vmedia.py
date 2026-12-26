@@ -122,6 +122,7 @@ def _owns_repository(state: RunState) -> bool:
     vg = configured_vg_uuid(state)
     return (
         state.artifacts.vmedia_repo_created
+        and state.artifacts.vmedia_repo_pending is None
         and vg is not None
         and state.artifacts.vmedia_vg_uuid == vg
     )
@@ -135,8 +136,8 @@ def _pending_note(state: RunState, why: str) -> str:
         f"MANUAL RECOVERY REQUIRED: {why}. A repository in volume group "
         f"{group} may be the run's, and subtask 22 does not delete "
         "it. Find out who made it. If a run of this arm did, delete its media and then the "
-        "repository by hand (storage delete-media, storage delete-media-repo). Then "
-        f"{_MOVE_ASIDE}. List its media first "
+        "repository by hand (storage delete-media, storage delete-media-repo). After subtask "
+        f"22 and the last recovery check, {_MOVE_ASIDE}. List its media first "
         f"(hmcpctl storage list-optical-media {shlex.quote(str(artifacts.vios_uuid))} --vg "
         f"{shlex.quote(group)} --system "
         f"{shlex.quote(state.config.system_name)})"
@@ -534,11 +535,12 @@ def _settle_restored_claim(state: RunState, holders: list[tuple[str, object]]) -
     """Turn what a restored file claims into a pending mark, or drop it.
 
     A repository found before this run's own create is never the run's. The mark stays on
-    the group that the file named, and only while that group holds a repository.
+    the group that the file named, and only while that group holds a repository. A mark that
+    the file already has wins over its claim.
     """
     artifacts = state.artifacts
     recorded = artifacts.vmedia_repo_pending
-    if artifacts.vmedia_repo_created:
+    if artifacts.vmedia_repo_created and recorded is None:
         recorded = artifacts.vmedia_vg_uuid or ""
     if recorded == "":
         # An older file could name no group.
@@ -785,17 +787,34 @@ _ST17_ROWS = (
 ) = _ST17_ROWS
 
 
+def _before_delete(state: RunState, vg: str) -> None:
+    """Leave the repository pending, also on disk, until the end of its delete is known.
+
+    A run that stops before that cannot tell whether a repository found later is its own.
+    """
+    state.artifacts.vmedia_repo_created = False
+    state.artifacts.vmedia_repo_pending = vg
+    if state.checkpoint is not None:
+        state.checkpoint()
+
+
+def _after_delete(state: RunState, *, gone: bool) -> None:
+    state.artifacts.vmedia_repo_created = not gone
+    state.artifacts.vmedia_repo_pending = None
+
+
 async def _cycle_repository(client: Client, state: RunState, vg: str) -> str | None:
     """Replace the run's repository with a small one and back; why it stopped, or None."""
     config, artifacts = state.config, state.artifacts
     vios = artifacts.vios_uuid
+    _before_delete(state, vg)
     st, data = await state.call(
         client, "hmc_delete_media_repository", vios_name_or_uuid=vios, vg_uuid=vg
     )
+    _after_delete(state, gone=st == "PASS")
     state.record(17, _DELETE_MAIN, st, data)
     if st != "PASS":
         return "the main repository was not deleted"
-    artifacts.vmedia_repo_created = False
     size = config.vmedia_short_repository_size_mib
     if not await _create_repository(client, state, 17, _CREATE_SMALL, vg, size):
         return "the small repository was not created"
@@ -804,15 +823,18 @@ async def _cycle_repository(client: Client, state: RunState, vg: str) -> str | N
         client, "hmc_list_optical_media", vios_name_or_uuid=vios, vg_uuid=vg
     )
     state.record(17, _LIST_SMALL, st, data)
+    _before_delete(state, vg)
     st, data = await state.call(
         client, "hmc_delete_media_repository", vios_name_or_uuid=vios, vg_uuid=vg
     )
     state.record(17, _DELETE_SMALL, st, data)
     if st != "PASS":
+        _after_delete(state, gone=False)
         return "the small repository was not deleted"
-    if not await _repository_reads(client, state, 17, _READ_GONE, vg, present=False):
+    gone = await _repository_reads(client, state, 17, _READ_GONE, vg, present=False)
+    _after_delete(state, gone=gone)
+    if not gone:
         return "the small repository may still be there"
-    artifacts.vmedia_repo_created = False
     size = config.vmedia_repository_size_mib
     if not await _create_repository(client, state, 17, _RESTORE, vg, size):
         return "the main repository was not restored"
@@ -2274,6 +2296,7 @@ async def _remove_repository(
     client: Client, state: RunState, vios: str, vg: str
 ) -> None:
     """Remove the repository this run created and confirm its absence."""
+    _before_delete(state, vg)
     st, data = await state.call(
         client,
         "hmc_delete_media_repository",
@@ -2288,8 +2311,8 @@ async def _remove_repository(
         data,
         [_REPOSITORY_ALREADY_GONE],
     )
-    if await _repository_reads(client, state, 22, _READ_GONE, vg, present=False):
-        state.artifacts.vmedia_repo_created = False
+    gone = await _repository_reads(client, state, 22, _READ_GONE, vg, present=False)
+    _after_delete(state, gone=gone)
 
 
 def _kept_reason(state: RunState) -> str:

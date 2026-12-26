@@ -1644,14 +1644,14 @@ async def test_a_failed_cleanup_keeps_the_record(arm, monkeypatch, failing):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cause", ["targets", "repository"])
+@pytest.mark.parametrize("cause", ["targets", "repository", "unclaimed"])
 async def test_a_failed_st16_keeps_the_group_of_recorded_media(arm, cause):
     """The group is for ST22; restored ownership of the repository is not acted on."""
     state, hmc = arm
     hmc.repository_vg = hmc.configured_vg
     hmc.media.clear()
     _left_behind(state, hmc, group=hmc.configured_vg)
-    state.artifacts.vmedia_repo_created = True
+    state.artifacts.vmedia_repo_created = claimed = cause != "unclaimed"
     state.artifacts.vg_uuid = hmc.configured_vg
     state.artifacts.vdisk_vg_name = hmc.configured_name
     if cause == "targets":
@@ -1668,7 +1668,7 @@ async def test_a_failed_st16_keeps_the_group_of_recorded_media(arm, cause):
 
     assert _mutations(hmc) == []
     assert state.artifacts.vmedia_vg_uuid == hmc.configured_vg
-    assert state.artifacts.vmedia_repo_created
+    assert state.artifacts.vmedia_repo_created is claimed
 
     await _run(state, 22)
 
@@ -1910,6 +1910,7 @@ def test_the_core_route_has_one_selection_and_fresh_results(tmp_path, monkeypatc
 
 REPOSITORY, BOOT = vmedia.REPOSITORY_GROUP, vmedia.BOOT_GROUP
 CREATE, DELETE = "hmc_create_media_repository", "hmc_delete_media_repository"
+READ = "hmc_get_media_repository"
 
 
 def _without_repository(hmc) -> None:
@@ -2214,12 +2215,19 @@ async def test_an_interrupted_st16_keeps_the_group_of_recorded_media(
         ({"vmedia_repo_created": True}, "could not be confirmed"),
         ({"vmedia_repo_pending": CONFIGURED_VG}, "may be the run's"),
         ({"vmedia_repo_pending": ""}, "<each volume group of the VIOS>"),
+        (
+            {"vmedia_repo_created": True, "vmedia_vg_uuid": CONFIGURED_VG}
+            | {"vmedia_repo_pending": CONFIGURED_VG},
+            "may be the run's",
+        ),
     ],
 )
 async def test_st22_says_why_it_kept_the_repository(arm, record, reason):
     state, hmc = arm
     hmc.repository_vg = CONFIGURED_VG
     state.artifacts.vios_uuid = VIOS
+    state.artifacts.vg_uuid = CONFIGURED_VG
+    state.artifacts.vdisk_vg_name = hmc.configured_name
     for name, value in record.items():
         setattr(state.artifacts, name, value)
 
@@ -2248,10 +2256,59 @@ def test_recovery_reads_an_interrupted_repository_change(
 
     code, report = _recovered(hmc, monkeypatch, results, capsys)
     assert code == 2 and "file is damaged" not in report
-    # Only a repository whose create returned PASS gets a delete command.
-    assert ("media repository left" in report) is (tool == DELETE and not done)
-    assert ("delete-media-repo" in report) is (tool == DELETE and not done)
-    assert ("media repository unconfirmed" in report) is (tool == CREATE and done)
+    # Either way the file cannot show whose repository a later reader finds.
+    assert "delete-media-repo" not in report
+    assert ("media repository unconfirmed" in report) is (done is (tool == CREATE))
+
+
+@pytest.mark.parametrize(
+    ("tool", "number"),
+    [(DELETE, 1), (DELETE, 2), (READ, 6), (DELETE, 3), (READ, 7)],
+)
+def test_a_stopped_delete_never_leads_to_the_delete_of_a_later_repository(
+    arm, monkeypatch, tmp_path, capsys, tool, number
+):
+    """#2560. The run stops in a delete that the HMC did, or before the read after it."""
+    state, hmc = arm
+    _without_repository(hmc)
+    _at_call(monkeypatch, hmc, tool, number, done=True)
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+    assert status == 130 and hmc.repository_vg is None
+    hmc.repository_vg = CONFIGURED_VG  # Someone else makes one.
+
+    for _ in range(2):
+        report = _recovered(hmc, monkeypatch, results, capsys)[1]
+        assert "media repository unconfirmed" in report
+        assert "delete-media-repo" not in report
+        _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
+        assert hmc.repository_vg == CONFIGURED_VG
+
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_the_file_holds_no_claim_when_a_delete_is_sent(
+    arm, monkeypatch, tmp_path, alone
+):
+    """#2560. A process that is killed in the call leaves the file as it is then."""
+    state, hmc = arm
+    _without_repository(hmc)
+    if alone:
+        _at_call(monkeypatch, hmc, READ, 4)
+        assert _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)[0] == 130
+    saved = []
+
+    async def call(_state, client, name, **kwargs):
+        if name == DELETE:
+            file = tmp_path / f"test-results-{REPOSITORY}.json"
+            record = json.loads(file.read_text())["artifacts"]
+            saved.append((record["vmedia_repo_created"], record["vmedia_repo_pending"]))
+        return await hmc.call(client, name, **kwargs)
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+    task = 22 if alone else None
+    status, _ = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, task)
+
+    assert status == 0 and hmc.repository_vg is None
+    assert saved == [(False, CONFIGURED_VG)] * (1 if alone else 3)
 
 
 @pytest.mark.parametrize("record", [{}, {"vmedia_repo_created": True}])
@@ -2296,13 +2353,19 @@ def test_a_boot_group_that_skips_its_boot_fails_without_a_failed_row(
     assert status == 1 and not [row for row in rows if row["status"] == "FAIL"]
 
 
-@pytest.mark.parametrize("task", [None, 22])
+@pytest.mark.parametrize(
+    ("task", "off_fails"), [(None, False), (22, False), (22, True)]
+)
 def test_a_later_run_on_the_file_keeps_the_running_partition(
-    with_iso, monkeypatch, tmp_path, capsys, task
+    with_iso, monkeypatch, tmp_path, capsys, task, off_fails
 ):
     state, hmc = with_iso
-    _at_call(monkeypatch, hmc, "hmc_power_on_lpar", 1, done=True)
-    assert _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)[0] == 130
+    if off_fails:
+        _at_call(monkeypatch, hmc, "hmc_power_off_lpar", 1, reply=UNREADABLE)
+    else:
+        _at_call(monkeypatch, hmc, "hmc_power_on_lpar", 1, done=True)
+    status = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)[0]
+    assert status == (1 if off_fails else 130)
 
     _, results = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT, task)
 
@@ -2318,7 +2381,7 @@ def test_a_claim_copied_from_another_file_never_deletes_a_repository(
 ):
     state, hmc = arm
     _without_repository(hmc)
-    _at_call(monkeypatch, hmc, DELETE, 1)
+    _at_call(monkeypatch, hmc, READ, 4)  # The create passed; its read is cancelled.
     _, made = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
     made.rename(tmp_path / "test-results-vmedia.json")
 
@@ -2333,6 +2396,66 @@ def test_a_claim_copied_from_another_file_never_deletes_a_repository(
     assert "delete-media-repo" not in report
     _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
     assert hmc.repository_vg == CONFIGURED_VG
+
+
+@pytest.mark.parametrize(("copied", "task"), [(False, 16), (True, 22)])
+def test_a_pending_mark_wins_over_a_claim_beside_it(
+    arm, monkeypatch, tmp_path, capsys, copied, task
+):
+    """#2560. The marked group would be lost if the claim replaced it."""
+    state, hmc = arm
+    _without_repository(hmc)
+    _at_call(monkeypatch, hmc, READ, 4)
+    _, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+    saved = json.loads(results.read_text())
+    assert saved["artifacts"]["vmedia_repo_created"]
+    saved["artifacts"]["vmedia_repo_pending"] = hmc.repository_vg = ROOTVG
+    results.write_text(json.dumps(saved))
+    if copied:
+        results.rename(tmp_path / "test-results-vmedia.json")
+
+    _, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, task)
+
+    report = _recovered(hmc, monkeypatch, results, capsys)[1]
+    assert "media repository unconfirmed" in report and f"--vg {ROOTVG}" in report
+
+
+@pytest.mark.parametrize(
+    ("group", "task"), [(REPOSITORY, None), (BOOT, None), (BOOT, 22)]
+)
+def test_a_boot_order_of_another_runs_file_is_named_and_never_written(
+    with_iso, monkeypatch, tmp_path, capsys, group, task
+):
+    """#2560. The operator chose a newer order after the run that saved this one."""
+    state, hmc = with_iso
+    media = dict(hmc.media)
+    hmc.boot_order = hmc.boot_order | {"pending_boot_string": BOOT_LAN}
+    _at_call(monkeypatch, hmc, "hmc_set_lpar_boot_order", 1, done=True)
+    _, results = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)
+    saved = json.loads(results.read_text())
+    assert saved["artifacts"]["vmedia_orig_boot_order"] == [BOOT_LAN]
+    # Its medium is gone, so nothing else holds back the boot test.
+    saved["artifacts"]["vmedia_iso_name"] = None
+    hmc.media, hmc.mappings = media, {DISK_MAPPING}
+    other = tmp_path / "test-results-vmedia.json"
+    other.write_text(json.dumps(saved))
+    results.unlink()
+    hmc.boot_order = hmc.boot_order | {"pending_boot_string": BOOT_DISK}
+    hmc.calls.clear()
+    capsys.readouterr()
+
+    _, results = _saved_run(state, hmc, monkeypatch, tmp_path, group, task)
+
+    out = capsys.readouterr().out
+    assert f"{other.name} holds a saved boot order" in out
+    written = [k["devices"] for t, k in hmc.calls if t == "hmc_set_lpar_boot_order"]
+    assert [BOOT_LAN] not in written
+    assert bool(written) is (group == BOOT and task is None)
+    assert hmc.boot_order["pending_boot_string"] == BOOT_DISK
+    assert json.loads(other.read_text()) == saved
+    # The file that saved it still restores it.
+    _saved_run(state, hmc, monkeypatch, tmp_path, "vmedia", 22)
+    assert hmc.boot_order["pending_boot_string"] == BOOT_LAN
 
 
 @pytest.mark.asyncio
