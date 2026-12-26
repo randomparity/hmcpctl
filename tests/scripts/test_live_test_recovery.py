@@ -464,10 +464,15 @@ async def test_profile_drift_to_an_unrelated_value_is_still_reported():
     assert "still listed" not in drift[0].detail
 
 
-@pytest.mark.parametrize("extra", ["", " two", ";echo x", "'s", "$(id)", '"'])
+@pytest.mark.parametrize(
+    "extra", ["", " two", ";echo x", "'s", "$(id)", '"', "=x", ",x"]
+)
 @pytest.mark.asyncio
 async def test_printed_commands_are_quoted(monkeypatch, extra):
-    """One shell must hand each value back whole; plain names print as before."""
+    """One shell must hand each value back whole; plain names print as before.
+
+    A value that the HMC would read as record structure gets no profile command.
+    """
     inputs = pcie_recovery.RecoveryInputs(
         system_name=f"sys{extra}",
         run_marker=_MARKER,
@@ -504,6 +509,11 @@ async def test_printed_commands_are_quoted(monkeypatch, extra):
     target = ["-m", f"sys{extra}", "-r", "lpar", "-n", f"lpar{extra}"]
     assert parsed(shutdown) == ["chsysstate", *target, "-o", "shutdown", "--immed"]
     assert parsed(remove) == ["rmsyscfg", *target]
+    if extra in ('"', "=x", ",x"):
+        for remedy in (stranded, drift):
+            assert remedy.startswith("no command can be printed")
+            assert "chsyscfg" not in remedy
+        return
     change = ["chsyscfg", "-m", f"sys{extra}", "-r", "prof", "-i"]
     prefix = f"name=prof{extra},lpar_name="
     freed = f"{prefix}owner{extra},io_slots-=slot{extra}//0"
@@ -514,6 +524,15 @@ async def test_printed_commands_are_quoted(monkeypatch, extra):
         assert remove == "hmc rmsyscfg -m sys -r lpar -n lpar"
         assert stranded == f'hmc chsyscfg -m sys -r prof -i "{freed}"'
         assert drift == f'hmc chsyscfg -m sys -r prof -i "{restored}"'
+
+
+def test_a_slot_list_is_one_quoted_pair_in_the_printed_record():
+    """An unquoted comma would end the `io_slots` attribute after its first slot."""
+    slots = [("name", "prof"), ("io_slots", "21010010/none/0,21010011/none/0")]
+    assert pcie_recovery._profile_change("sys", slots) == (
+        "hmc chsyscfg -m sys -r prof -i "
+        "'name=prof,\"io_slots=21010010/none/0,21010011/none/0\"'"
+    )
 
 
 @pytest.mark.asyncio

@@ -21,8 +21,8 @@ The present checks grow.
 - When no VIOS lists the volume group, or the file names none, the storage check returns a
   `NotChecked` note. The report prints `NOT CHECKED` and limits the `CLEAN` line to what was checked.
   The exit code does not change.
-- Commands that PCIe recovery prints quote each value for one shell. The `-i` argument keeps its
-  double quotes when safe.
+- Commands that PCIe recovery prints quote each value for one shell. The shared builder makes the
+  `-i` record; a value it refuses gets no command. Safe names print as before.
 - `docs/live-testing.md` states the new exits, the check by hand for older files, and that a
   `NOT CHECKED` line leaves volumes unproven.
 
@@ -32,8 +32,7 @@ The present checks grow.
    printed commands into a POSIX shell. Names in the file and from the HMC are untrusted text.
 2. **Invariants and assets:** no `CLEAN` for the damage listed here; no needless exit 2 that holds a
    release window; no pasted value that the shell splits or runs.
-3. **Accepted:** a file edited to look undamaged; nothing signs it. HMC attribute syntax in a name
-   inside `-i`: the operator reviews each command.
+3. **Accepted:** a file edited to look undamaged; nothing signs it.
 4. **Covered elsewhere:** wrong scalar subtasks and damaged rows in other procedures (#2522);
    interrupted runs (#2394); release routing (#2395). Unowned: a missing system name in
    other files, reported as a follow-up.

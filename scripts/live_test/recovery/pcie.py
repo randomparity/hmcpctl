@@ -6,6 +6,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
+from hmcpctl.documents.native_records import build_attribute_record
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_caller_token
 from hmcpctl.ssh.profiles import profile_io_slot_rows_command
 from hmcpctl.ssh.transport import HMCCLIError
@@ -167,12 +168,16 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
     return None
 
 
-def _profile_change(system: str, attributes: str) -> str:
-    """The `chsyscfg` for *attributes*, in double quotes unless they need more."""
-    quoted = shlex.quote(attributes)
-    if quoted == attributes:
-        quoted = f'"{attributes}"'
-    return f"hmc chsyscfg -m {shlex.quote(system)} -r prof -i {quoted}"
+def _profile_change(system: str, attributes: list[tuple[str, str]]) -> str:
+    """The `chsyscfg` for *attributes*, or why no safe command can be printed."""
+    try:
+        record = build_attribute_record(attributes, quoted=("io_slots",))
+    except HMCCLIError as error:
+        return f"no command can be printed, change the profile by hand: {error}"
+    command = f"hmc chsyscfg -m {shlex.quote(system)} -r prof"
+    if shlex.quote(record) == record:
+        return f'{command} -i "{record}"'
+    return f"{command} -i {shlex.quote(record)}"
 
 
 async def _read_slots(call, inputs: RecoveryInputs) -> list[dict[str, Any]]:
@@ -279,8 +284,11 @@ def _stranded_slot(
             f"by {owner}; the run left it assigned",
             _profile_change(
                 inputs.system_name,
-                f"name={inputs.profile_name},lpar_name={owner},"
-                f"io_slots-={inputs.drc_index}//0",
+                [
+                    ("name", inputs.profile_name),
+                    ("lpar_name", owner),
+                    ("io_slots-", f"{inputs.drc_index}//0"),
+                ],
             ),
         )
     return None
@@ -316,8 +324,11 @@ async def _profile_drift(call, inputs: RecoveryInputs) -> Finding | None:
         + (f"; slot {inputs.drc_index} is still listed" if still_assigned else ""),
         _profile_change(
             inputs.system_name,
-            f"name={inputs.profile_name},lpar_name={inputs.fixture_lpar},"
-            f"io_slots={inputs.baseline_io_slots}",
+            [
+                ("name", inputs.profile_name),
+                ("lpar_name", inputs.fixture_lpar),
+                ("io_slots", inputs.baseline_io_slots),
+            ],
         ),
     )
 
