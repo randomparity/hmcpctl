@@ -599,9 +599,9 @@ def placement_drift(baseline: Adapters, after: Adapters | None) -> str:
     off = sorted(k for k in baseline if after.get(k) != baseline[k])
     return (
         f"new UUIDs {new} are not proven to be the run's: delete by hand only an "
-        "adapter the run's results prove is its own (only two MANUAL RECOVERY REQUIRED "
-        "rows name one: a storage row reporting an unconfirmed deletion, and the row "
-        f"saying the run's client network adapter was not deleted); restore each of {off} to its "
+        "adapter the run's results prove is its own (only a MANUAL RECOVERY REQUIRED row "
+        "reporting an unconfirmed deletion, or a client network adapter that was not "
+        f"deleted, names one); restore each of {off} to its "
         f"baseline placement ({fields}) {[baseline[k] for k in off]}"
     )
 
@@ -1898,6 +1898,11 @@ class _Arm:
         if before is None or keys is None:
             self.skip("unknown_uuid_test", "the client adapters could not be read")
             return
+        if not _local_adapters(before, self.lpar_id):
+            self.manual(
+                "client network inventory contradicts the target partition",
+                "verify the partition and its adapters; no negative delete attempted",
+            )
         unknown = str(uuid.uuid4())
         if unknown in keys:
             self.manual(

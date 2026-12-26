@@ -9,9 +9,11 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import test_live_network_switch
+from storage.volume_group_fixtures import feed
 from test_live_network_arm import FOREIGN, LPAR, LPAR_ID, FakeHMC, _run
 from test_live_network_rest import OWNER, _partition
 from test_live_network_switch import (
+    ADAPTERS,
     ADD,
     CREATE,
     DUPLICATE_TEST,
@@ -121,7 +123,9 @@ async def test_a_partition_that_changes_stops_every_later_write_to_it(
         assert _skipped(state) == REVERSAL
         findings = await _recovered(hmc, state)
         assert any(RUN_NETWORK in str(finding) for finding in findings)
-        assert any("adapter was not deleted" in str(finding) for finding in findings)
+        assert any(
+            "adapter that was not deleted" in str(finding) for finding in findings
+        )
     else:
         assert hmc.sent() == ROUND_TRIP and _manual(state) == []
         assert (hmc.networks, hmc.adapters) == before
@@ -218,6 +222,8 @@ async def test_an_unknown_delete_that_removes_an_adapter_stops_st9(hmc, removed)
     assert "unknown_uuid_test" in _failed(state)
     assert hmc.sent() == ROUND_TRIP + DUPLICATE_TEST
     assert "unknown delete changed" in _manual(state)[0]
+    cleanup = state.observations[-1]["observation"]["cleanup"]
+    assert cleanup == ("failed" if removed == "existing" else "not-required")
     assert _skipped(state) == REVERSAL
 
 
@@ -245,13 +251,25 @@ async def test_a_duplicate_is_not_sent_without_the_tests_own_network(hmc, fault)
     assert _manual(state) == []
 
 
-async def test_an_unread_adapter_listing_sends_no_unknown_delete(hmc):
-    hmc.replies["GET", "ClientNetworkAdapter", 5] = lambda: _refusal(500, "unavailable")
+@pytest.mark.parametrize("fault", ["unread", "another partition"])
+async def test_an_unusable_adapter_listing_sends_no_unknown_delete(hmc, fault):
+    foreign = Row(1).xml("ClientNetworkAdapter", SECOND)
+    foreign = foreign.replace(
+        "<PortVLANID>", "<LocalPartitionID>4</LocalPartitionID><PortVLANID>"
+    )
+    hmc.replies["GET", "ClientNetworkAdapter", 5] = lambda: (
+        _refusal(500, "unavailable")
+        if fault == "unread"
+        else _get(feed(ADAPTERS, foreign))
+    )
 
     state = await _st9()
 
     assert len([m for m, _, _ in hmc.writes if m == "DELETE"]) == 3
-    assert _skipped(state, "unknown_uuid_test")
+    if fault == "unread":
+        assert _skipped(state, "unknown_uuid_test")
+    else:
+        assert "contradicts the target partition" in _manual(state)[0]
 
 
 async def test_a_refused_create_skips_both_refusal_tests(monkeypatch):

@@ -3850,6 +3850,9 @@ def test_label_skip_needs_no_duplicate_test(label_run, monkeypatch, kept):
     ran = "hmc_create_virtual_network (duplicate VLAN)" in {r["tool"] for r in rows}
     assert ran is (kept == "both")
     recover(2 if kept == "round trip" else 0)
+    if kept == "skipped tests":
+        saved["refusal tests"]["subtask"] = 2
+        recover(2)
 
 
 @pytest.mark.parametrize("fault", ["tag", "survivor", "first", "last"])

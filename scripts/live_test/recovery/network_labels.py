@@ -379,7 +379,7 @@ def _network_witnesses(inputs):
     round_trip = [*titles[:3], titles[-1], *deletion]
     leading = [r["tool"] for r in reads[: len(round_trip) + 1]]
     followed = leading == [*round_trip, titles[0]]
-    if followed or (leading == round_trip and _titled(inputs, "refusal tests")):
+    if followed or (leading == round_trip and _tests_skipped(inputs)):
         # Since #2506 the round trip sends no duplicate and proves the name by itself.
         # The duplicate test's own baseline follows it, or the row that skips the tests.
         before, action, created, deleting, *cleanup = reads[: len(round_trip)]
@@ -506,6 +506,16 @@ def _warning(row, mapping, ports, name):
 def _stopped(row):
     note = "stopped after a reversal was not confirmed"
     return _record(row, "SKIP", "skipped", note) and row["data"] == "None"
+
+
+def _tests_skipped(inputs):
+    note = "the Ethernet round trip did not complete"
+    rows = [inputs.history[i] for i in _titled(inputs, "refusal tests")]
+    return (
+        len(rows) == 1
+        and _record(rows[0], "SKIP", "skipped", note)
+        and rows[0]["data"] == "None"
+    )
 
 
 def _comparison(row, same):

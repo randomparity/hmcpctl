@@ -59,9 +59,10 @@ skipped, or its create did not succeed, one SKIP row says that the tests did not
   per run. It is needed because the round trip's network is gone, and keeping that one for the test
   would tie its cleanup to the test.
 - **Unknown UUID.** It lists the partition's client adapters, sends the delete of a random UUID and
-  lists them again. It sends no delete unless the first listing is readable and lacks that UUID. A
-  reply other than the expected refusal, or a changed or unreadable second listing, fails the test
-  and stops ST9 with a manual-recovery row. Nothing is recreated or deleted.
+  lists them again. It sends no delete unless the first listing is readable, matches the partition
+  and lacks that UUID. A reply other than the expected refusal, or a changed or unreadable second
+  listing, fails the test and stops ST9 with a manual-recovery row. Nothing is recreated or
+  deleted.
 
 An unexpected result in the duplicate test that leaves no residue does not stop ST9, as today.
 
@@ -70,8 +71,10 @@ its assertion under its own name, `duplicate_vlan_test` and `unknown_uuid_test`.
 scenarios and assertion names stay: `duplicate-vlan-refused` for `network.create_network` and
 `unknown-uuid-refused` for `adapter.delete`. The matrix and its requirements do not change. The
 round trip's records no longer fail with a refusal test, so a run in which only a test failed can
-add positive history for the round trip. The test's own failed row stays in the matrix, and a
-release check refuses it.
+add positive history for the round trip. The test's own failed row stays in the matrix, and the
+release window's check refuses it. A separate `hardware_matrix.py qualify` refuses a failed row only
+for an operation its plan requires, so it can now accept a run in which only the duplicate test
+failed. That is accepted here. #2395 owns the release route.
 
 ## Recovery
 
