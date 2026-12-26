@@ -36,7 +36,7 @@ app = [
     "mcp-types==2.3.0",
     "rich==15.0.0",
     "typer==0.29.3",
-    "uvicorn==0.55.0",
+    "uvicorn==0.56.0",
 ]
 
 [project.urls]
@@ -76,15 +76,15 @@ dev = [
     "hatchling==1.33.0",
     "lychee-bin==0.24.2",
     "mutmut==3.10.0",
-    "prek==0.6.0",
+    "prek==0.6.1",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "respx==0.23.1",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "setuptools-scm==10.3.4",
-    "ty==1.1.0",
+    "ty==1.4.0",
     "zizmor==1.33.1",
 ]
 
