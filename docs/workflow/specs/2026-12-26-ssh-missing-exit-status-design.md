@@ -34,6 +34,11 @@ SSH command '<shown>' supplied no exit status; completion is unknown. Read back 
 command that did not finish, and names the cause in `stderr`. It keeps the text it received: the
 probe reports raw observations and acts only on a status of 0.
 
+In `docs/live-testing.md`, step 3 of the letter-case section tells the operator when the
+`vios-backup` backup may go. It names one listing; the arm compares four. The step names all four,
+with the baseline row the arm records for each, and says that a row at the 2000-character limit
+was cut off and cannot confirm a match. The rest of the step stays.
+
 No ADR: the issue fixes the behavior, and it extends the rule the output-limited path follows.
 
 ## Failure model
@@ -66,3 +71,5 @@ caller and adds none. The command text crosses into the error through the existi
 - C4: when the restore call ends this way, the arm's mutations stop at `hmc_restore_vios` and its
   backup remains.
 - C5: the probe reports `-1`, not `0`.
+- C6: the step names the four listings in `_LISTINGS`, their first `hmc_run_command (<listing>)`
+  rows as the baseline, and the cut-off rule.
