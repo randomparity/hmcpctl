@@ -23,6 +23,7 @@ from hmcpctl.resource_identity import is_uuid
 
 from ..observation import Assertion
 from ..recovery.common import Finding, StateUnreadable
+from ..results import comparable_record, same_resource
 
 if TYPE_CHECKING:
     from ..runner import RunState
@@ -98,13 +99,15 @@ async def recover(call, baseline: dict) -> list[Finding]:
     if (
         status != "PASS"
         or not isinstance(data, dict)
-        or data.get("system_uuid") != baseline["system_uuid"]
+        or not same_resource(data.get("system_uuid"), baseline["system_uuid"])
         or not isinstance(data.get("pool"), dict)
     ):
         raise StateUnreadable(
             "Could not independently read the original shared processor pool"
         )
-    if any(data["pool"].get(key) != original[key] for key in _FIELDS):
+    found = comparable_record(data["pool"], {"uuid"})
+    expected = comparable_record(original, {"uuid"})
+    if any(found.get(key) != expected[key] for key in _FIELDS):
         return [
             Finding(
                 "Shared processor pool differs from baseline",
@@ -169,14 +172,16 @@ async def _round_trip(client: Client, hmc: HMCClient, state: RunState) -> None:
         raise ValueError("No durable checkpoint is available for the pool update")
     state.checkpoint()
     before = await get_shared_processor_pool(hmc, system, original.pool_id)
-    if before.pool != original:
+    if comparable_record(asdict(before.pool), {"uuid"}) != comparable_record(
+        asdict(original), {"uuid"}
+    ):
         raise ValueError("Selected pool changed after its baseline checkpoint")
     try:
         await _submit(client, state, system, original.pool_id, name, 1, "0.05")
     finally:
         observed = (await get_shared_processor_pool(hmc, system, original.pool_id)).pool
         if (
-            observed.uuid != original.uuid
+            not same_resource(observed.uuid, original.uuid)
             or observed.name != name
             or observed.maximum_processing_units != 1
             or observed.pending_reserved_processing_units != 0.05
@@ -191,7 +196,9 @@ async def _round_trip(client: Client, hmc: HMCClient, state: RunState) -> None:
             raise ValueError("Pool acquired a member; manual recovery required")
         await _submit(client, state, system, original.pool_id, original.name, 0, "0")
     restored = (await get_shared_processor_pool(hmc, system, original.pool_id)).pool
-    if baseline_data(system, restored) != baseline:
+    if comparable_record(
+        baseline_data(system, restored), {"uuid"}
+    ) != comparable_record(baseline, {"uuid"}):
         raise ValueError("Pool restoration differs from checkpoint; run recovery")
     state.record_verified(
         SUBTASK,

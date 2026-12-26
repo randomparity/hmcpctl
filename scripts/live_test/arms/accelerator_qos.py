@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar_accelerator import LparAcceleratorQos
@@ -15,11 +16,7 @@ from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.ownership import authorize_lpar_ownership_description
 from hmcpctl.operations.partition_state import PARTITION_STATES
 from hmcpctl.operations.resource_reading import resource_container
-from hmcpctl.resource_identity import (
-    is_uuid,
-    resolve_system_uuid,
-    system_name_from_uuid,
-)
+from hmcpctl.resource_identity import resolve_system_uuid, system_name_from_uuid
 from hmcpctl.ssh.profiles import get_lpar_description
 from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import leaf_text
@@ -27,6 +24,7 @@ from hmcpctl.xmlutil import leaf_text
 from .. import evidence
 from ..config import LiveTestConfig
 from ..observation import Assertion, CallFailure
+from ..results import same_resource
 
 SUBTASK = 64
 GROUP = "lpar-accelerator-qos"
@@ -64,14 +62,8 @@ def candidate(expected: dict | None = None) -> dict:
     return {"tested_commit": current["tested_commit"], "tree_clean": True}
 
 
-def _canonical_uuid(value: object) -> str:
-    if not isinstance(value, str) or not is_uuid(value):
-        raise ValueError("Arm64 requires a valid UUID identity")
-    return value.lower()
-
-
 async def admit(hmc, system_uuid, system_name, selector, protected, change):
-    system_uuid = _canonical_uuid(system_uuid)
+    system_uuid = resource_uuid_key(system_uuid)
     matches = []
     for kind, entries in (
         ("LogicalPartition", await hmc.list_logical_partitions(system_uuid)),
@@ -80,11 +72,7 @@ async def admit(hmc, system_uuid, system_name, selector, protected, change):
         for entry in entries:
             uuid = entry.get("UUID")
             name = leaf_text(resource_container(entry, "Resource").get("PartitionName"))
-            if (
-                is_uuid(selector)
-                and isinstance(uuid, str)
-                and uuid.casefold() == selector.casefold()
-            ) or (not is_uuid(selector) and name == selector):
+            if same_resource(uuid, selector) if is_uuid(selector) else name == selector:
                 matches.append((kind, uuid))
     if (
         len(matches) != 1
@@ -93,7 +81,7 @@ async def admit(hmc, system_uuid, system_name, selector, protected, change):
     ):
         raise ValueError("Arm64 requires one contained partition with valid UUID")
     kind, uuid = matches[0]
-    uuid = _canonical_uuid(uuid)
+    uuid = resource_uuid_key(uuid)
     read = hmc.get_vios if kind == "VirtualIOServer" else hmc.get_logical_partition
     entry = await read(uuid)
     resource = resource_container(entry or {}, "Resource")
@@ -104,7 +92,7 @@ async def admit(hmc, system_uuid, system_name, selector, protected, change):
     rmc = leaf_text(resource.get("ResourceMonitoringControlState"))
     if (
         not entry
-        or _canonical_uuid(entry.get("UUID")) != uuid
+        or not same_resource(entry.get("UUID"), uuid)
         or not isinstance(name, str)
         or not name.strip()
         or name in protected
@@ -152,7 +140,7 @@ async def admit(hmc, system_uuid, system_name, selector, protected, change):
     ]
     if (
         not system_entry
-        or _canonical_uuid(system_entry.get("UUID")) != system_uuid
+        or not same_resource(system_entry.get("UUID"), system_uuid)
         or leaf_text(system.get("SystemName")) != system_name
         or leaf_text(system.get("State")) != "operating"
         or leaf_text(caps.get("HardwareAcceleratorCapable")) != "true"
@@ -258,7 +246,7 @@ async def before_effect(hmc, state, baseline, change, quantity):
     }:
         raise ValueError("Arm64 HMC destination changed before effect")
     selector, configured_request = configured(state.config)
-    system_uuid = _canonical_uuid(
+    system_uuid = resource_uuid_key(
         await resolve_system_uuid(hmc, state.config.system_name)
     )
     system_name = await system_name_from_uuid(hmc, system_uuid)
@@ -268,7 +256,8 @@ async def before_effect(hmc, state, baseline, change, quantity):
         selector != baseline["target"]["name"]
         or configured_request.model_dump() != baseline["request"]
         or list(state.config.protected_lpar_names) != baseline["protected_names"]
-        or (system_uuid, system_name) != (baseline["system_uuid"], baseline["system"])
+        or not same_resource(system_uuid, baseline["system_uuid"])
+        or system_name != baseline["system"]
     ):
         raise ValueError(
             "Arm64 configured target, request, protection or system changed"
@@ -308,7 +297,7 @@ async def exercise_accelerator_qos(client, state) -> None:
             )
         provenance = candidate()
         async with HMCClient(state.hmc_config) as hmc:
-            system_uuid = _canonical_uuid(
+            system_uuid = resource_uuid_key(
                 await resolve_system_uuid(hmc, state.config.system_name)
             )
             system_name = await system_name_from_uuid(hmc, system_uuid)
@@ -607,7 +596,9 @@ async def recover_document(hmc_config: HMCConfig, document: dict[str, Any]) -> N
         raise ValueError("Arm64 requires the original protection inventory")
     change = LparAcceleratorQos.model_validate(baseline["request"], strict=True)
     async with HMCClient(hmc_config) as hmc:
-        uuid = _canonical_uuid(await resolve_system_uuid(hmc, baseline["system_uuid"]))
+        uuid = resource_uuid_key(
+            await resolve_system_uuid(hmc, baseline["system_uuid"])
+        )
         name = await system_name_from_uuid(hmc, uuid)
         if not name:
             raise ValueError("Arm64 recovery system has no current name")
@@ -637,7 +628,7 @@ async def recover_document(hmc_config: HMCConfig, document: dict[str, Any]) -> N
                 print(f"OBSERVATION: {label} read unavailable ({type(error).__name__})")
         native, system = witnesses["partition"], witnesses["system"]
     if (
-        uuid != baseline["system_uuid"]
+        not same_resource(uuid, baseline["system_uuid"])
         or name != baseline["system"]
         or fresh != target
         or native != baseline["native"]

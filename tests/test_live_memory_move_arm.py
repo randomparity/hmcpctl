@@ -183,11 +183,8 @@ async def test_live_move_stops(live_boundary):
     assert not all(a.holds for a in state.verified["assertions"])
 
 
-@pytest.mark.asyncio
-async def test_recovery_compares_both_without_writes(live_boundary):
-    state, peers, _ = live_boundary
-    await arm.exercise_memory_move(None, state)
-    document = {
+def finished(state):
+    return {
         "run": {
             "group": arm.GROUP,
             "subtasks": [54],
@@ -203,6 +200,35 @@ async def test_recovery_compares_both_without_writes(live_boundary):
         },
         "results": state.results,
     }
+
+
+@pytest.mark.asyncio
+async def test_uuid_case_is_not_drift_in_moves_or_recovery(live_boundary, monkeypatch):
+    state, peers, initial = live_boundary
+    respell(monkeypatch, state, str.upper, after=1)
+    await arm.exercise_memory_move(None, state)
+    assert state.effects == 2 and peers == initial
+    assert state.verified["cleanup"] == "passed"
+    intent = state.results[1]["data"]
+    assert (intent["source"], intent["destination"]) == (SOURCE, TARGET)
+    assert intent["before"][0]["uuid"] == SOURCE.upper()
+    document = finished(state)
+    await arm.recover_document(CONFIG, document)
+    changed = deepcopy(document)
+    changed["results"][1]["data"]["before"][0]["uuid"] = other(SOURCE)
+    with pytest.raises(ValueError, match="before-state differs"):
+        await arm.recover_document(CONFIG, changed)
+    respell(monkeypatch, state, other)
+    with pytest.raises(ValueError, match="baselines differ"):
+        await arm.recover_document(CONFIG, document)
+    assert state.effects == 2
+
+
+@pytest.mark.asyncio
+async def test_recovery_compares_both_without_writes(live_boundary):
+    state, peers, _ = live_boundary
+    await arm.exercise_memory_move(None, state)
+    document = finished(state)
     await arm.recover_document(CONFIG, document)
     before = state.effects
     mem(peers[TARGET])["CurrentMemory"] = "2304"
@@ -307,22 +333,7 @@ async def test_checkpoint_failure_stops_writes(live_boundary, checkpoint, effect
 async def test_recovery_rejects_provenance(live_boundary, fault):
     state, _, _ = live_boundary
     await arm.exercise_memory_move(None, state)
-    document = {
-        "run": {
-            "group": arm.GROUP,
-            "subtasks": [54],
-            "tree_clean": True,
-            "partial": False,
-            "tested_commit": "c" * 40,
-        },
-        "hmc": {
-            "host": CONFIG.host,
-            "port": CONFIG.port,
-            "user": CONFIG.user,
-            "verify_ssl": CONFIG.verify_ssl,
-        },
-        "results": state.results,
-    }
+    document = finished(state)
     if fault == "revision":
         document["run"]["tested_commit"] = "d" * 40
     if fault == "group":
@@ -506,6 +517,46 @@ async def test_distinct_selectors_cannot_alias_same_fixture(live_boundary):
     assert any("distinct fixtures" in str(row["data"]) for row in state.results)
 
 
+def respell(monkeypatch, state, change, after=0):
+    """Change the UUIDs that the arm reads once *after* checkpoints have passed."""
+    read = arm._read_endpoint
+
+    async def respelled(*args):
+        kind, snapshot = await read(*args)
+        if state.checkpoint_count >= after:
+            snapshot["uuid"] = change(snapshot["uuid"])
+        return kind, snapshot
+
+    monkeypatch.setattr(arm, "_read_endpoint", respelled)
+
+
+def other(uuid):
+    return "c" + uuid[1:]
+
+
+@pytest.mark.asyncio
+async def test_uuid_case_alone_cannot_make_two_fixtures(live_boundary, monkeypatch):
+    state, _, _ = live_boundary
+    respell(
+        monkeypatch, state, lambda uuid: SOURCE if uuid == SOURCE else SOURCE.upper()
+    )
+    await arm.exercise_memory_move(None, state)
+    assert state.effects == 0 and not hasattr(state, "verified")
+    assert any("distinct fixtures" in str(row["data"]) for row in state.results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after,effects", [(1, 0), (3, 1)])
+async def test_different_uuid_before_each_move_stops_writes(
+    live_boundary, monkeypatch, after, effects
+):
+    state, _, _ = live_boundary
+    respell(monkeypatch, state, other, after)
+    await arm.exercise_memory_move(None, state)
+    assert state.effects == effects and state.verified["cleanup"] == "failed"
+    assert any("drift before effect" in str(row["data"]) for row in state.results)
+
+
 def test_preflight_uses_offline_fixture_admission():
     import live_test_preflight as preflight
 
@@ -528,22 +579,7 @@ def test_recovery_route_is_read_only(live_boundary, monkeypatch, tmp_path, capsy
 
     state, peers, _ = live_boundary
     asyncio.run(arm.exercise_memory_move(None, state))
-    document = {
-        "run": {
-            "group": arm.GROUP,
-            "subtasks": [54],
-            "tree_clean": True,
-            "partial": False,
-            "tested_commit": "c" * 40,
-        },
-        "hmc": {
-            "host": CONFIG.host,
-            "port": CONFIG.port,
-            "user": CONFIG.user,
-            "verify_ssl": CONFIG.verify_ssl,
-        },
-        "results": state.results,
-    }
+    document = finished(state)
     path = tmp_path / "result.json"
     path.write_text(json.dumps(document))
     monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
@@ -635,22 +671,7 @@ def test_system_observation_failure_after_effect_cannot_attest_clean(
     assert state.verified["cleanup"] == "failed"
     baseline = next(row["data"] for row in state.results if row["tool"] == arm.BASELINE)
     baseline["system_oracle"][["names", "cpu", "memory"].index(field)] = ""
-    document = {
-        "run": {
-            "group": arm.GROUP,
-            "subtasks": [54],
-            "tree_clean": True,
-            "partial": False,
-            "tested_commit": "c" * 40,
-        },
-        "hmc": {
-            "host": CONFIG.host,
-            "port": CONFIG.port,
-            "user": CONFIG.user,
-            "verify_ssl": CONFIG.verify_ssl,
-        },
-        "results": state.results,
-    }
+    document = finished(state)
     path = tmp_path / "result.json"
     path.write_text(json.dumps(document))
     monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
