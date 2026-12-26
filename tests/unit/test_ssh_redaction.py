@@ -81,6 +81,11 @@ _FAILURES = {
         ),
         "signal TERM",
     ),
+    "missing-status": (
+        None,
+        [MagicMock(exit_status=None, stdout=SECRET, stderr=SECRET)],
+        "completion is unknown",
+    ),
     "asyncssh-error": (
         asyncssh.Error(asyncssh.DISC_BY_APPLICATION, f"refused {SECRET}"),
         None,

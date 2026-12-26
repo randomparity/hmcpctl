@@ -620,7 +620,9 @@ async def test_delete_real_transport_diagnostics(system_profiles, monkeypatch, s
             mutations.append(cmd)
             deleted = True
             return SimpleNamespace(
-                stdout="", stderr="diagnostic" if site == "delete" else ""
+                exit_status=0,
+                stdout="",
+                stderr="diagnostic" if site == "delete" else "",
             )
         whole = "name:lpar_ids" in cmd
         raw = (
@@ -631,7 +633,9 @@ async def test_delete_real_transport_diagnostics(system_profiles, monkeypatch, s
             else "name\nscratch\n"
         )
         diagnostic = site == ("membership" if whole else "namespace")
-        return SimpleNamespace(stdout=raw, stderr="diagnostic" if diagnostic else "")
+        return SimpleNamespace(
+            exit_status=0, stdout=raw, stderr="diagnostic" if diagnostic else ""
+        )
 
     connection = AsyncMock()
     connection.__aenter__.return_value = connection
@@ -1442,7 +1446,7 @@ async def test_native_signal_preserves_uncertain_execution(
             if "name:lpar_ids" in cmd
             else "name\nscratch\n"
         )
-        return SimpleNamespace(stdout=raw, stderr="")
+        return SimpleNamespace(exit_status=0, stdout=raw, stderr="")
 
     connection = AsyncMock()
     connection.__aenter__.return_value = connection
