@@ -348,7 +348,9 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
                 and isinstance(data, str)
                 and len(data) >= _TEXT_LIMIT
             ):
-                data = next((text for text in whole if text.startswith(data)), None)
+                # The arm saves the listing after an add whole. No other copy shows it.
+                copies = [] if _after_add(row) else whole
+                data = next((text for text in copies if text.startswith(data)), None)
                 if data is None:
                     raise network_native.BadListing(
                         "cut by the recorder, no matching whole copy"
@@ -364,13 +366,11 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
 
 def _never_listed(inputs: NetworkInputs, kind: str) -> bool:
     """ST9 could not list this kind either, and REST covers the partition's own."""
-    # A read after an add follows a baseline read that passed, so it adds nothing.
-    statuses = [
-        row.get("status")
-        for row in inputs.native_reads
-        if _native_kind(row) == kind and not _after_add(row)
-    ]
-    return bool(statuses) and set(statuses) == {"FAIL"} and kind in inputs.adapters
+    rows = [row for row in inputs.native_reads if _native_kind(row) == kind]
+    # ST9 reads after an add only when its baseline read passed.
+    if any(map(_after_add, rows)) or kind not in inputs.adapters:
+        return False
+    return {row.get("status") for row in rows} == {"FAIL"}
 
 
 async def _check_native(

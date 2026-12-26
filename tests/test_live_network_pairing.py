@@ -34,6 +34,8 @@ from test_live_network_arm import (
 )
 from test_live_network_rest import OWNER, _entry, routes
 
+from hmcpctl.errors import HMCError
+
 # test_live_network_arm installs the scripts path before live_test is importable.
 # isort: split
 from live_test import network_native, network_pairing
@@ -71,6 +73,8 @@ class Hmc(FakeHMC):
     lost = ""
     reorder = False
     scsi_reads = 0
+    #: The kind whose native listing fails.
+    down = ""
 
     def _new_uuid(self):
         return super()._new_uuid().replace("0000", "ABCD", 1)
@@ -89,6 +93,8 @@ class Hmc(FakeHMC):
 
     async def ssh(self, _config, cmd, **_kwargs):
         kind = _FC_KIND if "--rsubtype fc" in cmd else _SCSI_KIND
+        if kind == self.down:
+            raise HMCError("the listing failed")
         if kind == _FC_KIND:
             rows = [*self.fc, *self.shown(kind)]
             text = "\n".join(",".join(row.values()) for row in rows)
@@ -264,6 +270,11 @@ async def test_disagreement(st9, kind, fault, phase):
         assert ADD_TOOL[kind] not in hmc.mutations()
     else:
         assert _observation(state, OPERATION[kind])["cleanup"] == "failed"
+        # The row says what differs, not only that something does.
+        reason = re.search(r"(?:proven\)|unconfirmed|changed): (.*) \(", stop)
+        assert reason and reason[1] not in {"the add failed", "the delete failed"}
+        expected = {"REST peer": "VIOS link", "row absent": "one listing only"}
+        assert expected.get(fault, "") in reason[1]
     if phase == "added":
         (own,) = [key for key in hmc.native if key in hmc.adapters[kind]]
         assert f"claimed UUID {own.lower()}; ownership not proven): " in stop
@@ -348,7 +359,17 @@ def test_added(fault):
     assert found == OWN
 
 
-@pytest.mark.parametrize("saved", ["new", "before the change", "wrapped", "foreign"])
+SAVED = {
+    "new": 0,
+    "before the change": 0,
+    "wrapped": 0,
+    "foreign": 2,
+    "cut": 2,
+    "one": 2,
+}
+
+
+@pytest.mark.parametrize("saved", SAVED)
 def test_recovery_exit(st9, monkeypatch, tmp_path, capsys, saved):
     import asyncio
 
@@ -374,6 +395,18 @@ def test_recovery_exit(st9, monkeypatch, tmp_path, capsys, saved):
     elif saved == "foreign":
         title = "hmc_run_command (vSCSI adapters, after add)"
         by_title[title]["data"].append("lp7,7,4,client,1,11\n")
+    elif saved == "cut":
+        # Another whole copy that starts with the same text proves nothing here.
+        label = "hmc_run_command (vSCSI adapters, {})".format
+        whole = by_title[label("after delete")]["data"]
+        whole += "".join(f"lp7,7,{n},server,any,any\n" for n in range(100, 200))
+        by_title[label("after delete")]["data"] = whole.splitlines(keepends=True)
+        by_title[label("after add")]["data"] = whole[:2000]
+    elif saved == "one":
+        hmc.down = _FC_KIND
+        for row in rows:
+            if "(vFC adapters" in row["tool"] and "after add" not in row["tool"]:
+                row.update(status="FAIL", data="the listing failed")
     path = tmp_path / "results.json"
     document = {
         "run": {"group": "network", "subtasks": [9], "partial": False},
@@ -385,5 +418,5 @@ def test_recovery_exit(st9, monkeypatch, tmp_path, capsys, saved):
     monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
     done = len(hmc.mutations())
     code = recovery.main(["--results", str(path)])
-    assert code == (2 if saved == "foreign" else 0), capsys.readouterr().out
+    assert code == SAVED[saved], capsys.readouterr().out
     assert len(hmc.mutations()) == done

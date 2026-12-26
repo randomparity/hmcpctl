@@ -63,7 +63,7 @@ the creation reply, and returns its listed UUID:
    new label `after add`. It deletes the adapter only when both prove it. Otherwise the manual
    row gives the claimed UUID and the reason, and the adapter stays.
 3. **Deletion.** After the delete, both listings must agree and equal the baseline result.
-   Otherwise cleanup fails, and ST9 stops.
+   Otherwise cleanup fails, and ST9 stops. The manual row says what differs.
 
 The rule replaces `_server_slot`, `_can_report_missing_slot` and `_storage_fixture` in the arm.
 
@@ -79,7 +79,8 @@ the slot in the run's creation reply.
 
 Recovery accepts the two new titles and gives the check the slot from the saved creation reply.
 The arm saves the new vSCSI listing whole. Recovery does not use it to complete a listing that the
-recorder cut. Exit codes for clean files stay as they are, before and after this change.
+recorder cut, and reports it if it is itself cut. A saved listing after an add shows that ST9 could
+list that kind, so a failed fresh read is then reported. Exit codes for clean files stay as they are, before and after this change.
 
 ## Failure model
 
@@ -92,7 +93,7 @@ recorder cut. Exit codes for clean files stay as they are, before and after this
     client row, with a complete pair for vFC, and an unchanged server row. ST9 reads each listing
     once and does not wait or retry. If the HMC answers otherwise or the listing lags, the adapter
     stays and the operator removes it. The manual row names the UUID in the creation reply and
-    what differs. #2466 owns this question and the others below that need a hardware run. The
+    what differs. A listing that lags after the delete fails cleanup in the same way. #2466 owns this question and the others below that need a hardware run. The
     run itself is #2279.
   - No capture shows how the native listing treats a client adapter without a server adapter on an
     inactive, applied partition. The HMC accepts such an adapter (ADR 0374, ADR 0376), and the

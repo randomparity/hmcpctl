@@ -1051,7 +1051,7 @@ class _Arm:
                 networks[key] += (_switch_reading(resource, kind, self.bound),)
         return networks
 
-    async def adapters(self, adapter_type: str, label: str) -> Listing | None:
+    async def adapter_data(self, adapter_type: str, label: str) -> Any:
         ethernet = adapter_type == _ETHERNET
         result = await self.state.call(
             self.client,
@@ -1060,11 +1060,20 @@ class _Arm:
             adapter_type=adapter_type,
             system_name_or_uuid=self.frame if ethernet else self.system,
         )
-        data = self.data(f"{adapter_type}, {label}", "hmc_list_adapters", result)
+        return self.data(f"{adapter_type}, {label}", "hmc_list_adapters", result)
+
+    def storage_listing(self, adapter_type: str, data: object) -> Listing:
+        """The checked REST listing. Raises ValueError with what is wrong."""
+        if data is None:
+            raise ValueError("the REST listing failed")
+        return network_rest.adapters(data, adapter_type, self.owners)
+
+    async def adapters(self, adapter_type: str, label: str) -> Listing | None:
+        data = await self.adapter_data(adapter_type, label)
         if adapter_type not in _REMOTE_FIELDS:
             return _by_uuid(data)
         try:
-            return network_rest.adapters(data, adapter_type, self.owners)
+            return self.storage_listing(adapter_type, data)
         except ValueError:
             return None
 
@@ -2097,10 +2106,11 @@ class _Arm:
             f"{adapter_type} create (its response claimed UUID {identity or 'none'}; "
             "ownership not proven)"
         )
-        after = await self.adapters(adapter_type, "after add")
+        data = await self.adapter_data(adapter_type, "after add")
         try:
-            if added != "PASS" or after is None or self.owners is None:
-                raise ValueError("the add or the REST listing after it failed")
+            if added != "PASS" or self.owners is None:
+                raise ValueError("the add failed")
+            after = self.storage_listing(adapter_type, data)
             created = network_rest.created(response, adapter_type, self.owners)
             new = self.lpar, created["Resource"]["VirtualSlotNumber"]
             rows = await self.slot_inventory(adapter_type, "after add", new)
@@ -2124,36 +2134,46 @@ class _Arm:
         accepted = (
             self.note("verified fixture delete", "hmc_delete_adapter", result) == "PASS"
         )
-        final = await self.adapters(adapter_type, "after verified fixture delete")
-        if final is not None and storage_placements(final) != baseline:
-            final = None
+        data = await self.adapter_data(adapter_type, "after verified fixture delete")
+        final, problem = None, "the delete failed"
+        try:
+            listed = self.storage_listing(adapter_type, data)
+            if storage_placements(listed) != baseline:
+                raise ValueError("the REST adapters differ from the baseline")
+            final = listed
+        except ValueError as error:
+            problem = str(error)
         if accepted and final is not None:
             return added, [after[fixture]], final, None
         unconfirmed = (
             f"{adapter_type} verified fixture {fixture}: deletion or restoration "
-            "is unconfirmed"
+            f"is unconfirmed: {problem}"
         )
         return added, [after[fixture]], final, unconfirmed
 
-    async def native_side_restored(
+    async def native_side_change(
         self,
         adapter_type: str,
         boundary: _Boundary,
         found: tuple[frozenset[tuple[str, ...]], Adapters, network_pairing.Agreed],
         final: Listing | None,
-    ) -> bool:
-        """Whether the VIOS's rows, and any restored listing, match the baseline."""
+    ) -> str | None:
+        """How the VIOS's rows, or any restored listing, differ from the baseline."""
         servers, _, before = found
-        rows = await self.later_rows(adapter_type, "after delete")
-        if rows is None or _server_rows(rows, boundary.vios_id) != servers:
-            return False
         try:
-            return (
-                final is None
-                or self.compare(adapter_type, boundary, rows, final) == before
-            )
-        except network_pairing.Disagreement:
-            return False
+            rows = await self.slot_inventory(adapter_type, "after delete")
+            if rows is None:
+                raise ValueError("the native listing failed")
+            if _server_rows(rows, boundary.vios_id) != servers:
+                raise ValueError("the server adapters differ from the baseline")
+            if (
+                final is not None
+                and self.compare(adapter_type, boundary, rows, final) != before
+            ):
+                raise ValueError("the client adapters differ from the baseline")
+        except ValueError as error:
+            return str(error)
+        return None
 
     async def client_round_trip(self, adapter_type: str, boundary: _Boundary) -> None:
         found = await self.client_baseline(adapter_type, boundary)
@@ -2171,11 +2191,10 @@ class _Arm:
                 adapter_type, boundary, before, clients
             )
         restored = final is not None
-        vios_side = await self.native_side_restored(
-            adapter_type, boundary, found, final
-        )
-        if vios_side:
-            vios_side = await self.mappings(boundary, network_mappings.AFTER)
+        change = await self.native_side_change(adapter_type, boundary, found, final)
+        if change is None and not await self.mappings(boundary, network_mappings.AFTER):
+            change = "the mappings failed to read or differ from the baseline"
+        vios_side = change is None
         cleanup = "passed" if restored and vios_side else "failed"
         fields = _REMOTE_FIELDS[adapter_type]
         pairing = (boundary.vios_id, slot)
@@ -2212,7 +2231,7 @@ class _Arm:
         if not vios_side:
             self.manual(
                 f"{boundary.vios}'s server adapters, or {self.lpar}'s native client "
-                "adapters or mappings, changed",
+                f"adapters or mappings, changed: {change}",
                 f"compare lshwres -r virtualio --level lpar on {boundary.vios} "
                 "with the baseline rows in the results document",
             )
