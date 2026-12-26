@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,10 @@ class RecoveryInputs:
     profile_name: str
 
 
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def inputs_from_document(document: Any) -> RecoveryInputs | None:
     """Read a run's recovery inputs, or `None` when it recorded none.
 
@@ -45,17 +50,18 @@ def inputs_from_document(document: Any) -> RecoveryInputs | None:
     config = document.get("config")
     if not isinstance(artifacts, dict) or not isinstance(config, dict):
         return None
-    marker = artifacts.get("pcie_run_marker")
-    fixture = artifacts.get("pcie_fixture_lpar")
+    marker = _text(artifacts.get("pcie_run_marker"))
+    fixture = _text(artifacts.get("pcie_fixture_lpar"))
     system = config.get("dedicated_pcie_system_name")
+    baseline = artifacts.get("pcie_baseline_io_slots")
     if not marker or not fixture or not system:
         return None
     return RecoveryInputs(
         system_name=str(system),
-        run_marker=str(marker),
-        fixture_lpar=str(fixture),
-        drc_index=artifacts.get("pcie_drc_index"),
-        baseline_io_slots=artifacts.get("pcie_baseline_io_slots"),
+        run_marker=marker,
+        fixture_lpar=fixture,
+        drc_index=_text(artifacts.get("pcie_drc_index")),
+        baseline_io_slots=baseline if isinstance(baseline, str) else None,
         # The arm's own default, imported rather than restated: a run that
         # left the key unset records an empty string here, and a second
         # spelling of the fallback would query and remediate a profile name
@@ -96,23 +102,40 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
     """Why this file cannot show that its run left no slot or partition behind.
 
     A slot-changing file that lost its markers must not read as clean, neither as a
-    read-only run nor as one that stopped before it selected a slot. None for every
-    other arm's file.
+    read-only run nor as one that stopped before it selected a slot. A recorded marker
+    or slot row makes it such a file even when its group and dispatch list are lost.
+    None for every other arm's file.
     """
     run, artifacts, rows = (document.get(k) for k in ("run", "artifacts", "results"))
     group = run.get("group") if isinstance(run, dict) else None
     core = group == CORE_GROUP or INVENTORY_SUBTASK in subtasks
-    if not (core or {24, 25} & set(subtasks) or group in ("dedicated", "bare-cec")):
+    markers = {
+        name: value
+        for name, value in (artifacts if isinstance(artifacts, dict) else {}).items()
+        if name.startswith("pcie_") and value is not None
+    }
+    if wrong := [name for name, value in markers.items() if type(value) is not str]:
+        return "; ".join([*(f"{name} is not text" for name in wrong), _BY_HAND])
+    if not (
+        core
+        or {24, 25} & set(subtasks)
+        or group in ("dedicated", "bare-cec")
+        or markers
+        or any(
+            isinstance(row, dict) and _selected_a_slot(row)
+            for row in (rows if isinstance(rows, list) else [])
+        )
+    ):
         return None
     if isinstance(group, (list, dict)) or (
         isinstance(rows, list) and any(map(_damaged, rows))
     ):
-        return f"the file's group or a row label is a list or an object; {_BY_HAND}"
-    marked = not isinstance(artifacts, dict) or any(
-        value is not None
-        for name, value in artifacts.items()
-        if name.startswith("pcie_")
-    )
+        return (
+            "the file's group or a row label is a list or an object, so what the run "
+            "changed is not fully known; check the system by hand for what its "
+            "subtasks can leave (docs/live-testing.md, step 4)"
+        )
+    marked = not isinstance(artifacts, dict) or bool(markers)
     if core:
         read_only = (
             group == CORE_GROUP
@@ -134,7 +157,7 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
             f"{_BY_HAND}"
         )
     inputs = inputs_from_document(document)
-    if (inputs is None or not str(inputs.drc_index or "").strip()) and (
+    if (inputs is None or inputs.drc_index is None) and (
         marked or not isinstance(rows, list) or any(map(_selected_a_slot, rows))
     ):
         return (
@@ -142,6 +165,14 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
             f"its run marker, partition name or slot is missing; {_BY_HAND}"
         )
     return None
+
+
+def _profile_change(system: str, attributes: str) -> str:
+    """The `chsyscfg` for *attributes*, in double quotes unless they need more."""
+    quoted = shlex.quote(attributes)
+    if quoted == attributes:
+        quoted = f'"{attributes}"'
+    return f"hmc chsyscfg -m {shlex.quote(system)} -r prof -i {quoted}"
 
 
 async def _read_slots(call, inputs: RecoveryInputs) -> list[dict[str, Any]]:
@@ -209,14 +240,18 @@ async def _surviving_fixture(call, inputs: RecoveryInputs) -> Finding | None:
             f"could not read the state of {inputs.fixture_lpar} on "
             f"{inputs.system_name} ({state_status}), so its remedy cannot be chosen"
         )
-    remedy = f"hmc rmsyscfg -m {inputs.system_name} -r lpar -n {inputs.fixture_lpar}"
+    target = (
+        f"-m {shlex.quote(inputs.system_name)} -r lpar "
+        f"-n {shlex.quote(inputs.fixture_lpar)}"
+    )
+    remedy = f"hmc rmsyscfg {target}"
     # REST's PartitionState is lower case ("not activated"); only the CLI title-cases it.
     if state.strip().lower() != NOT_ACTIVATED.lower():
         # The HMC refuses to delete a partition outside Not Activated (#950): a
         # run interrupted while its fixture is running needs a shutdown first.
         remedy = (
-            f"hmc chsysstate -m {inputs.system_name} -r lpar -n {inputs.fixture_lpar} "
-            f"-o shutdown --immed; once it is {NOT_ACTIVATED}, {remedy}"
+            f"hmc chsysstate {target} -o shutdown --immed; "
+            f"once it is {NOT_ACTIVATED}, {remedy}"
         )
     return Finding(
         "surviving partition",
@@ -242,9 +277,11 @@ def _stranded_slot(
             "stranded slot",
             f"dedicated slot {inputs.drc_index} on {inputs.system_name} is owned "
             f"by {owner}; the run left it assigned",
-            f"hmc chsyscfg -m {inputs.system_name} -r prof -i "
-            f'"name={inputs.profile_name},lpar_name={owner},'
-            f'io_slots-={inputs.drc_index}//0"',
+            _profile_change(
+                inputs.system_name,
+                f"name={inputs.profile_name},lpar_name={owner},"
+                f"io_slots-={inputs.drc_index}//0",
+            ),
         )
     return None
 
@@ -277,9 +314,11 @@ async def _profile_drift(call, inputs: RecoveryInputs) -> Finding | None:
         f"profile io_slots for {inputs.fixture_lpar} is {observed!r}, not the "
         f"captured baseline {inputs.baseline_io_slots!r}"
         + (f"; slot {inputs.drc_index} is still listed" if still_assigned else ""),
-        f"hmc chsyscfg -m {inputs.system_name} -r prof -i "
-        f'"name={inputs.profile_name},lpar_name={inputs.fixture_lpar},'
-        f'io_slots={inputs.baseline_io_slots}"',
+        _profile_change(
+            inputs.system_name,
+            f"name={inputs.profile_name},lpar_name={inputs.fixture_lpar},"
+            f"io_slots={inputs.baseline_io_slots}",
+        ),
     )
 
 
