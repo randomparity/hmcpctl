@@ -17,12 +17,12 @@ partition can appear after the journal says that it was not created.
 | --- | --- | --- |
 | Validate and admit | `ValueError`, `TypeError`, `HMCError` or `HMCTransportError` from reads | no |
 | REST create | HTTP 4xx, or 500 whose message starts with `REST0126` | refused |
-| REST create | `HMCTransportError`; any other HTTP status; an unreadable success reply | unknown |
+| REST create | `HMCTransportError`; any other HTTP status; a success reply without a partition | unknown |
 | After a refused REST create, before `mksyscfg` | `ValueError` from local checks | refused, then nothing |
 | `mksyscfg` | `ValueError` from the command builder or the SSH settings | no |
-| `mksyscfg` | exit status above 0 without a signal (`remote_nonzero_completed`) | refused |
-| `mksyscfg` | SSH login or host key refused, or connection refused | no |
-| `mksyscfg` | timeout, lost connection, no exit status, signal | unknown |
+| `mksyscfg` | exit status 1 to 127 without a signal | refused |
+| `mksyscfg` | SSH login, host key or connection refused; key file or host name not found; unusable key | no |
+| `mksyscfg` | timeout, lost connection, no exit status, signal, exit status 128 or more | unknown |
 | Read back, stamp, apply | parser or programming errors; other failures become steps | yes |
 
 The error alone cannot decide: a timed-out admission read and a timed-out create are both
@@ -37,7 +37,7 @@ entry. `CreateAttempt.sending()` wraps the two calls that send a create: it sets
 clears it again only for a `ValueError`, or an error that the table marks "refused" or "no". In
 both wrapped calls, a `ValueError` can only come before the send: the client and the transport
 turn later ones into `HMCError`. `create_lpar_via_cli` passes on `remote_nonzero_completed`, which
-it drops today.
+it drops today. A shell reports a command killed by a signal as 128 or more, so that is unknown.
 
 `_write_create` passes an attempt on the journaled route and, on an error, does the name lookup:
 
@@ -49,7 +49,8 @@ it drops today.
   appear. Look for it on the HMC before provisioning again or resuming`.
 
 A failed lookup when `may_exist` is false re-raises, as today. A TLS fingerprint error, from the
-create or the lookup, re-raises unchanged. The facade route and other callers do not change.
+create or the lookup, re-raises unchanged. A create that returns no partition UUID, `uncertain`
+today, shows the same advice. The facade route and other callers do not change.
 
 ## Failure model
 
@@ -58,12 +59,12 @@ create or the lookup, re-raises unchanged. The facade route and other callers do
 2. **Invariants:** a create that may have taken effect is not recorded `not_applied`; a refusal in
    the table does not need attention when no partition is listed.
 3. **Accepted:**
-   - A refusal the table does not list, such as a 500 with another code, ends `uncertain`.
-     Its cost is one check by the operator.
+   - A refusal or an unsent create that the table does not list, such as a 500 with another code
+     or a failed SSH key exchange, ends `uncertain`. Its cost is one check by the operator.
    - `resume` still settles an open create `not_applied` when no partition is listed, and creates
      again. Excluded by the operator; the message tells the operator to look first.
-   - A remote shell can report a killed command as an exit status above 128. The SSH transport and
-     its other callers take that as a completed refusal.
+   - `REST0126` wraps the error of a console command that ended, and one storage write had changed
+     something before it (ADR 0321). For a create, the name lookup covers that case.
 4. **Covered elsewhere:** hardware runs (#2279); a missing exit status (#2557).
 
 ## Success

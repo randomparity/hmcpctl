@@ -17,9 +17,9 @@ partitions.
 
 1. The create ends `not_applied`, and the run `failed`, only when both hold: the name lookup finds
    no partition, and no create was sent or the HMC refused it.
-2. These count as a refusal: an HTTP 4xx; an HTTP 500 whose message starts with `REST0126`, the
-   code the HMC returns for refused create values (ADR 0178, P38); a CLI exit status above 0
-   without a signal. SSH login, host key and connection refusals prove that no command was sent.
+2. These count as a refusal: an HTTP 4xx; an HTTP 500 whose message starts with `REST0126`,
+   seen for refused create values (ADR 0178, P38); a CLI exit status from 1 to 127 without a
+   signal. An SSH failure that comes before the command can be sent proves that none was.
 3. Any other error after the create was sent ends `uncertain`, and the run needs attention. The
    message says that the partition may still appear and to look for it first.
 4. The creation module records whether the partition may exist, around the two calls that send a
@@ -29,6 +29,8 @@ partitions.
 
 - A lost create needs a human: look for the partition, then `resume` or `abandon`.
 - An HTTP 500 without that code, which ended `failed` before, now needs attention.
+- `REST0126` reports that a console command ended with an error, not that it changed nothing:
+  ADR 0321 saw it after a partial storage change. The name lookup is what covers that case.
 - `resume` still takes an empty lookup as "not applied" (ADR 0313, Decision 3) and creates again.
   It is safe only after the operator has looked.
 - A new way to send the create must go through the same record.
