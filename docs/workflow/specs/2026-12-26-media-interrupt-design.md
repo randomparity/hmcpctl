@@ -15,7 +15,9 @@ it stands.
 
 A delete uses the pending mark as a create does. The arm sets the mark in place of the claim, saves
 the results file, and only then sends the call. The save covers a process that is killed, because
-the file on disk could otherwise still hold the claim. If the save fails, no delete is sent.
+the file on disk could otherwise still hold the claim. If the save fails, no delete is sent. The
+mark and the save are one plain function; the calls stay where they are, because the runner's
+startup check pairs each expected outcome with its call in the same function.
 
 | Event, for the three deletes of ST17 and ST22 | Claim | Pending mark |
 |---|---|---|
@@ -35,7 +37,8 @@ steps by hand.
 The step in the runner that already turns a copied claim into a pending mark also drops the copied
 `vmedia_orig_boot_order`. It prints that the file holds a saved boot order, names the file, and
 says that this run does not write it and how subtask 22 on that file does. The file keeps its
-record. A run on its own file restores as today.
+record. A run on its own file restores as today. The message is printed, not saved, so the guide
+asks for recovery of each of the two files that a run can restore, also when it is not the latest.
 
 Without the copied record ST20 is no longer held back by it: it reads its own baseline and puts
 that back, so the order that was there stays there. The check in `_require_recorded` loses only a
@@ -51,16 +54,20 @@ A claim that names no group, or that stands beside a pending mark, proves nothin
   Otherwise it reports the marked group, or the claimed one, or the empty mark that names no group,
   as pending.
 - `_unreadable_claims` also calls a claim beside a mark damaged, so recovery exits 2.
+- When a run restores such a record, the mark wins over the claim: in the runner's step for another
+  run's file, and in `_settle_restored_claim`. So the marked group is not lost.
 
 Files from before #2527 have no mark, and their rows decide as today.
 
 ## Text
 
 The preflight text of `vmedia-repository` says that subtask 22 also removes a medium and mapping
-that a restored earlier file names, and that no boot order is written. The guide says that an
-interrupted delete leaves an unconfirmed repository, that a boot order is restored only from its
-own file, and that saved files are moved aside after the last recovery check. Recovery's
-unconfirmed text names an interrupted delete too.
+that a restored earlier file names, and that it writes no boot order of another file. The guide
+says that an interrupted delete leaves an unconfirmed repository and which rows of the copy show
+it, that a boot order is restored only from its own file and holds back the boot test only there,
+that the operator compares it with the present one first, and that saved files are moved aside
+after the last recovery check. The arm's note on a pending repository gives that same order.
+Recovery's unconfirmed text names an interrupted delete too.
 
 ## Verification
 
@@ -77,14 +84,15 @@ three rules of the issue's evidence item 4. Each new test fails without its rule
 - Invariants and assets
   - a repository that someone made after an interrupted delete is not deleted by subtask 22, and
     recovery prints no delete command for it
-  - a run writes no boot order that it took from another run's file
+  - a run writes no boot order that this version took from another run's file
 - Accepted failure classes
   - those of the split design, except the interrupted delete of a file saved since this change
   - a delete that returned PASS and whose confirming read failed keeps the claim, and so does a
     delete that returned an error although the HMC did it, until a read shows no repository:
     criterion C2 keeps these results
-  - a file that a version before this change saved during a delete still holds a claim: the file
-    cannot show it. The guide says to find out who made the repository first
+  - a file saved before this change can hold a claim although its run stopped during a delete, or
+    a boot order copied from another file. The file cannot show it. The guide says to find out who
+    made the repository, and to compare the boot order, first
   - a killed process whose last save is older than its last step: the file can report a repository
     as unconfirmed that is gone or is the run's own, never as owned after a delete was sent
   - subtask 22 on the file that saved a boot order writes it, also over a later one: C3 asks for
