@@ -114,6 +114,7 @@ of subtasks 16 to 22 and 71 in their saved order, and ends in one state:
 | a create with any other status | `unclear` |
 | a delete that passed, or a SKIP row that says the repository was already gone | `gone` |
 | a delete with any other status | `unclear` |
+| the ST16 row `hmc_get_media_repository (restored ownership)`: a rerun dropped an earlier claim | `unclear` |
 
 A create that passed after an unclear step proves nothing, because the product also returns PASS
 for a repository that was already there. An unclear delete may have worked, so it ends the proof.
@@ -122,15 +123,18 @@ for a repository that was already there. An unclear delete may have worked, so i
 |---|---|
 | `made`, `vmedia_repo_created` true, the claimed group is the one the calls used | the run's own |
 | `made` without that claim, or with a claim on another group, or with damaged rows | unconfirmed |
-| `unclear`: a create or a delete that failed or gave no clear reply | unconfirmed |
+| `unclear`: a create or a delete that failed or gave no clear reply, or a dropped claim | unconfirmed |
 | `gone`: the repository was made after the run's own was deleted | unconfirmed |
 | `none` with the claim true: its rows are missing | unconfirmed |
-| `none`, and subtask 16 ran but left no create row of any status: it was interrupted | unconfirmed |
+| `none`, with rows of subtask 16 but no create row of any status, and a group is recorded | unconfirmed |
 | `none` otherwise: the run changed no repository | not read, no finding |
 
 - The calls used the configured group, which these files keep in `vg_uuid`. So a file with calls
   is read there, and in `vmedia_vg_uuid` when `vg_uuid` is empty. A file with a claim alone is read
   in the group of the claim, and in `vg_uuid` when it names none, as files from before #1347 do.
+- The old subtask 16 always left a create row, also when it did not create. So a file without one
+  was interrupted there. It recorded the listing row and the group before it sent the create, so
+  without an ST16 row or a group no create was sent.
 - When the group holds no repository there is no finding. No case ends without a read, a finding
   or a NOT READ line, except the last row.
 - `made` needs the claim too. The old arm claimed after it had read the repository back, and it
@@ -185,6 +189,7 @@ sanitized doubles only. No packaged code changes. No change to ST71's steps or t
   - a file edited by hand
   - an older file whose run was interrupted during a delete, after a create that passed: no row
     shows the delete, so a repository in that group still reads as the run's own
+  - an older file that was run twice more: the second rerun keeps no trace of the dropped claim
   - an older file whose create passed because another writer had just made the same repository
 - Covered elsewhere
   - target checks #2525; release route #2526; whole route #2354; selective reruns #2343;
