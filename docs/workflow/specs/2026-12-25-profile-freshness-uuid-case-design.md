@@ -56,7 +56,8 @@ partition whose `PartitionUUID` is malformed or differs from its entry.
   spelling.
 - Accepted failure classes
   - A UUID in any other field, in a name or in free text compares as text. A field is added
-    only when it is known to hold a resource UUID.
+    only when it is known to hold a resource UUID. So does a link of any other shape, such as
+    one that also names a resource by number. No capture has one in these records.
   - Within one record, two nested links that differ only in case count as the same link, because
     they name the same resource. Two partitions, or two profiles of one partition, that differ
     only in case are still refused by the inventory checks.
@@ -71,8 +72,8 @@ partition whose `PartitionUUID` is malformed or differs from its entry.
 
 ## Success
 
-1. Two reads that differ only in the case of a UUID in an `href`, an `AtomID`, a
-   `PartitionUUID` or the Atom `id` count as unchanged in both places, at any depth.
+1. Two reads that differ only in the case of a UUID in an `href` of the shape above, an
+   `AtomID`, a `PartitionUUID` or the Atom `id` count as unchanged in both places, at any depth.
 2. Another UUID, a missing or malformed one, a duplicated partition or profile, and any other
    text, attribute or element are refused with the present error types.
 3. The ETag rule, the requests and the returned records do not change.

@@ -401,11 +401,11 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     system and partition UUIDs, and subtask 77 its fixture's. Whether an HMC accepts another case in a path is not tested here. If it
     does not, a read fails before any write.
   - The system profile tools in `src/hmcpctl/operations/systems/profiles.py` read the
-    inventory twice in one call. Since #2546 they ignore case in the links, `AtomID` and
-    `PartitionUUID` at any depth of the partition and profile records they compare. A UUID
-    in another field of either record compares as text. If its case changes between those
-    reads, the call fails, and subtask 44 can keep its scratch system profiles, as today.
-    No issue owns this.
+    inventory twice in one call. Since #2546 they ignore case in `AtomID`, `PartitionUUID` and
+    links made only of resource types and UUIDs, at any depth of the partition and profile
+    records they compare. A UUID in another field or link of either record compares as
+    text. If its case changes between those reads, the call fails, and subtask 44 can keep
+    its scratch system profiles, as today. No issue owns this.
   - A UUID inside a name or description compares as text, because names and
     ownership stamps are exact.
 - Covered elsewhere
