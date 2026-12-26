@@ -5,6 +5,7 @@ The arm runs through the registered tools, over mocked HTTP and scripted SSH.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import asdict
@@ -354,58 +355,280 @@ def test_added(fault):
     assert found == OWN
 
 
+@pytest.fixture
+def recover(monkeypatch, tmp_path, capsys):
+    """Return a function that gives recovery's exit code and output for a run's rows."""
+    import live_test_recovery as recovery
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+
+    def run(hmc, state, rows=None):
+        document = {
+            "run": {"group": "network", "subtasks": [9], "partial": False},
+            "artifacts": asdict(state.artifacts),
+            "config": asdict(state.config),
+            "results": _saved(state) if rows is None else rows,
+        }
+        path = tmp_path / "results.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        done = len(hmc.mutations())
+        capsys.readouterr()  # what the run printed
+        code = recovery.main(["--results", str(path)])
+        assert len(hmc.mutations()) == done
+        output = capsys.readouterr().out
+        assert "hmc_delete_adapter" not in output and "rmhwres" not in output
+        return code, output
+
+    return run
+
+
+def _saved(state):
+    return json.loads(json.dumps(state.results, default=str))
+
+
+def _repair(hmc):
+    """Take the run's own adapters away, and end the fault."""
+    hmc.fault = ("",) * 5
+    for own in hmc.native:
+        for adapters in hmc.adapters.values():
+            adapters.pop(own, None)
+
+
+@pytest.mark.parametrize("phase", ["baseline", "added", "deleted", "now"])
+@pytest.mark.parametrize(("kind", "fault"), CASES)
+def test_recovery_disagreement(st9, recover, kind, fault, phase):
+    """A pair that disagrees is never clean, saved or fresh."""
+    side, *change = _faults(kind)[fault]
+    hmc = _hmc()
+    if phase != "now":
+        hmc.fault = (side, kind, phase, *change)
+    state = asyncio.run(st9(hmc))
+    if phase == "now":
+        assert recover(hmc, state)[0] == 0
+        hmc.fault = (side, kind, "deleted", *change)
+    else:
+        _repair(hmc)
+    code, output = recover(hmc, state)
+    assert code == 2, output
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize("lost", ["add", "delete"])
+def test_recovery_interrupted(st9, recover, kind, lost):
+    """An adapter that an interrupted step left behind is named."""
+    hmc = _hmc()
+    read, add, delete = hmc.http(kind)
+
+    def interrupted(request):
+        reply = add(request) if lost == "add" else None
+        # The slot collision is still refused.
+        return reply if reply and reply.is_error else httpx.Response(504)
+
+    hmc.http = lambda name, http=hmc.http: (
+        http(name)
+        if name != kind
+        else (read, interrupted, delete)
+        if lost == "add"
+        else (read, add, interrupted)
+    )
+    state = asyncio.run(st9(hmc))
+    own = next(key for key in hmc.native if key in hmc.adapters[kind])
+    code, output = recover(hmc, state)
+    assert code != 0
+    assert own.casefold() in output.casefold()
+    assert "MANUAL RECOVERY REQUIRED" in output
+
+
+@pytest.mark.parametrize("kind", STORAGE)
+@pytest.mark.parametrize("clients", [0, 1])
+def test_recovery_missing_slot(st9, recover, kind, clients):
+    """A missing slot is no disagreement."""
+    hmc = _hmc()
+    rows = [f"{VIOS},1,{USED[kind][0]},server,any,any", _native(kind)[1]]
+    if not clients:
+        hmc.adapters[kind].clear()
+    text = "\n".join(rows[: clients + 1])
+    hmc.fault = ("native", kind, "baseline", r"\A(.|\n)+", text)
+    code, output = recover(hmc, asyncio.run(st9(hmc)))
+    assert "disagree" not in output and "evidence" not in output
+    # ST9 found its VIOS by the vSCSI slot that is gone, so the label check objects.
+    assert code == (2 if kind == _SCSI_KIND else 0), output
+    assert ("label owners" in output) == (kind == _SCSI_KIND)
+
+
+_SCSI_TITLE = "hmc_run_command (vSCSI adapters, {})".format
+_FC_TITLE = "hmc_list_fc_ports (vFC adapters, {})".format
+
+
+def _rest_title(label, kind=_FC_KIND):
+    return f"hmc_list_adapters ({kind}, {label})"
+
+
+def _drop(*titles):
+    return lambda rows, by_title: [row for row in rows if row["tool"] not in titles]
+
+
+def _wrapped(rows, by_title):
+    for tool in ADD_TOOL.values():
+        fields = by_title[f"{tool} (paired)"]["data"]["Resource"]
+        slot = fields["VirtualSlotNumber"]
+        text = slot["text"] if isinstance(slot, dict) else slot
+        fields["VirtualSlotNumber"] = {"@attrs": {"ksv": "V1"}, "text": f"0{text}"}
+
+
+def _foreign(rows, by_title):
+    by_title[_SCSI_TITLE("after add")]["data"].append("lp7,7,4,client,1,11\n")
+
+
+def _cut(rows, by_title):
+    # Another whole copy that starts with the same text proves nothing here.
+    whole = by_title[_SCSI_TITLE("after delete")]["data"]
+    whole += "".join(f"lp7,7,{n},server,any,any\n" for n in range(100, 200))
+    by_title[_SCSI_TITLE("after delete")]["data"] = whole.splitlines(keepends=True)
+    by_title[_SCSI_TITLE("after add")]["data"] = whole[:2000]
+
+
+def _failed_row(title):
+    def change(rows, by_title):
+        by_title[title].update(status="FAIL", result="failed", data="unavailable")
+
+    return change
+
+
+def _other_native_ports(label):
+    def change(rows, by_title):
+        by_title[_FC_TITLE(label)]["data"][1]["wwpns"] = f"{'c' * 16},{'d' * 16}"
+
+    return change
+
+
+def _claim(place):
+    """A creation reply that names an adapter which no listing shows."""
+
+    def change(rows, by_title):
+        reply = by_title[f"{ADD_TOOL[_SCSI_KIND]} (paired)"]
+        text = json.dumps(reply).replace(reply["data"]["UUID"], FOREIGN)
+        if place == "only":
+            rows.remove(reply)
+        return (
+            [json.loads(text), *rows] if place == "first" else [*rows, json.loads(text)]
+        )
+
+    return change
+
+
+_AFTER_ADD = _SCSI_TITLE("after add"), _FC_TITLE("after add")
+_FC_ADDS = [f"{ADD_TOOL[_FC_KIND]} ({label})" for label in ("paired", "slot collision")]
 SAVED = {
-    "new": 0,
-    "before the change": 0,
-    "wrapped": 0,
-    "foreign": 2,
-    "cut": 2,
+    "new": (0, None),
+    "before the change": (0, _drop(*_AFTER_ADD)),
+    "wrapped": (0, _wrapped),
+    "foreign": (2, _foreign),
+    "cut": (2, _cut),
+    "no native baseline": (2, _drop(_FC_TITLE("baseline"))),
+    "failed native baseline": (2, _failed_row(_FC_TITLE("baseline"))),
+    "no REST baseline": (2, _drop(_rest_title("baseline"))),
+    "failed REST baseline": (2, _failed_row(_rest_title("baseline"))),
+    "no baseline or add": (
+        2,
+        _drop(_rest_title("baseline"), _FC_TITLE("baseline"), *_AFTER_ADD, *_FC_ADDS),
+    ),
+    "no REST after add": (2, _drop(_rest_title("after add"))),
+    "no creation reply": (2, _drop(_FC_ADDS[0])),
+    "failed later read": (0, _failed_row(_FC_TITLE("after delete"))),
+    "ports after delete": (2, _other_native_ports("after delete")),
+    "ports at the end": (2, _other_native_ports("final")),
+    "saved twice": (2, lambda rows, by_title: [*rows, by_title[_FC_TITLE("final")]]),
+    **{
+        f"other claim {place}": (2, _claim(place))
+        for place in ("only", "first", "last")
+    },
 }
 
 
 @pytest.mark.parametrize("saved", SAVED)
-def test_recovery_exit(st9, monkeypatch, tmp_path, capsys, saved):
-    import asyncio
-
-    import live_test_recovery as recovery
-
+def test_recovery_exit(st9, recover, saved):
+    expected, change = SAVED[saved]
     hmc = _hmc()
     state = asyncio.run(st9(hmc))
-    rows = json.loads(json.dumps(state.results, default=str))
-    by_title = {row["tool"]: row for row in rows}
-    if saved == "before the change":
-        rows = [
-            row
-            for row in rows
-            if not re.search("(vSCSI|vFC) adapters, after add", row["tool"])
-        ]
-        assert len(rows) == len(state.results) - 2
-    elif saved == "wrapped":
-        for tool in ADD_TOOL.values():
-            fields = by_title[f"{tool} (paired)"]["data"]["Resource"]
-            slot = fields["VirtualSlotNumber"]
-            text = slot["text"] if isinstance(slot, dict) else slot
-            fields["VirtualSlotNumber"] = {"@attrs": {"ksv": "V1"}, "text": f"0{text}"}
-    elif saved == "foreign":
-        title = "hmc_run_command (vSCSI adapters, after add)"
-        by_title[title]["data"].append("lp7,7,4,client,1,11\n")
-    elif saved == "cut":
-        # Another whole copy that starts with the same text proves nothing here.
-        label = "hmc_run_command (vSCSI adapters, {})".format
-        whole = by_title[label("after delete")]["data"]
-        whole += "".join(f"lp7,7,{n},server,any,any\n" for n in range(100, 200))
-        by_title[label("after delete")]["data"] = whole.splitlines(keepends=True)
-        by_title[label("after add")]["data"] = whole[:2000]
-    path = tmp_path / "results.json"
-    document = {
-        "run": {"group": "network", "subtasks": [9], "partial": False},
-        "artifacts": asdict(state.artifacts),
-        "config": asdict(state.config),
-        "results": rows,
-    }
-    path.write_text(json.dumps(document), encoding="utf-8")
-    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
-    done = len(hmc.mutations())
-    code = recovery.main(["--results", str(path)])
-    assert code == SAVED[saved], capsys.readouterr().out
-    assert len(hmc.mutations()) == done
+    rows = _saved(state)
+    if change:
+        rows = change(rows, {row["tool"]: row for row in rows}) or rows
+    code, output = recover(hmc, state, rows)
+    assert code == expected, output
+
+
+@pytest.mark.parametrize("ports", ["", f"{'C' * 16} {'D' * 16}"])
+def test_recovery_changed_ports(st9, recover, ports):
+    """Both fresh listings agree, but not on the pair of the baseline."""
+    hmc = _hmc()
+    state = asyncio.run(st9(hmc))
+    (adapter,) = hmc.adapters[_FC_KIND].values()
+    del adapter["WWPNs"], hmc.fc[1]["wwpns"]
+    if ports:
+        adapter["WWPNs"] = ports
+        hmc.fc[1]["wwpns"] = ports.casefold().replace(" ", ",")
+    code, output = recover(hmc, state)
+    assert code == 2 and "ports differ from the baseline" in output
+
+
+def test_recovery_reordered(st9, recover, monkeypatch):
+    """The serving VIOS is not the first one either."""
+    hmc = _hmc(reorder=True)
+    vioses = hmc._hmc_list_vios({})[1]
+    other = {"PartitionName": "vios-B", "PartitionID": "2"}
+    vioses["entries"].insert(0, {"UUID": FOREIGN, "Resource": other})
+    monkeypatch.setattr(hmc, "_hmc_list_vios", lambda _: ("PASS", vioses))
+    assert recover(hmc, asyncio.run(st9(hmc)))[0] == 0
+
+
+def test_recovery_later_server_slot(st9, recover):
+    """A cut baseline is not judged by what the VIOS shows after the run."""
+    hmc = _hmc()
+    hmc.scsi += "".join(f"{VIOS},1,{n},server,any,any\n" for n in range(100, 200))
+    read, _, delete = hmc.http(_FC_KIND)
+    refused = httpx.Response(400)
+    http = hmc.http
+    hmc.http = lambda kind: (
+        http(kind) if kind == _SCSI_KIND else (read, lambda _: refused, delete)
+    )
+    state = asyncio.run(st9(hmc))
+    assert len(hmc.native) == 1
+    code = recover(hmc, state)[0]
+    hmc.scsi += f"{VIOS},1,300,server,3,77\n"
+    assert (code, recover(hmc, state)[0]) == (0, 0)
+
+
+def test_recovery_older_owners(st9, recover, monkeypatch):
+    """An older file has no owner inventory, and its VIOS has another name today."""
+    hmc = _hmc()
+    state = asyncio.run(st9(hmc))
+    older = (
+        "hmc_list_adapters",
+        "hmc_run_command (vSCSI adapters, ",
+        _FC_TITLE("")[:-1],
+    )
+    rows = [
+        row
+        for row in _saved(state)
+        if row["tool"].startswith((*older, *ADD_TOOL.values()))
+        and "label" not in row["tool"]
+        and row["tool"] not in _AFTER_ADD
+    ]
+    status, vioses = hmc._hmc_list_vios({})
+    vioses = json.loads(json.dumps(vioses).replace(VIOS, "vios-new"))
+    monkeypatch.setattr(hmc, "_hmc_list_vios", lambda _: (status, vioses))
+    hmc.scsi = hmc.scsi.replace(VIOS, "vios-new")
+    hmc.fc[0]["lpar_name"] = "vios-new"
+    code, output = recover(hmc, state, rows)
+    assert code == 0, output
+
+
+def test_recovery_without_vios(st9, recover, monkeypatch):
+    hmc = _hmc(scsi=f"{LPAR},3,2,client,1,11\n")
+    none = {"entries": [], "unreadable_systems": []}
+    monkeypatch.setattr(hmc, "_hmc_list_vios", lambda _: ("PASS", none))
+    state = asyncio.run(st9(hmc))
+    assert not hmc.native
+    code, output = recover(hmc, state)
+    assert code == 0, output

@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.errors import HMCError
-from live_test import network_mappings, network_native, network_rest
+from live_test import (
+    network_mappings,
+    network_native,
+    network_pairing,
+    network_rest,
+)
 from live_test.arms import network
 from live_test.observation import CallFailure
 from live_test.results import field
@@ -88,6 +93,44 @@ _NATIVE_TITLES = {
     ),
     network_rest.FC: re.compile(rf"hmc_list_fc_ports \(vFC adapters, (?:{_READS})\)"),
 }
+#: What a REST and a native title call each moment that ST9 reads both listings at.
+#: Recovery files its own two reads under "now".
+_MOMENTS = {
+    "at the baseline": ("baseline", "baseline"),
+    "after the add": ("after add", "after add"),
+    "after the delete": ("after verified fixture delete", "after delete"),
+    "at the end": ("final", "final"),
+    "now": ("now", "now"),
+}
+_REST_TITLE = "hmc_list_adapters ({}, {})"
+_NATIVE_TITLE = {
+    network_rest.SCSI: "hmc_run_command (vSCSI adapters, {})",
+    network_rest.FC: "hmc_list_fc_ports (vFC adapters, {})",
+}
+#: ST9 makes these REST reads only after it tried to add an adapter.
+_AFTER_ADDS = ("after slot collision", "after add", "after verified fixture delete")
+#: Each checked listing and creation reply by its title. None is a whole listing that
+#: ST9 checked and the results file holds only in part.
+Read = dict[str, Any]
+Owners = tuple[network_rest.Owners, network_rest.Owners]  # saved, current
+
+
+def _pairs(kind: str) -> dict[str, tuple[str, str]]:
+    """The REST and the native title of each moment."""
+    return {
+        moment: (_REST_TITLE.format(kind, rest), _NATIVE_TITLE[kind].format(native))
+        for moment, (rest, native) in _MOMENTS.items()
+    }
+
+
+def _paired_add(kind: str) -> str:
+    return next(
+        title
+        for title, added in _ADDS.items()
+        if added == kind and title.endswith("(paired)")
+    )
+
+
 #: One line of a native vSCSI listing, whatever its numbers hold.
 _SCSI_LINE = re.compile(
     r"^[^,\n]*,[^,\n]*,[^,\n]*,(?:client|server),[^,\n]*,[^,\n]*$", re.MULTILINE
@@ -234,7 +277,7 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         kind = "mapping" if inputs.mapping_reads else "REST"
         if not (inputs.mapping_reads or inputs.rest_reads):
             kind = "label" if inputs.stages or not inputs.native_reads else "native"
-        problems = [f"Invalid ST9 {kind} result envelope", *_saved_native(inputs)]
+        problems = [f"Invalid ST9 {kind} result envelope", *_saved_native(inputs, {})]
         network_labels.unverified(inputs, problems)
         raise StateUnreadable("; ".join(problems))
     listing = _scsi_listing(inputs.system_name)
@@ -253,7 +296,8 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         # A failed network check must not hide independent storage drift.
         findings = error.findings
         unreadable.append(str(error))
-    owners = await _compare_adapters(call, inputs, findings, unreadable)
+    read: Read = {}
+    owners = await _compare_adapters(call, inputs, findings, unreadable, read)
     saved = [_recorded_mapping(row) for row in inputs.mapping_reads]
     if saved and inputs.mapping_reads[0]["tool"] != network_mappings.BASELINE:
         saved[0] = None
@@ -265,13 +309,14 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     await network_labels.check(
         keep_scsi_reply,
         inputs,
-        owners,
+        owners and owners[1],
         mapping,
         mappings=saved,
         findings=findings,
         unreadable=unreadable,
     )
-    await _check_native(call, inputs, unreadable, scsi_replies)
+    await _check_native(call, inputs, unreadable, scsi_replies, read)
+    _compare_pairs(inputs, owners, saved[0] if saved else None, read, unreadable)
     if unreadable:
         raise StateUnreadable("; ".join(unreadable), findings)
     return findings
@@ -286,14 +331,14 @@ def _scsi_listing(system: str) -> str:
 
 def _listing_read(
     kind: str, status: object, data: object, added: tuple[str, str] | None = None
-) -> bool:
-    """Whether a native listing was read. Raises BadListing when it is bad."""
+) -> list[dict[str, str]] | None:
+    """A native listing, or None when it was not read. Raises BadListing."""
     if status == "FAIL" and isinstance(data, str):
         if network_native.refused(data):
             raise network_native.BadListing(repr(data[-80:]))
         if _holds_native_rows(data):
             raise network_native.BadListing("a failed read that holds rows")
-        return False
+        return None
     if status != "PASS":
         raise network_native.BadListing(f"unusable status {str(status)[:20]!r}")
     if kind == network_rest.SCSI:
@@ -303,8 +348,7 @@ def _listing_read(
             if isinstance(text, str)
             else None
         )
-    network_native.checked(data, added)
-    return True
+    return network_native.checked(data, added)
 
 
 def _joined(lines: list) -> str | None:
@@ -325,7 +369,7 @@ def _added(inputs: NetworkInputs, kind: str | None) -> tuple[str, str] | None:
     return None
 
 
-def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
+def _saved_native(inputs: NetworkInputs, read: Read, *fresh: str) -> list[str]:
     """What is wrong with each saved native row, by the check the arm makes."""
     whole = [
         text
@@ -335,10 +379,10 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
         and not _after_add(row)
         if (text := _joined(row["data"])) is not None
     ]
-    whole.extend(fresh)
     problems = []
     for row in inputs.native_reads:
         kind, status, data = _native_kind(row), row.get("status"), row.get("data")
+        partial = False
         try:
             if kind is None:
                 raise network_native.BadListing("malformed tool label or subtask")
@@ -349,14 +393,18 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
                 and len(data) >= _TEXT_LIMIT
             ):
                 # The arm saves the listing after an add whole. No other copy shows it.
-                copies = [] if _after_add(row) else whole
+                copies = [] if _after_add(row) else [*whole, *fresh]
                 data = next((text for text in copies if text.startswith(data)), None)
+                # The fresh text also shows what changed after the run.
+                partial = data not in whole
                 if data is None:
                     raise network_native.BadListing(
                         "cut by the recorder, no matching whole copy"
                     )
             own = _added(inputs, kind) if _after_add(row) else None
-            _listing_read(kind, status, data, own)
+            rows = _listing_read(kind, status, data, own)
+            if rows is not None:
+                read[row["tool"]] = None if partial else rows
         except network_native.BadListing as error:
             number = inputs.history.index(row) + 1
             title = str(row.get("tool"))[:80]
@@ -366,11 +414,8 @@ def _saved_native(inputs: NetworkInputs, *fresh: str) -> list[str]:
 
 def _never_listed(inputs: NetworkInputs, kind: str) -> bool:
     """ST9 could not list this kind either, and REST covers the partition's own."""
-    # A read after an add follows a baseline read that passed, so it adds nothing.
     statuses = [
-        row.get("status")
-        for row in inputs.native_reads
-        if _native_kind(row) == kind and not _after_add(row)
+        row.get("status") for row in inputs.native_reads if _native_kind(row) == kind
     ]
     return bool(statuses) and set(statuses) == {"FAIL"} and kind in inputs.adapters
 
@@ -380,20 +425,21 @@ async def _check_native(
     inputs: NetworkInputs,
     unreadable: list[str],
     scsi_replies: list[tuple[str, Any]],
+    read: Read,
 ) -> None:
     """Check every saved native row and one fresh listing of each kind."""
     if not inputs.native_reads:
         return
     system = inputs.system_name
     if not network_labels._selector(system):
-        unreadable.extend(_saved_native(inputs))
+        unreadable.extend(_saved_native(inputs, read))
         unreadable.append("Cannot list native adapters: unusable system name")
         return
     if not scsi_replies:
         scsi_replies = [await call("hmc_run_command", cmd=_scsi_listing(system))]
     status, text = scsi_replies[-1]
     whole = [text] if status == "PASS" and isinstance(text, str) else []
-    unreadable.extend(_saved_native(inputs, *whole))
+    unreadable.extend(_saved_native(inputs, read, *whole))
     replies = {
         network_rest.SCSI: ("fresh vSCSI listing", scsi_replies[-1]),
         network_rest.FC: (
@@ -406,8 +452,11 @@ async def _check_native(
         if status == "FAIL":
             data = data.message if isinstance(data, CallFailure) else str(data)
         try:
-            if not _listing_read(kind, status, data):
+            rows = _listing_read(kind, status, data)
+            if rows is None:
                 unavailable.append((kind, name))
+            else:
+                read[_NATIVE_TITLE[kind].format("now")] = rows
         except network_native.BadListing as error:
             unreadable.append(
                 f"Inspect the native adapter slots on the HMC: {name}: {error}"
@@ -415,6 +464,115 @@ async def _check_native(
     for kind, name in unavailable:
         if unreadable or not _never_listed(inputs, kind):
             unreadable.append(f"Could not read the {name}")
+
+
+def _lost_ports(before: network_pairing.Agreed, after: network_pairing.Agreed) -> bool:
+    """Whether an adapter no longer shows the REST port pair that it had."""
+    return any(
+        old.ports and old.ports != after.adapters[key].ports
+        for key, old in before.adapters.items()
+        if key in after.adapters
+    )
+
+
+def _scope(
+    inputs: NetworkInputs, owners: Owners, moment: str, rows: list[dict[str, str]]
+) -> network_rest.Owners:
+    """The owners at one moment. An older file has the VIOS names only in *rows*."""
+    if moment == "now":
+        return owners[1]
+    if any(row["tool"] == _VIOS for row in inputs.rest_reads):
+        return owners[0]
+    saved = {int(row["lpar_id"]): row["lpar_name"] for row in rows}
+    names = {n: saved.get(n, name) for n, name in owners[0].server_names.items()}
+    return replace(owners[0], server_names=names)
+
+
+def _compare_kind(
+    inputs: NetworkInputs,
+    kind: str,
+    owners: Owners,
+    mapping: dict | None,
+    read: Read,
+) -> list[str]:
+    """Name each pair of one kind that disagrees."""
+    problems = []
+    baseline = None
+    created = read.get(_paired_add(kind))
+    for moment, pair in _pairs(kind).items():
+        listed, rows = map(read.get, pair)
+        if listed is None or rows is None:
+            continue
+        scope = _scope(inputs, owners, moment, rows)
+        known = [(str(number), name) for number, name in scope.server_names.items()]
+        # Only the server slots that `added` uses depend on the choice of VIOS.
+        vios = next(iter(known), ("", ""))
+        if mapping is not None:
+            vios = mapping["server_id"], mapping["vios"]
+        try:
+            agreed = network_pairing.compare(
+                kind, scope, (str(scope.number), inputs.lpar_name), vios, rows, listed
+            )
+            if moment == "at the baseline":
+                baseline = agreed
+            elif baseline and moment == "after the add" and created:
+                end = vios[0], baseline.slot or ""
+                network_pairing.added(kind, baseline, agreed, created, end)
+            elif baseline and _lost_ports(baseline, agreed):
+                raise network_pairing.Disagreement("ports differ from the baseline")
+        except network_pairing.Disagreement as error:
+            problems.append(
+                f"Inspect both listings of {inputs.lpar_name}'s {kind} adapters before "
+                f"any repair: they disagree {moment}: {error}"
+            )
+    return problems
+
+
+def _missing_evidence(kind: str, titles: list[str], read: Read) -> list[str]:
+    """What a file that shows an add must hold to prove what was there before it."""
+    pairs = _pairs(kind)
+    paired = _paired_add(kind)
+    adds = {title for title, added in _ADDS.items() if added == kind}
+    adds.update(_REST_TITLE.format(kind, label) for label in _AFTER_ADDS)
+    missing = []
+    if adds.intersection(titles) and not read.keys() >= {*pairs["at the baseline"]}:
+        missing.append("their baseline")
+    listed, rows = pairs["after the add"]
+    if rows in read and not read.keys() >= {listed, paired}:
+        missing.append("the added one")
+    return missing
+
+
+def _compare_pairs(
+    inputs: NetworkInputs,
+    owners: Owners | None,
+    mapping: dict | None,
+    read: Read,
+    unreadable: list[str],
+) -> None:
+    """Apply ST9's rule for two listings to each saved pair and to the current one."""
+    titles = [
+        str(row.get("tool"))
+        for row in inputs.history
+        if isinstance(row, dict) and row.get("subtask") == network.SUBTASK
+    ]
+    missing = []
+    for kind in _NATIVE_TITLE:
+        unique = {_paired_add(kind)}.union(*_pairs(kind).values())
+        unreadable.extend(
+            f"Inspect the results: {title!r} is saved more than once"
+            for title in sorted(unique)
+            if titles.count(title) > 1
+        )
+        if owners is not None:
+            unreadable.extend(_compare_kind(inputs, kind, owners, mapping, read))
+        missing += [
+            f"Inspect {inputs.lpar_name}'s {kind} adapters: no evidence of {what} is saved"
+            for what in _missing_evidence(kind, titles, read)
+        ]
+    # A row that is bad or cannot be read is already named.
+    if not unreadable:
+        unreadable.extend(missing)
 
 
 def _saved_owners(inputs: NetworkInputs, system: str, lpars: object, vioses: object):
@@ -465,16 +623,19 @@ async def _rest_owners(call, inputs: NetworkInputs):
 
 
 def _check_saved_adapters(
-    inputs: NetworkInputs, before: network_rest.Owners, unreadable: list[str]
+    inputs: NetworkInputs,
+    before: network_rest.Owners,
+    unreadable: list[str],
+    read: Read,
 ) -> None:
     invalid = False
     for row in inputs.rest_reads:
         tool = row["tool"]
         try:
             if kind := _storage_kind(tool):
-                network_rest.adapters(row.get("data"), kind, before)
+                read[tool] = network_rest.adapters(row.get("data"), kind, before)
             elif tool in _ADDS:
-                network_rest.created(row.get("data"), _ADDS[tool], before)
+                read[tool] = network_rest.created(row.get("data"), _ADDS[tool], before)
         except ValueError:
             invalid = True
     if invalid:
@@ -486,8 +647,8 @@ async def _compare_adapter(
     inputs: NetworkInputs,
     kind: str,
     findings: list[Finding],
-    *,
-    owners: tuple[network_rest.Owners, network_rest.Owners] | None = None,
+    read: Read,
+    owners: Owners | None = None,
 ) -> None:
     baseline = inputs.adapters[kind]
     status, data = await call(
@@ -503,7 +664,9 @@ async def _compare_adapter(
         before = network.storage_placements(
             network_rest.adapters(baseline, kind, before_owners)
         )
-        now = network.storage_placements(network_rest.adapters(data, kind, now_owners))
+        listed = network_rest.adapters(data, kind, now_owners)
+        now = network.storage_placements(listed)
+        read[_REST_TITLE.format(kind, "now")] = listed
     else:
         before = network.adapter_placements(baseline)
         now = network.adapter_placements(data) if status == "PASS" else None
@@ -522,15 +685,19 @@ async def _compare_adapter(
 
 
 async def _compare_adapters(
-    call, inputs: NetworkInputs, findings: list[Finding], unreadable: list[str]
-) -> network_rest.Owners | None:
+    call,
+    inputs: NetworkInputs,
+    findings: list[Finding],
+    unreadable: list[str],
+    read: Read,
+) -> Owners | None:
     paired = []
     for kind in inputs.adapters:
         if kind in network_rest.REMOTE_FIELDS:
             paired.append(kind)
         else:
             try:
-                await _compare_adapter(call, inputs, kind, findings)
+                await _compare_adapter(call, inputs, kind, findings, read)
             except StateUnreadable as error:
                 unreadable.append(str(error))
     if not paired and not inputs.rest_reads:
@@ -540,13 +707,15 @@ async def _compare_adapters(
     except ValueError:
         unreadable.append("Could not verify paired REST ownership")
         return None
-    _check_saved_adapters(inputs, owners[0], unreadable)
+    _check_saved_adapters(inputs, owners[0], unreadable, read)
     for kind in paired:
         try:
-            await _compare_adapter(call, inputs, kind, findings, owners=owners)
+            await _compare_adapter(
+                call, inputs, kind, findings, owners=owners, read=read
+            )
         except ValueError:
             unreadable.append(f"Could not verify {kind} REST ownership")
-    return owners[1]
+    return owners
 
 
 async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:

@@ -1026,6 +1026,16 @@ exit 2 after a repair. The message then also names each fresh listing that is ba
 could not be read. If ST9 never managed to list the vFC adapters and recovery cannot
 either, recovery relies on the REST comparison and can exit 0 without a message.
 
+Recovery then compares the REST and the native listing of each kind, by the rule ST9 uses:
+the saved pairs at the baseline, after the add, after the delete and at the end, and the
+two fresh ones. Exit 2 follows if a pair disagrees, if an adapter no longer shows its
+baseline port pair, or if ST9 tried to add an adapter and its baseline is not saved. The
+message names the partition, kind and moment. Inspect both listings before any repair. If
+only the fresh pair disagrees, another user may have changed an adapter between the two
+reads, so run recovery again. A saved pair that disagrees keeps that file at exit 2.
+An adapter whose `MANUAL RECOVERY REQUIRED` row says `ownership not proven` is known only
+by the UUID in its creation reply. Find it in both listings before you delete it.
+
 ### The vmedia arm
 
 The vmedia arm verifies the media-repository, optical-media and mapping
