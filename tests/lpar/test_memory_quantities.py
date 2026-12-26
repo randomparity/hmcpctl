@@ -662,6 +662,33 @@ async def test_native_process_failure_with_unchanged_readback_is_rejected(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,signal,returncode",
+    [
+        (-1, ("TERM", False, "", ""), -15),
+        (None, None, None),
+    ],
+)
+async def test_uncertain_process_exit_never_means_refused(
+    quantity_boundary, status, signal, returncode
+):
+    import asyncssh
+
+    b = quantity_boundary
+    b.after = deepcopy(b.before)
+    error = HMCError("submission terminated")
+    error.__cause__ = asyncssh.ProcessError(
+        None, "chhwres", None, status, signal, returncode, "", ""
+    )
+    b.submit_error = error
+    result = await change(b, operation="add", quantity_mib=512)
+    assert result["outcome"] == "unverified"
+    assert not result["workflow_completed"]
+    assert result["submission_error"] == "submission terminated"
+    b.command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_post_submit_containment_loss_cannot_be_reported_applied(
     quantity_boundary, monkeypatch
 ):

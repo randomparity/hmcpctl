@@ -384,7 +384,9 @@ async def change_lpar_memory(
     except HMCError as exc:
         error = str(exc)[:2048]
         native_rejection = isinstance(exc.__cause__, asyncssh.ProcessError) and (
-            exc.__cause__.exit_status is not None and exc.__cause__.exit_status != 0
+            exc.__cause__.exit_status is not None
+            and exc.__cause__.exit_status > 0
+            and exc.__cause__.exit_signal is None
         )
     try:
         observed_kind, observed_id = await contained_partition(hmc, system_uuid, uuid)
