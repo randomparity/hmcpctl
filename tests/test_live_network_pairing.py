@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import httpx
 import pytest
@@ -570,6 +570,20 @@ def test_recovery_changed_ports(st9, recover, ports):
         hmc.fc[1]["wwpns"] = ports.casefold().replace(" ", ",")
     code, output = recover(hmc, state)
     assert code == 2 and "ports differ from the baseline" in output
+
+
+def test_recovery_missing_is_always_named(st9, recover, monkeypatch):
+    """Another fault does not hide it, and a saved name cannot forge a line."""
+    hmc = _hmc()
+    state = asyncio.run(st9(hmc))
+    add = {"subtask": 9, "tool": _FC_ADDS[0], "status": "FAIL", "data": "lost"}
+    trip = {"subtask": 9, "tool": "network round trip", "status": "FAIL", "data": ""}
+    state.config = replace(state.config, lp3_name="lp\x1b[2J\nCLEAN")
+    monkeypatch.setattr(hmc, "_hmc_list_virtual_networks", lambda _: ("FAIL", ""))
+    code, output = recover(hmc, state, [trip, add])
+    assert code == 2 and "could not list the virtual networks" in output
+    assert f"{_FC_KIND}: cannot verify the baseline of an add" in output
+    assert "\x1b" not in output and "\nCLEAN" not in output
 
 
 @pytest.mark.parametrize("value", [[], ["c" * 16], 7])

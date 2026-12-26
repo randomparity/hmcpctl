@@ -1034,9 +1034,9 @@ message names the partition, kind and moment. Inspect both listings before any r
 only the fresh pair disagrees, another user may have changed an adapter between the two
 reads, so run recovery again. A saved pair that disagrees keeps that file at exit 2.
 A `MANUAL RECOVERY REQUIRED` row that says `ownership not proven` may name an adapter left
-in place, but only by the UUID its creation reply claimed. That adapter is the run's only
-if both listings show it now and neither baseline listing does. Check this before you
-delete it.
+in place, but only by the UUID its creation reply claimed. Leave that adapter alone unless
+the REST listing shows this UUID now and not at the baseline, and both listings show the
+slot and server end of that reply. The native listing has no UUIDs, so match it by slot.
 
 ### The vmedia arm
 

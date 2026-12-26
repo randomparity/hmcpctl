@@ -585,8 +585,9 @@ def placement_drift(baseline: Adapters, after: Adapters | None) -> str:
         "adapter the run's results prove is its own (only a MANUAL RECOVERY REQUIRED row "
         "reporting an unconfirmed deletion, or a client network adapter that was not "
         "deleted, does; a row that says 'ownership not proven' may name an adapter left "
-        "in place, but only by the UUID its creation reply claimed: that one is the run's "
-        "only if both listings show it now and neither baseline listing does); "
+        "in place, but only by the UUID its creation reply claimed: leave that adapter "
+        "alone unless REST shows this UUID now and not at the baseline, and both listings "
+        "show the slot and server end of that reply); "
         f"restore each of {off} to its "
         f"baseline placement ({fields}) {[baseline[k] for k in off]}"
     )

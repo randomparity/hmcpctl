@@ -67,8 +67,7 @@ delete`.
 The line about `after add` in the last but one row is new. It changes the expected result of
 `test_native_fresh_unavailable` on purpose.
 
-The message for missing evidence is given only if nothing else is already unreadable, since a bad
-row is then named already. A disagreement is always given.
+Disagreements and missing evidence are always named, also beside another problem.
 
 The serving VIOS comes from the saved mapping baseline. `compare` needs one, but only the server
 slots that `added` uses depend on it. Files without the mapping row have no native `after add`
@@ -83,8 +82,9 @@ A disagreement names the slots or partitions that differ, and asks for both list
 inspected before any repair. Recovery prints no delete command for a storage adapter. The hint of
 `placement_drift` points to the `MANUAL RECOVERY REQUIRED` rows. One that reports an unconfirmed
 deletion proves that the adapter is the run's. One that says `ownership not proven` may name an
-adapter left in place, but only by the UUID that the creation reply claimed. It is the run's only
-if both listings show it now and neither baseline listing does.
+adapter left in place, but only by the UUID that the creation reply claimed. The
+operator must leave that adapter alone unless the REST listing shows this UUID now and not at the
+baseline, and both listings show the slot and server end of that reply.
 
 ## Failure model
 
@@ -109,7 +109,7 @@ if both listings show it now and neither baseline listing does.
 - **Boundary:** a results file and HMC replies that recovery already reads. There is no new read,
   permission or format.
 - **Control:** a row reaches the comparison only after its reader accepted it. Messages hold slot
-  and partition numbers from checked rows, not port values.
+  and partition numbers from checked rows and the escaped partition name, not port values.
 - **Out of scope:** a file edited to be consistent and false.
 
 ## Success

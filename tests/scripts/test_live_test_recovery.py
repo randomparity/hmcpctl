@@ -3146,9 +3146,11 @@ def native_run(tmp_path, monkeypatch, mock_hmc):
             try:
                 findings = await real_check(*args)
             except recovery.StateUnreadable as error:
-                run.problems = str(error).split("; ")
+                problems = str(error).split("; ")
+                run.missing = [p for p in problems if ": cannot verify the " in p]
+                run.problems = [p for p in problems if p not in run.missing]
                 raise
-            run.problems = []
+            run.problems = run.missing = []
             return findings
 
         for module in ("server_tools.command", "ssh.io_inventory"):
@@ -3279,6 +3281,7 @@ def test_native_fresh_unavailable(native_run, failed, fresh, expected):
     code, problems, reads = run.recover()
     assert code == 2
     assert [expected in problem for problem in problems] == [True]
+    assert len(run.missing) == ("baseline" in failed)
     assert reads == _BOTH_READS
 
 

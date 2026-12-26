@@ -526,7 +526,7 @@ def _compare_kind(
                 raise network_pairing.Disagreement("ports differ from the baseline")
         except network_pairing.Disagreement as error:
             problems.append(
-                f"Inspect both listings of {inputs.lpar_name}'s {kind} adapters before "
+                f"Inspect both listings of {inputs.lpar_name!r}, {kind}, before "
                 f"any repair: they disagree {moment}: {error}"
             )
     return problems
@@ -540,10 +540,10 @@ def _missing_evidence(kind: str, titles: list[str], read: Read) -> list[str]:
     adds.update(_REST_TITLE.format(kind, label) for label in _AFTER_ADDS)
     missing = []
     if adds.intersection(titles) and not read.keys() >= {*pairs["at the baseline"]}:
-        missing.append("their baseline")
+        missing.append("the baseline of an add")
     listed, rows = pairs["after the add"]
     if rows in read and not read.keys() >= {listed, paired}:
-        missing.append("the added one")
+        missing.append("the added adapter")
     return missing
 
 
@@ -571,12 +571,10 @@ def _compare_pairs(
         if owners is not None:
             unreadable.extend(_compare_kind(inputs, kind, owners, mapping, read))
         missing += [
-            f"Inspect {inputs.lpar_name}'s {kind} adapters: no evidence of {what} is saved"
+            f"Inspect {inputs.lpar_name!r}, {kind}: cannot verify {what}"
             for what in _missing_evidence(kind, titles, read)
         ]
-    # A row that is bad or cannot be read is already named.
-    if not unreadable:
-        unreadable.extend(missing)
+    unreadable.extend(missing)
 
 
 def _saved_owners(inputs: NetworkInputs, system: str, lpars: object, vioses: object):
