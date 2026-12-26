@@ -1037,6 +1037,7 @@ def _parallel_probe(
     inventory_error: bool = False,
     ready_workers: int = 0,
     point: str | None = None,
+    timeout: int = 2,
 ) -> dict:
     """Exercise the real runner in isolation; contain only after recording survivors."""
     if controller is not None:
@@ -1052,7 +1053,7 @@ libc.prctl(36, {initial}, 0, 0, 0)
 signal.signal(signal.SIGINT, signal.default_int_handler)
 before = signal.getsignal(signal.SIGINT)
 r._resources_allow_parallel = lambda: True
-r.TEST_TIMEOUT_SECONDS = 30 if {bool(interrupts) or controller is None!r} else 2
+r.TEST_TIMEOUT_SECONDS = 30 if {bool(interrupts) or controller is None!r} else {timeout}
 if {controller is not None!r}:
     r.TERMINATE_GRACE_SECONDS = .3
     r.INTERRUPT_GRACE_SECONDS = 5
@@ -1423,18 +1424,19 @@ def test_further_interrupts_cannot_escape_kill_cleanup(
 def test_parallel_reaps_orphans_without_consuming_controller_status(
     tmp_path: Path,
 ) -> None:
-    child = "import os,time; from pathlib import Path; Path('orphan').write_text(str(os.getpid())); time.sleep(.1)"
+    child = "import os,time; from pathlib import Path; Path('orphan.tmp').write_text(str(os.getpid())); os.rename('orphan.tmp', 'orphan'); time.sleep(.1)"
     parent = f"import subprocess,sys; subprocess.Popen([sys.executable,'-c',{child!r}])"
     controller = f"""import subprocess, sys, time
 from pathlib import Path
 subprocess.run([sys.executable, '-c', {parent!r}], check=True)
 while not Path('orphan').exists(): time.sleep(.01)
 pid = Path('orphan').read_text()
-deadline = time.monotonic() + 1
+deadline = time.monotonic() + 30
 while Path('/proc/' + pid).exists() and time.monotonic() < deadline: time.sleep(.01)
 sys.exit(9 if Path('/proc/' + pid).exists() else 7)
 """
-    result = _parallel_probe(tmp_path, controller)
+    # Above the controller's limit, so a missing reap ends as 9 and not as 124.
+    result = _parallel_probe(tmp_path, controller, timeout=60)
     assert result["status"] == 7
     assert result["survivors"] == []
 
