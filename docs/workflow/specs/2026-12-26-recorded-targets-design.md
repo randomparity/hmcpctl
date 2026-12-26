@@ -14,14 +14,18 @@ arm already share. All three call it. No second copy stays, and the saved record
 
 `select_vios` takes the VIOS listing that its caller has read and recorded. It returns the only VIOS
 listed, or the only one whose volume groups include `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, as today.
-With two or more VIOSs it reads the volume groups of each and records each read as a row. It raises
-`TargetRefused` with the reason when no single VIOS follows.
+With two or more VIOSs it reads the volume groups of each. It raises `TargetRefused` with the reason
+when no single VIOS follows. The media arm records each group read as a row, as today. ST0 and ST1
+do not: the release checks of `storage-core` and `round2-core` accept only a fixed set of ST0 rows,
+so a new row would make the evidence of a good run invalid.
 
-- **ST0** records what the rule gives. When it gives none, ST0 records none, and a SKIP row
-  `recorded VIOS` holds the reason. A group read that failed is a FAIL row, as other failed reads are.
-- **ST1** applies the rule only while no VIOS is recorded, as it does today. Its two assertions on
-  the listing stay and do not depend on the rule. A partition ID of a wrong type is now a reason to
-  record none; it no longer stops the run.
+- **ST0** records what the rule gives. When it gives none, ST0 records none, and the note of its row
+  `hmc_list_vios (baseline)` holds the reason. The status of that row stays that of the listing.
+- **ST1** adds a SKIP row `recorded VIOS` with the reason instead, because its listing row is an
+  observation. No release route gets there: ST0 has then stopped `round2-core`. ST1 applies the rule
+  only while no VIOS is recorded, as it does today. Its two assertions on the listing stay and do not
+  depend on the rule. A partition ID of a wrong type is now a reason to record none; it no longer
+  stops the run.
 - **Partition.** ST0 and ST1 pass the configured system to `hmc_get_lpar`, `hmc_lpar_summary` and
   `hmc_list_adapters` in every group. A read that fails records no partition.
 
@@ -37,9 +41,10 @@ Today ST0 replaces that record, and a failed read keeps it. Both can be wrong no
 - The file names nothing that is left there: ST0 replaces the record, also with none. When the VIOS
   changes, the recorded volume groups are dropped, because their UUIDs belong to the other VIOS.
 - The file names something left there, and the target found is not the recorded one, or none was
-  found: ST0 stops the run with an error before anything is changed, and the file keeps the record.
-  Otherwise recovery would look on the wrong VIOS and could report CLEAN. The error names the
-  recorded target and says to run recovery first.
+  found: ST0 stops the run with an error before anything is changed. The written file keeps the
+  recorded target and the names; its rows are those of the new run, as after any rerun. Otherwise
+  recovery would look on the wrong VIOS and could report CLEAN. The error gives the way out that the
+  media arm gives: recovery on the earlier run's file or its copy, then move the saved files aside.
 
 Left on a VIOS: a medium of the run, a claimed or pending repository, a disk or a volume group of the
 storage arm. Left on a partition: a saved boot order, or a power-on that was not undone.
@@ -56,12 +61,12 @@ restored partition before the `storage` group goes away, because ST0 now does th
 | ST1 partition views | not used | the assertions that compare the UUID fail |
 | ST13 | SKIP | not used |
 | ST14 | FAIL `pre-flight check` | not used |
-| ST16 to ST22, ST71 | ST16 chooses by the rule and refuses; ST17 to ST20 and ST71 SKIP; ST22 deletes nothing | ST16 refuses |
+| ST16 to ST22, ST71 | ST16 chooses by the rule and refuses; ST17 to ST21 and ST71 SKIP; ST22 deletes nothing | ST16 refuses |
 | ST40 | SKIP | SKIP |
 | ST42 | SKIP | not used |
 | ST78 | SKIP | not used |
 | `round2` snapshot | the run stops before a change | `round2-core` stops |
-| recovery | each check that needs the VIOS is unread: exit 2, not CLEAN | `round2-core` file refused; other checks use the name on the configured system |
+| recovery | each check that needs the VIOS is unread: exit 2, not CLEAN. `vg-if-match` is CLEAN, rightly: ST42 skipped before any write | `round2-core` file refused; other checks use the name on the configured system |
 
 ST2, ST9 and the arms that make their own partition choose a VIOS themselves (no owner). The `profiles`
 arm uses neither record. The group `vg-lifecycle` runs ST0 but takes its VIOS from its own setting.
@@ -69,9 +74,10 @@ arm uses neither record. The group `vg-lifecycle` runs ST0 but takes its VIOS fr
 ## Verification
 
 Tests cover, for ST0 and for ST1: one VIOS; two VIOSs in both orders; two with the group on none or
-on both; an unreadable group list, with the other checks still run; a partition of the same name on
-another system; and a restored record that agrees, differs, or names something left. A test for
-`round2-core` covers two VIOSs. The tests of the media arm's selection stay unchanged.
+on both; an unreadable group list, with the other checks still run; the ST0 rows of a run with two VIOSs
+equal to those with one, against the check of each release route; a partition of the same name on
+another system; and a restored record that agrees, differs, or names something left. The tests of
+the media arm's selection stay unchanged.
 
 ## Failure model
 
@@ -80,12 +86,14 @@ another system; and a restored record that agrees, differs, or names something l
   - offline CI with doubles
 - Invariants and assets
   - ST0 and ST1 record only a VIOS that the shared rule gave, or none
-  - a restored record that names something left on a target is not replaced by another target
+  - a restored record that names one of the things listed above is not replaced by another target
 - Accepted failure classes
   - a single step started alone on a saved file, without ST0 or ST16, uses the VIOS that the file
     recorded, also one of an earlier version (#2343)
   - a VIOS whose volume groups cannot be read leaves a system with two VIOSs without a record, so
     storage steps are skipped until it can be read
+  - a partition or disk that an interrupted ST14 left: a restore drops that record, and a finished
+    run keeps it, so it proves nothing. Recovery must run on that file before a rerun, as today
   - the volume groups are read again by ST16, because ST16 confirms its own targets
 - Covered elsewhere
   - steps that choose a VIOS themselves: no owner; reruns #2343; UUID migration #2378, #2382, #2383;
