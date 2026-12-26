@@ -1176,3 +1176,28 @@ def test_history_projection_keeps_legacy_class_and_never_promotes_a_tag():
     assert row["verification"] == "hardware-verified"
     assert row["last"][0]["provenance"]["kind"] == "legacy-catalog"
     assert row["release"] is None
+
+
+def test_validation_reports_non_string_source_unit_refs(tmp_path: Path) -> None:
+    _minimal_inventory(tmp_path)
+    rows = json.loads((tmp_path / "rows.json").read_text())
+    rows["rows"][0]["source_units"].insert(0, ["commands-p10:alpha:L10"])
+    _write_json(tmp_path / "rows.json", rows)
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert "row cli:alpha: source unit refs must be strings" in report.errors
+
+
+def test_validation_reports_non_string_accounting_row_id(tmp_path: Path) -> None:
+    _minimal_inventory(tmp_path)
+    corpora = json.loads((tmp_path / "corpora.json").read_text())
+    corpora["source_units"][0]["accounting"]["id"] = ["cli:alpha"]
+    _write_json(tmp_path / "corpora.json", corpora)
+
+    report = inventory.validate_inventory(tmp_path, (), repo_root=tmp_path)
+
+    assert (
+        "source unit commands-p10:alpha:L10: accounting row id must be a string"
+        in report.errors
+    )
