@@ -80,17 +80,19 @@ def test_recovery_requires_a_private_baseline_and_checks_current_independently()
 
 
 @pytest.mark.parametrize(
-    "uuids,submitted,refusal",
+    "changes,submitted,refusal",
     [
-        ((POOL, POOL, POOL), 2, None),
-        ((POOL.upper(), POOL.upper(), POOL.upper()), 2, None),
-        ((OTHER, POOL, POOL), 0, "changed after its baseline"),
-        ((POOL, OTHER, POOL), 1, "change unconfirmed"),
-        ((POOL, POOL, OTHER), 2, "restoration differs"),
+        (({}, {}, {}), 2, None),
+        (({"uuid": POOL.upper()},) * 3, 2, None),
+        (({"uuid": OTHER}, {}, {}), 0, "changed after its baseline"),
+        (({"maximum_processing_units": 1.0}, {}, {}), 0, "changed after its baseline"),
+        (({}, {"uuid": OTHER}, {}), 1, "change unconfirmed"),
+        (({}, {}, {"uuid": OTHER}), 2, "restoration differs"),
+        (({}, {}, {"maximum_processing_units": 1.0}), 2, "restoration differs"),
     ],
 )
 def test_round_trip_checkpoints_then_changes_and_restores(
-    monkeypatch, uuids, submitted, refusal
+    monkeypatch, changes, submitted, refusal
 ):
     import asyncio
     from types import SimpleNamespace
@@ -112,10 +114,10 @@ def test_round_trip_checkpoints_then_changes_and_restores(
     monkeypatch.setattr(arm, "capacity_evidence", AsyncMock(return_value=capacity))
     monkeypatch.setattr(arm, "uuid4", lambda: SimpleNamespace(hex="abcd1234"))
     observed = original
-    reads = iter(uuids)
+    reads = iter(changes)
 
     async def get(*args):
-        return SimpleNamespace(pool=replace(observed, uuid=next(reads)))
+        return SimpleNamespace(pool=replace(observed, **next(reads)))
 
     monkeypatch.setattr(arm, "get_shared_processor_pool", get)
 

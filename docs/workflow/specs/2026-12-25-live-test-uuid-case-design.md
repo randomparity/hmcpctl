@@ -78,6 +78,7 @@ change that removes a test's limit also removes it from that section.
 - `focused-test`, 1: `just resource-uuid`.
 - `focused-test`, 2 to 4: the five `tests/test_live_*_arm.py` files. Case variants for text
   comparisons are red before the change. Sites that already folded keep their tests, and a
-  removed comparison makes the test for a real difference red.
+  removed comparison makes the test for a real difference red. Two system checks in
+  `accelerator_qos` are the exception: the comparison of the whole target repeats them.
 - `task-test-not-applicable`, 5: prose. Every file that the seven issues name is checked by hand
   and marked affected or not in the pull request. `just doc-links` and `tests/test_live_testing_doc.py` still pass.

@@ -2177,14 +2177,16 @@ two different resources as one because of it.
 
 | Test | What you would see |
 |---|---|
-| `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow` | the row `system baseline compare` fails with cleanup `failed`, and only a partition UUID in `vios_mappings` differs. In `lpar-power` the decommission assertions `dry-run-changed-nothing` or `storage-mapping-absent` can fail too |
+| `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow` | the row `system baseline compare` fails with cleanup `failed`, and only a partition UUID in `vios_mappings` differs. In `lpar-power` and `logical-workflow` the decommission assertions `dry-run-changed-nothing` or `storage-mapping-absent` can fail too |
 | `lpar-power` with `--detach-probe` | a `detach probe stop` row that names a changed mapping or inventory. The scratch partition and its disk are kept |
 | `storage`, `storage-core` | `VIOS storage mappings differ from the baseline`, `the configured volume group now has another UUID`, or a stop that keeps the run's disk |
 | `vdisk-resize` | the volume group's name `now resolves to` the same UUID in another case, and the run's disk is kept |
-| `vios-backup` | the row `baseline compare (REST mappings)` fails and the run's backup is kept |
+| `vios-backup` | the row `baseline compare (REST mappings)` or `final compare (REST mappings)` fails. After the final one the row `backup kept: VIOS not proven at baseline` says that the run's backup stays |
 | `vmedia`, `vmedia-core`, `vmedia-media-change` | `VIOS storage mappings differ from the baseline` |
 | `network` | a `network baseline compare` row fails, a cleanup stops with a manual recovery row, or recovery reports client adapters off their baseline |
 | `vios-ame-source`, `vios-boot-source` | a stop that says the baseline or the protected configuration changed. A stop before the deletion leaves the run's VIOS in place |
+| `processor-sharing-weight` | the row `hmc_dlpar_proc (sharing case)` fails although the change was refused as expected |
+| `client-ethernet-update` | `ST69 preflight binding/baseline drift`, or the outcome `observed_drift` after the change was sent |
 | `vnic-creation-policy` | `vNIC target is not uniquely and consistently contained`, or a fixture baseline that differs. The run's vNIC or fixture partition can stay in place |
 
 Check it before you change anything:
@@ -2193,10 +2195,13 @@ Check it before you change anything:
    the snapshots that the preflight and the run saved.
 2. Compare them again with the letter case of the UUIDs ignored. Names, numbers, slots and
    links must be equal as they are.
-3. If nothing else differs, it is the same resource. Clean up what the test kept with the
-   commands it printed, run the recovery check again and report the finding with both
-   spellings redacted. The run still counts as failed.
-4. If anything else differs, the difference is real. Follow the section above.
+3. If nothing else differs, it is the same resource. That does not prove that the run
+   created it. Remove what the test kept only with a command that the test or the recovery
+   check printed for that purpose, after you confirm the run's marker. If a message says to
+   inspect only, or there is no command, leave the resource and ask its owner.
+4. The recovery check can report the same difference again, and the run still counts as
+   failed. Report the finding with both spellings redacted.
+5. If anything else differs, the difference is real. Follow the section above.
 
 ## Recording the result
 
