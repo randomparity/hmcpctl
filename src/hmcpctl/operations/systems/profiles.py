@@ -15,7 +15,11 @@ from urllib.parse import urlsplit
 import asyncssh
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from hmcpctl._resource_uuid import resource_uuid_key
+from hmcpctl._resource_uuid import (
+    RESOURCE_UUID_FIELDS,
+    resource_link_key,
+    resource_uuid_key,
+)
 
 from ...client.core import HMCClient
 from ...errors import TLS_OBSERVATION_ABORTED, HMCError, HMCTLSFingerprintError
@@ -173,33 +177,6 @@ class _RestInterrupted(Exception):
         self.return_code = code
 
 
-def _link_key(href):
-    if not isinstance(href, str) or "?" in href or "#" in href:
-        return href
-    origin, prefix, path = href.partition("/rest/api/uom/")
-    parts = path.split("/")
-    if (
-        tuple(parts[::2])
-        not in {
-            ("LogicalPartition",),
-            ("VirtualIOServer",),
-            ("ManagedSystem",),
-            ("ManagedSystem", "LogicalPartition"),
-            ("ManagedSystem", "VirtualIOServer"),
-            ("LogicalPartitionProfile",),
-            ("LogicalPartition", "LogicalPartitionProfile"),
-            ("VirtualIOServer", "LogicalPartitionProfile"),
-        }
-        or len(parts) % 2
-    ):
-        return href
-    ids = parts[1::2]
-    if not all(map(is_uuid, ids)):
-        return href
-    parts[1::2] = map(resource_uuid_key, ids)
-    return origin + prefix + "/".join(parts)
-
-
 def _href_fields(association: dict) -> list[dict]:
     """XML attributes move under @attrs when an element also has children."""
     fields = []
@@ -226,24 +203,39 @@ def _association_href(association: dict) -> str | None:
             or any(c.isspace() for c in value)
         ):
             raise ValueError("native profile link contains invalid characters")
-        if href is not None and _link_key(href) != _link_key(value):
+        if href is not None and resource_link_key(href) != resource_link_key(value):
             raise ValueError("native profile association references are conflicting")
         href = value
     return href
 
 
+def _comparable(value, field=""):
+    """Copy a parsed record for comparison only, ignoring letter case in its UUIDs."""
+    if isinstance(value, dict):
+        # A leaf with attributes keeps its own text under "text".
+        return {
+            k: _comparable(v, field if k == "text" else k) for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_comparable(v, field) for v in value]
+    if isinstance(value, str):
+        if field == "href":
+            return resource_link_key(value)
+        if field in RESOURCE_UUID_FIELDS and is_uuid(value):
+            return resource_uuid_key(value)
+    return value
+
+
 def _evidence(resource):
-    result = deepcopy(resource)
     for field in (
         "AssociatedPartition",
         "AssociatedPartitionProfile",
         "AssociatedManagedSystem",
     ):
-        association = result.get(field)
+        association = resource.get(field)
         if isinstance(association, dict):
-            for ref in _href_fields(association):
-                ref["href"] = _link_key(ref["href"])
-    return result
+            _href_fields(association)  # Refuses a malformed association.
+    return _comparable(resource)
 
 
 def _record_key(record: SystemProfileRecord) -> SystemProfileRecord:
@@ -282,7 +274,7 @@ def _profile_parent(
         or u.password
         or u.query
         or u.fragment
-        or _link_key(u.path) not in map(_link_key, paths)
+        or resource_link_key(u.path) not in map(resource_link_key, paths)
     ):
         raise ValueError("contained profile parent/destination differs")
 
@@ -747,7 +739,7 @@ def _associated(hmc, resource, member):
         or u.password
         or u.query
         or u.fragment
-        or _link_key(u.path) not in map(_link_key, paths)
+        or resource_link_key(u.path) not in map(resource_link_key, paths)
         or not is_uuid(ident)
     ):
         raise ValueError("current associated-profile destination is ambiguous")
@@ -1245,15 +1237,7 @@ def _contrary(hmc, member, fact):
 
 
 def _fact_key(fact):
-    resource = _evidence(fact["resource"])
-    if "PartitionUUID" in resource:
-        value = resource["PartitionUUID"]
-        key = resource_uuid_key(_text(value))
-        if isinstance(value, dict):
-            value["text"] = key
-        else:
-            resource["PartitionUUID"] = key
-    return {**fact, "resource": resource}
+    return {**fact, "resource": _evidence(fact["resource"])}
 
 
 def _activation_execution(hmc, members, before, after, state):

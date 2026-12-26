@@ -393,7 +393,7 @@ class FakeHmc:
         i = [self.uuid(p) for p in PARTITIONS].index(uuid)
         link = {"href": f"https://hmc.test/rest/api/uom/LogicalPartition/{uuid}"}
         resource = {"ProfileName": "base", "AssociatedPartition": link}
-        # The product compares nested values as text, so they change between inventories.
+        # The product compares a nested UUID key as text, so it changes only between inventories.
         nested = "abcdef07-0000-4000-8000-000000000007"
         nested = nested.upper() if self.reads % 2 else nested
         resource["Nested"] = dict.fromkeys(("UUID", "PartitionUUID", "AtomID"), nested)
