@@ -359,9 +359,10 @@ former `vmedia` arm, and require exit 0, with these exceptions:
   record who made it and accept that one finding. Every other finding still counts.
   For such a file also find out who made any repository on the VIOS when the report is clean: one
   rerun of the older arm can remove every trace of a create that failed or was interrupted.
-- `media repository left` means that the file shows a create that passed and no delete after it. An
-  older file cannot show a delete that was interrupted, so find out who made the repository before
-  you run the printed `delete-media` and `delete-media-repo` commands.
+- `media repository left` means that the file claims a create that passed and shows no delete after
+  it. A file cannot show a delete made by hand or with another copy of it, and an older file cannot
+  show one that was interrupted. So find out who made the repository before you run the printed
+  `delete-media` and `delete-media-repo` commands, or subtask 22 on a file that is not the latest.
 
 If a run ended without saving a file, list the repository with
 `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for

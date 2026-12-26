@@ -2266,7 +2266,10 @@ def test_subtask_22_keeps_the_doubt_about_an_older_repository(
     _, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
     saved = json.loads(results.read_text())
     saved["artifacts"] |= {"vmedia_vg_uuid": None} | record
-    del saved["artifacts"]["vmedia_repo_pending"]
+    del (
+        saved["artifacts"]["vmedia_repo_pending"],
+        saved["artifacts"]["vmedia_powered_on"],
+    )
     saved["run"]["group"] = "vmedia"
     results.write_text(json.dumps(saved))
 
@@ -2308,6 +2311,28 @@ def test_a_later_run_on_the_file_keeps_the_running_partition(
     results.rename(tmp_path / "test-results-vmedia.json")
     _, other = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
     assert not json.loads(other.read_text())["artifacts"]["vmedia_powered_on"]
+
+
+def test_a_claim_copied_from_another_file_never_deletes_a_repository(
+    arm, monkeypatch, tmp_path, capsys
+):
+    state, hmc = arm
+    _without_repository(hmc)
+    _at_call(monkeypatch, hmc, DELETE, 1)
+    _, made = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+    made.rename(tmp_path / "test-results-vmedia.json")
+
+    _, copy = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 21)
+    # The file that claims the repository still removes it.
+    _saved_run(state, hmc, monkeypatch, tmp_path, "vmedia", 22)
+    assert hmc.repository_vg is None
+    hmc.repository_vg = CONFIGURED_VG  # Someone else makes one.
+
+    report = _recovered(hmc, monkeypatch, copy, capsys)[1]
+    assert "media repository unconfirmed" in report
+    assert "delete-media-repo" not in report
+    _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
+    assert hmc.repository_vg == CONFIGURED_VG
 
 
 @pytest.mark.asyncio

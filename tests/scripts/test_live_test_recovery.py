@@ -2389,7 +2389,9 @@ def test_a_repository_that_may_be_the_runs_is_never_offered_for_deletion(
     """The second file only restored the mark: it dispatched no media subtask."""
     sections = {
         "run": {"subtasks": subtasks, "group": None, "partial": False},
-        "artifacts": _media_artifacts(vmedia_repo_pending="vg-uuid-2"),
+        "artifacts": _media_artifacts(
+            **_SPLIT_RECORD | {"vmedia_repo_pending": "vg-uuid-2"}
+        ),
         "results": [_row(16, "hmc_create_media_repository", "FAIL")],
     }
     assert _recover_media_file(tmp_path, monkeypatch, **sections) == 1
@@ -2451,7 +2453,6 @@ def test_an_older_file_that_proves_its_create_names_the_repository_the_runs(
         ((_FOUND,), _CLAIM),
         ((*_MADE, _row(22, _DELETE)), _CLAIM),
         (_MADE, _CLAIM | {"vmedia_vg_uuid": "vg-uuid-2"}),
-        ((*_MADE, _row(17, "x") | {"tool": ["x"]}), _CLAIM),
         # The create passed, and the run never claimed it.
         (_MADE, {}),
         # The create failed, or its reply was lost; the old arm claimed what it read back.
@@ -2484,13 +2485,20 @@ def test_an_older_file_that_proves_no_claim_says_what_to_inspect(
     assert gone == 0 and "CLEAN" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("lost", [None, _row(22, _DELETE) | {"tool": [_DELETE]}])
+@pytest.mark.parametrize(
+    "lost",
+    [
+        None,
+        *(_row(22, _DELETE) | {"tool": tool} for tool in ([_DELETE], None)),
+        *(_row(22, _DELETE) | {"subtask": task} for task in ("22", None)),
+    ],
+)
 @pytest.mark.parametrize("subtasks", [[16, 17, 22], [16, 17, 22, 24, 25]])
 def test_an_older_file_with_a_row_that_cannot_be_read_proves_no_claim(
     tmp_path, monkeypatch, capsys, lost, subtasks
 ):
     """Another arm's check removes the row before the repository is judged."""
-    _recover_media_file(
+    code = _recover_media_file(
         tmp_path,
         monkeypatch,
         run={"subtasks": subtasks, "group": None, "partial": False},
@@ -2499,6 +2507,46 @@ def test_an_older_file_with_a_row_that_cannot_be_read_proves_no_claim(
     )
     out = capsys.readouterr().out
     assert "media repository unconfirmed" in out and "delete-media-repo" not in out
+    assert code == 2 and "by hand" in out
+
+
+@pytest.mark.parametrize("subtasks", [[16, 71, 22], [*range(16, 23)], [2]])
+def test_a_damaged_record_outside_the_media_groups_is_never_clean(
+    tmp_path, monkeypatch, capsys, subtasks
+):
+    whole = _media_artifacts(**_SPLIT_RECORD)
+
+    def recovered(artifacts):
+        code = _recover_media_file(
+            tmp_path,
+            monkeypatch,
+            run={"subtasks": subtasks, "group": None, "partial": False},
+            artifacts=artifacts,
+            results=[_FOUND],
+        )
+        return code, capsys.readouterr().out
+
+    code, out = recovered(whole)
+    assert "is damaged" not in out and code == 0
+    for change in (
+        {"vmedia_repo_created": 1},
+        {"vmedia_repo_created": None},
+        {"vmedia_repo_pending": 7},
+        {"vmedia_powered_on": "true"},
+        {"vmedia_orig_boot_order": [7]},
+    ):
+        code, out = recovered(whole | change)
+        assert code == 2 and "power is damaged" in out and "CLEAN" not in out, change
+    del whole["vmedia_repo_pending"]
+    assert recovered(whole)[0] == 2
+
+
+def test_an_empty_pending_mark_is_not_damage(tmp_path, monkeypatch, capsys):
+    record = _media_artifacts(**_SPLIT_RECORD | {"vmedia_repo_pending": ""})
+    sections = {"artifacts": record}
+    assert _recover_split_file(tmp_path, monkeypatch, _BOOT_RUN, **sections) == 2
+    out = capsys.readouterr().out
+    assert "is damaged" not in out and "in every volume group" in out
 
 
 @pytest.mark.parametrize("rows", [(_FOUND,), (_row(22, "x"),)])

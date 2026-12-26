@@ -303,7 +303,8 @@ def _unreadable_claims(record: dict[str, Any]) -> bool:
         type(created) is not bool
         or not (group is None or isinstance(group, str) and group.strip())
         or (created and group is None)
-        or not (pending is None or isinstance(pending, str) and pending.strip())
+        # "" is the mark of an older file that names no group.
+        or not (pending in (None, "") or isinstance(pending, str) and pending.strip())
         or type(record.get("vmedia_powered_on")) is not bool
         or not isinstance(order, list)
         or not all(isinstance(path, str) for path in order)
@@ -393,9 +394,36 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
 
 
 def _lost_rows(document: dict[str, Any]) -> bool:
-    """Whether *document* holds a row that no check can read."""
+    """Whether *document* holds a row that does not say which step it records."""
     rows = document.get("results")
-    return not isinstance(rows, list) or len(_media_rows(document)) != len(rows)
+    return not isinstance(rows, list) or not all(
+        isinstance(row, dict)
+        and type(row.get("subtask")) is int
+        and isinstance(row.get("tool"), str)
+        for row in rows
+    )
+
+
+def _unread_media(
+    saved: dict[str, Any], artifacts: dict[str, Any], lost: bool, media: bool
+) -> list[str]:
+    """What a file cannot say about the media arm, beside its groups' own check."""
+    run = saved.get("run")
+    group = run.get("group") if isinstance(run, dict) else None
+    if isinstance(group, str) and group in _MEDIA_ROUTES:
+        return []
+    problems = []
+    if lost and media:
+        problems.append("a results row does not name its subtask or step")
+    # Every file since #2527 has both records, whatever it ran.
+    if {"vmedia_repo_pending", "vmedia_powered_on"} & set(
+        artifacts
+    ) and _unreadable_claims(artifacts):
+        problems.append("the record of the repository, boot order or power is damaged")
+    return [
+        f"{problem}; check the media repository, boot order and power state by hand"
+        for problem in problems
+    ]
 
 
 def lpar_inputs_from_document(
@@ -424,6 +452,9 @@ def lpar_inputs_from_document(
             "artifacts.vmedia_change_names is not a list; look for run media by hand"
         )
         changes = []
+    media = bool(MEDIA_SUBTASKS & set(subtasks))
+    unread = _unread_media(saved or document, artifacts, lost, media)
+    damage = "; ".join([*filter(None, [damage]), *unread])
     made = []
     if _is_core_media(document, subtasks):
         made = _made_media(_media_rows(document))
@@ -457,7 +488,7 @@ def lpar_inputs_from_document(
             )
             if is_run_media_name(name, str(config.get("iso_media_name") or ""))
         ),
-        vmedia_ran=bool(MEDIA_SUBTASKS & set(subtasks)),
+        vmedia_ran=media,
         provisioned=bool(
             recorded_calls(document, {14}, {"hmc_provision_lpar", "hmc_delete_lpar"})
         ),

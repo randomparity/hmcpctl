@@ -1426,8 +1426,13 @@ async def _execute_run(
                 )
                 return 1
             if prior != results_path:
-                # Another run's file keeps its own record of the running partition.
-                state.artifacts.vmedia_powered_on = False
+                # Another run's file keeps its own record of the running partition and its
+                # claim: a copy would outlive the repository, so it is at most pending.
+                copied = state.artifacts
+                copied.vmedia_powered_on = False
+                if copied.vmedia_repo_created:
+                    copied.vmedia_repo_created = False
+                    copied.vmedia_repo_pending = copied.vmedia_vg_uuid or ""
             break
 
     full_storage = group == "storage" and subtask_filter is None

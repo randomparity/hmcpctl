@@ -77,7 +77,9 @@ power-off after the test passes. Today an interrupted power-on call leaves no ro
 does not look at the partition. ST20 does not start while a saved boot order is not restored,
 because its new baseline would replace the saved one. The saved boot order is already recorded
 before its write. A run on the same file keeps the power record, so subtask 22 or a rerun does not
-hide a running partition. A run that restores another run's file does not take it.
+hide a running partition. A run that restores another run's file does not take it. It does not
+take that file's claim either: the claim becomes a pending mark, because a copy would outlive the
+repository. The file that made the claim keeps it.
 
 ## Recovery
 
@@ -90,6 +92,10 @@ is judged by its artifacts alone. An older file is judged by its rows, as the ne
 - Claimed or pending, and the VIOS or the group is not recorded, or the read fails: NOT READ. The
   line says to look in every volume group of the VIOS by hand.
 - `vmedia_powered_on` is true: recovery reads the partition state, as it does for a power-on row.
+
+For any other file that a media subtask wrote, a row that names no subtask or step exits 2. So does
+a file saved since this change, whatever it ran, whose claim, pending, power or boot order record
+is absent or of the wrong type. An empty pending mark is not damage.
 
 For a file of either new group recovery exits 2, and still makes every check it can, when:
 
@@ -191,6 +197,8 @@ sanitized doubles only. No packaged code changes. No change to ST71's steps or t
     that holds media
   - ST71's own interrupted power-on is not recorded: its behavior is out of scope, with no owner
   - another writer that replaces the run's repository with its own between two calls
+  - a claim in a saved file whose repository was deleted by hand, or with another copy of the
+    file: the file cannot show it. The guide says to find out who made the repository first
   - a run refused before the VIOS is confirmed: recovery exits 2 although nothing was written
   - a file edited by hand
   - an older file whose run was interrupted during a delete, after a create that passed: no row
