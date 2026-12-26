@@ -27,7 +27,8 @@ so a new row would make the evidence of a good run invalid.
   depend on the rule. A partition ID of a wrong type is now a reason to record none; it no longer
   stops the run.
 - **Partition.** ST0 and ST1 pass the configured system to `hmc_get_lpar`, `hmc_lpar_summary` and
-  `hmc_list_adapters` in every group. A read that fails records no partition.
+  `hmc_list_adapters` in every group. A read that fails records no partition, and the properties that
+  a saved file holds for ST14 are dropped before the read.
 
 `round2` and `round2-core` already refuse to change anything when ST0 recorded no VIOS. That holds,
 and now also covers a system with two VIOSs of which not exactly one has the group. A run of these
@@ -41,10 +42,11 @@ Today ST0 replaces that record, and a failed read keeps it. Both can be wrong no
 - The file names nothing that is left there: ST0 replaces the record, also with none. When the VIOS
   changes, the recorded volume groups are dropped, because their UUIDs belong to the other VIOS.
 - The file names something left there, and the target found is not the recorded one, or none was
-  found: ST0 stops the run with an error before anything is changed. The written file keeps the
-  recorded target and the names; its rows are those of the new run, as after any rerun. Otherwise
-  recovery would look on the wrong VIOS and could report CLEAN. The error gives the way out that the
-  media arm gives: recovery on the earlier run's file or its copy, then move the saved files aside.
+  found: ST0 stops the run before anything is changed. Otherwise recovery would look on the wrong VIOS
+  and could report CLEAN. The stop is `RecordedTargetConflict`. The runner prints it and exits 1, and
+  it is the one stop for which no results file is written, because the earlier file is still the
+  right record. The message says so: after a failed read, rerun; for a different target, run recovery
+  on the saved file, and move the saved files aside when nothing is left.
 
 Left on a VIOS: a medium of the run, a claimed or pending repository, a disk or a volume group of the
 storage arm. Left on a partition: a saved boot order, or a power-on that was not undone.
@@ -76,8 +78,8 @@ arm uses neither record. The group `vg-lifecycle` runs ST0 but takes its VIOS fr
 Tests cover, for ST0 and for ST1: one VIOS; two VIOSs in both orders; two with the group on none or
 on both; an unreadable group list, with the other checks still run; the ST0 rows of a run with two VIOSs
 equal to those with one, against the check of each release route; a partition of the same name on
-another system; and a restored record that agrees, differs, or names something left. The tests of
-the media arm's selection stay unchanged.
+another system; and a restored record that agrees, differs, or names something left. A rerun in place
+that ST0 stops leaves its file byte for byte unchanged. The tests of the media arm's selection stay unchanged.
 
 ## Failure model
 
