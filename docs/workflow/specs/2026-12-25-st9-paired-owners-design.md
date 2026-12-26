@@ -24,8 +24,8 @@ native number and exact name.
   in it too. Names and numbers in the native rows agree with the names of the client and of
   every VIOS in it. The REST reader has already checked each system name, UUID, client state,
   parent link and peer link that a reply holds against the same inventory.
-- **Server slots.** A native server row that names the client is on a VIOS in the inventory. For
-  vSCSI it is on the serving VIOS only. The slots assigned to the client on the serving VIOS are
+- **Server slots.** A native server row that names the client is on a VIOS in the inventory. The
+  slots assigned to the client on the serving VIOS are
   the ones ST9 can choose from, occupied or not. A slot open to any partition is not one of them.
 - **Client slots.** The client's native client rows and its REST adapters occupy the same slots.
   At each slot, both name the same VIOS number and server slot. A REST adapter that omits either
@@ -54,6 +54,11 @@ the creation reply, and returns its listed UUID:
 1. **Selection.** Each kind's two baseline listings are compared before a slot is chosen or a
    missing slot is reported. A disagreement is a `MANUAL RECOVERY REQUIRED` row, and ST9 stops
    with nothing created. An unreadable listing keeps its skip.
+
+   This changes one outcome. When the serving VIOS had no slot for the client, a REST adapter
+   that the native listing does not show gave the missing-slot skip, and a release could
+   qualify with it. It is now a FAIL, and the run does not qualify. A client that both listings
+   show still gives the skip when its server slot is absent or on another VIOS.
 2. **Creation and readback.** After the add, ST9 reads REST and then the native listing, under the
    new label `after add`. It deletes the adapter only when both prove it. Otherwise the manual
    row gives the claimed UUID and the reason, and the adapter stays.
@@ -87,6 +92,11 @@ recorder cut. Exit codes for clean files stay as they are, before and after this
     client row, with a complete pair for vFC, and an unchanged server row. If the HMC answers
     otherwise, the adapter stays and the operator removes it. A hardware run (#2279) must
     settle this.
+  - No capture shows how the native listing treats a client adapter without a server adapter on an
+    inactive, applied partition. The HMC accepts such an adapter (ADR 0374, ADR 0376), and the
+    command reference says an unfiltered listing shows all resources of the type. The rule
+    expects a row. If the HMC leaves it out, ST9 stops without a write and the run does not
+    qualify, although nothing is wrong. The same run must settle this for both kinds.
   - The port values in the vFC capture are redacted, so it shows neither how many ports the HMC
     prints nor the comma. If the HMC prints a pair otherwise, ST9 stops. The same run must
     settle this. The order of the two WWPNs is not compared, as the values identify the pair.

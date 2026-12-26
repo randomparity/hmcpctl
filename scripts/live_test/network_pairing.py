@@ -13,7 +13,7 @@ from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.client_contracts import validate_storage_adapter_type
 from hmcpctl.operations.virtualization.adapters import paired_identity
 from hmcpctl.ssh.io_inventory import _virtual_slots_consistent
-from live_test.network_rest import FC, SCSI, Owners
+from live_test.network_rest import FC, Owners
 
 #: What the captured replies always hold (ADR 0374). The REST reader checks the values.
 _REQUIRED = {"LocalPartitionID", "ConnectingPartition"}
@@ -79,15 +79,12 @@ def _adapter(kind: str, uuid: str, fields: Mapping, row: Mapping[str, str]) -> A
     return Adapter(slot, rest, ports, listed, uuid)
 
 
-def _server_slots(
-    kind: str, owners: Owners, client: str, vios: str, rows: Rows
-) -> dict[str, str]:
-    allowed = {vios} if kind == SCSI else {str(number) for number in owners.servers}
+def _server_slots(owners: Owners, client: str, vios: str, rows: Rows) -> dict[str, str]:
     slots = {}
     for row in rows:
         if row["adapter_type"] != "server" or row["remote_lpar_id"] != client:
             continue
-        if row["lpar_id"] not in allowed:
+        if int(row["lpar_id"]) not in owners.servers:
             raise Disagreement(f"partition {row['lpar_id']} also serves the client")
         if row["lpar_id"] == vios:
             slots[row["slot_num"]] = row["remote_slot_num"]
@@ -128,7 +125,7 @@ def compare(
         or not _virtual_slots_consistent(rows, known_partitions=[*known, client])
     ):
         raise Disagreement("the partition names or numbers differ")
-    server_slots = _server_slots(kind, owners, client[0], vios[0], rows)
+    server_slots = _server_slots(owners, client[0], vios[0], rows)
     native = {
         row["slot_num"]: row
         for row in rows
