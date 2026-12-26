@@ -23,7 +23,7 @@ SSH command '<shown>' supplied no exit status; completion is unknown. Read back 
 - `remote_refusal_code` stays `None` and `remote_nonzero_completed` stays `False`. The error has
   no `asyncssh.ProcessError` cause. These are the three facts callers use to recognize a refusal,
   so each of those callers reports this outcome as unknown.
-- The message never contains `failed with exit status`, the text the `vios-backup` arm reads as
+- The fixed text does not contain `failed with exit status`, the text the `vios-backup` arm reads as
   proof that the HMC ended the command. The arm needs no change.
 - The text the command did return is dropped, not quoted. It can be cut short, and it can hold
   secrets, HMC identifiers, or an `HSCL` code that text matching would take for a refusal.
@@ -52,7 +52,7 @@ No ADR: the issue fixes the behavior, and it extends the rule the output-limited
      be shown without a status, and a read can be repeated.
    - Caller text in a command, such as a description or selector, can put an `HSCL` code in the
      error, as in the timeout error today. Write outcomes are sorted by the fields and the cause;
-     the two callers that match message text only read.
+     the two callers in `src/` that match message text only read.
 4. **Covered elsewhere:** the output-limited path (existing check), the console (its own
    sentinel), hardware runs (#2279).
 
