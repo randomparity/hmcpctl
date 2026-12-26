@@ -17,7 +17,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.config import validate_agent_id
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
@@ -636,7 +635,7 @@ def _owned(s: dict, p: dict, before: dict) -> dict:
 
 def _detail_identity(detail: dict, ident: dict, b1: dict) -> None:
     observed, resource = support._entry(detail, "VirtualIOServer")
-    owned = resource_uuid_key(ident["vios_uuid"])
+    owned = _uuid(ident["vios_uuid"])
     if observed != owned:
         raise Held("fresh REST UUID differs")
     expected = {
@@ -734,7 +733,7 @@ async def _cleanup(
     _checkpoint(directory, document, "delete-intent", hmc)
     restored = await support.snapshot(hmc, p)
     document["snapshots"].append(restored)
-    owned = resource_uuid_key(ident["vios_uuid"])
+    owned = _uuid(ident["vios_uuid"])
     if restored["stable"] != b0 or owned in restored["stable"]["vios"]:
         raise Held("original B0 and absence not restored")
     deletion["observation"].update(
@@ -1221,10 +1220,8 @@ def _history_matches(p: dict, d: dict, packet_sha: str) -> bool:
         return False
     _detail_identity(do["predelete_detail"], ident, b1)
     _native_equal(_check_witness(do["predelete_native"], ident), n1, pending)
-    return (
-        snapshots[10]["stable"] == b0
-        and resource_uuid_key(ident["vios_uuid"]) not in b0["vios"]
-    )
+    owned = _uuid(ident["vios_uuid"])
+    return snapshots[10]["stable"] == b0 and owned not in b0["vios"]
 
 
 async def preflight(hmc: BootSourceHMC, packet: dict, directory: Path) -> dict:
@@ -1259,11 +1256,9 @@ async def recover(
     baseline = digest(current["stable"]) == p["baseline_sha256"]
     history = _history_complete(p, document, hmc.packet_sha)
     # A renamed owned UUID is residue too. Without proved identity only complete B0 proves absence.
+    owned = _uuid(document["fixture"]["vios_uuid"]) if history else None
     absent = p["fixture"]["name"] not in names and (
-        resource_uuid_key(document["fixture"]["vios_uuid"])
-        not in current["stable"]["vios"]
-        if history
-        else baseline
+        owned not in current["stable"]["vios"] if history else baseline
     )
     closed = _session_closed(
         close, hmc.packet_sha, "capture"

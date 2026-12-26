@@ -1965,7 +1965,7 @@ async def test_vios_uuid_in_another_letter_case_is_still_the_run_s_own(
     source._detail_identity(detail, ident | {"vios_uuid": own.upper()}, b1)
     with pytest.raises(source.Held, match="fresh REST UUID differs"):
         source._detail_identity(detail, ident | {"vios_uuid": V0}, b1)
-    with pytest.raises(ValueError):
+    with pytest.raises(source.Held, match="UUID required"):
         source._detail_identity(detail, ident | {"vios_uuid": own[:-1]}, b1)
 
     # A VIOS that is still listed is residue, however the saved identity spells it.

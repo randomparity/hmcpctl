@@ -1732,9 +1732,10 @@ def test_system_and_profile_owner_ignore_only_uuid_letter_case(tmp_path):
     observed["UUID"] = uid
     p["system"]["uuid"] = uid.upper()
     assert support._system(observed, p)["uuid"] == uid
-    p["system"]["uuid"] = other
-    with pytest.raises(support.Held, match="system identity differs"):
-        support._system(observed, p)
+    for wrong in (other, uid[:-1], None):
+        p["system"]["uuid"] = wrong
+        with pytest.raises(support.Held):
+            support._system(observed, p)
 
     hmc = Mock()
     hmc.config.host, hmc.config.port = "hmc.test", 443
