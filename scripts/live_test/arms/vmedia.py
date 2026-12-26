@@ -118,6 +118,14 @@ class _Refused(Exception):
     """A target could not be confirmed, so nothing may be written to it."""
 
 
+class RecordedTargetConflict(Exception):
+    """A restored record names something left on a target other than the one found.
+
+    Raised before anything is changed. The runner then writes no results file, so the
+    earlier file stays the record of what is left.
+    """
+
+
 def _owns_repository(state: RunState) -> bool:
     """Whether this run created the media repository in the configured volume group."""
     vg = configured_vg_uuid(state)
@@ -350,12 +358,16 @@ def _mapping_identity(mapping: object) -> tuple[str, str] | None:
 
 async def _vios_listing(
     client: Client, state: RunState, subtask: int
-) -> list[Mapping[str, object]]:
-    """The configured system's VIOS entries; raises when the listing is not whole."""
+) -> tuple[str, object]:
     st, data = await state.call(
         client, "hmc_list_vios", system_name_or_uuid=state.config.system_name
     )
     state.record(subtask, "hmc_list_vios", st, data)
+    return st, data
+
+
+def _vios_entries(st: str, data: object) -> list[Mapping[str, object]]:
+    """The entries of a VIOS listing; raises when the listing is not whole."""
     raw = field(data, "entries") if isinstance(data, Mapping) else data
     listed = entries(data)
     if (
@@ -374,12 +386,16 @@ def _entry_uuid(entry: Mapping[str, object]) -> str | None:
 
 
 async def _intended_vios(
-    client: Client, state: RunState, subtask: int
+    client: Client, state: RunState, listing: tuple[str, object], subtask: int | None
 ) -> tuple[str, int]:
-    """The one VIOS to use: the only one listed, or the only one with the group."""
+    """The one VIOS to use: the only one listed, or the only one with the group.
+
+    Without a *subtask* the group reads get no row: the checks of the release routes
+    accept only a fixed set of ST0 rows.
+    """
     system, group = state.config.system_name, state.config.vdisk_volume_group_name
     listed: list[tuple[str, int]] = []
-    for entry in await _vios_listing(client, state, subtask):
+    for entry in _vios_entries(*listing):
         uuid = _entry_uuid(entry)
         number = str(get_resource(entry).get("PartitionID"))
         if uuid is None or not re.fullmatch("[1-9][0-9]*", number):
@@ -397,7 +413,8 @@ async def _intended_vios(
             vios_name_or_uuid=uuid,
             system_name_or_uuid=system,
         )
-        state.record(subtask, f"hmc_list_volume_groups (VIOS {number})", st, data)
+        if subtask is not None:
+            state.record(subtask, f"hmc_list_volume_groups (VIOS {number})", st, data)
         names = [
             entry.get("name") or get_resource(entry).get("GroupName")
             for entry in entries(data)
@@ -445,6 +462,56 @@ def _require_recorded(
     )
 
 
+def _keep_what_is_left(
+    left: bool, recorded: str | None, found: str | None, what: str, why: str
+) -> None:
+    """Stop when a restored record names something left on another target than *found*."""
+    if left and not same_resource(recorded, found):
+        raise RecordedTargetConflict(
+            f"the restored results name something left on {what} {recorded or '(missing)'}, "
+            f"but this run found {found or 'none'}{why}. Nothing was changed and no results "
+            "were written. If a read failed, rerun. Otherwise run "
+            "scripts/live_test_recovery.py on the earlier run's file, and when nothing is "
+            "left, move aside that file, test-results-vmedia.json and "
+            "test-results-round2.json, then rerun"
+        )
+
+
+async def record_vios(
+    client: Client, state: RunState, status: str, data: object
+) -> str | None:
+    """Record the VIOS that the listing in *data* selects, or none; return why none."""
+    artifacts = state.artifacts
+    uuid = number = why = None
+    try:
+        uuid, number = await _intended_vios(client, state, (status, data), None)
+    except _Refused as refusal:
+        why = f"no VIOS is recorded: {refusal}"
+    left = bool(
+        run_media_names(state)
+        or artifacts.vmedia_repo_created
+        or artifacts.vmedia_repo_pending is not None
+        or artifacts.storage_disk_name
+        or artifacts.storage_volume_group_name
+    )
+    _keep_what_is_left(
+        left, artifacts.vios_uuid, uuid, "VIOS", f" ({why})" if why else ""
+    )
+    if not same_resource(artifacts.vios_uuid, uuid):
+        # A volume group's UUID belongs to the VIOS that it was read on.
+        artifacts.vg_uuid = artifacts.vdisk_vg_name = artifacts.vmedia_vg_uuid = None
+    artifacts.vios_uuid, artifacts.vios_partition_id = uuid, number
+    return why
+
+
+def record_partition(state: RunState, found: str | None) -> None:
+    """Record the test partition read on the configured system, or none."""
+    artifacts = state.artifacts
+    left = bool(artifacts.vmedia_orig_boot_order or artifacts.vmedia_powered_on)
+    _keep_what_is_left(left, artifacts.lp3_uuid, found, "test partition", "")
+    artifacts.lp3_uuid = found
+
+
 async def _confirm_partition(client: Client, state: RunState, subtask: int) -> None:
     """Read the test partition on the configured system and record its UUID."""
     config = state.config
@@ -466,7 +533,8 @@ async def _confirm_partition(client: Client, state: RunState, subtask: int) -> N
 
 async def _confirm_targets(client: Client, state: RunState, subtask: int) -> None:
     """Confirm the VIOS and the test partition, whatever a saved file recorded."""
-    vios, number = await _intended_vios(client, state, subtask)
+    listing = await _vios_listing(client, state, subtask)
+    vios, number = await _intended_vios(client, state, listing, subtask)
     _require_recorded(state, state.artifacts.vios_uuid, vios, "VIOS")
     await _confirm_partition(client, state, subtask)
     state.artifacts.vios_uuid, state.artifacts.vios_partition_id = vios, number
@@ -2277,7 +2345,7 @@ async def _recorded_vios_listed(client: Client, state: RunState) -> None:
     from removing what it left.
     """
     recorded = state.artifacts.vios_uuid
-    rows = await _vios_listing(client, state, 22)
+    rows = _vios_entries(*await _vios_listing(client, state, 22))
     if not any(same_resource(_entry_uuid(row), recorded) for row in rows):
         raise _Refused(f"the recorded VIOS {recorded} is not on the system")
 

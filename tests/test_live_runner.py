@@ -959,7 +959,7 @@ async def test_connectivity_inventory_discovers_context_and_records_probes() -> 
             (
                 "hmc_list_vios",
                 "PASS",
-                {"entries": [{"UUID": "vios-uuid", "Resource": {"PartitionID": "3"}}]},
+                {"entries": [{"UUID": VIOS_UUID, "Resource": {"PartitionID": "3"}}]},
             ),
             ("hmc_capacity_report", "PASS", {}),
             ("hmc_find_placement", "PASS", {}),
@@ -989,7 +989,7 @@ async def test_connectivity_inventory_discovers_context_and_records_probes() -> 
         state.artifacts.vios_partition_id,
     ) == (
         "lp3-uuid",
-        "vios-uuid",
+        VIOS_UUID,
         3,
     )
     assert state.artifacts.job_uuid_sample is None
@@ -7090,6 +7090,9 @@ def test_result_write_preserves_existing_report_when_replacement_fails(
     assert not list(tmp_path.glob(".results.json.*.tmp"))
 
 
+VIOS_UUID = "22222222-3333-4444-8555-666666666666"
+
+
 @pytest.mark.asyncio
 async def test_connectivity_inventory_forwards_selectors_and_captures_context(
     monkeypatch,
@@ -7108,7 +7111,7 @@ async def test_connectivity_inventory_forwards_selectors_and_captures_context(
             ],
             "hmc_get_lpar": {"UUID": "lpar-uuid"},
             "hmc_list_vios": _served_model(
-                entries=[{"UUID": "vios-uuid", "Resource": {"PartitionID": "7"}}],
+                entries=[{"UUID": VIOS_UUID, "Resource": {"PartitionID": "7"}}],
                 unreadable_systems=[],
             ),
         }
@@ -7142,7 +7145,10 @@ async def test_connectivity_inventory_forwards_selectors_and_captures_context(
     ]
     assert calls[1][1] == {"resource_type": "ManagedSystem"}
     assert calls[3][1] == {"system_name_or_uuid": "example-lt-609-system"}
-    assert calls[5][1] == {"lpar_name_or_uuid": "example-lt-609-lpar"}
+    assert calls[5][1] == {
+        "lpar_name_or_uuid": "example-lt-609-lpar",
+        "system_name_or_uuid": "example-lt-609-system",
+    }
     assert calls[8][1] == {"desired_memory_mib": 3072, "desired_proc_units": 0.5}
     assert calls[9][1] == {"resource_type": "LogicalPartition"}
     assert calls[14][1] == {
@@ -7164,25 +7170,29 @@ async def test_connectivity_inventory_forwards_selectors_and_captures_context(
     assert state.artifacts.console_uuid == "console-uuid"
     assert state.artifacts.system_uuid == "system-uuid"
     assert state.artifacts.lp3_uuid == "lpar-uuid"
-    assert state.artifacts.vios_uuid == "vios-uuid"
+    assert state.artifacts.vios_uuid == VIOS_UUID
     assert state.artifacts.vios_partition_id == 7
     assert state.artifacts.job_uuid_sample is None
 
 
 @pytest.mark.asyncio
-async def test_discover_vios_refuses_a_partition_id_neither_str_nor_int(monkeypatch):
+async def test_discover_vios_records_none_for_a_partition_id_neither_str_nor_int(
+    monkeypatch,
+):
     async def scripted_call(_state, _client, tool, *, expected=(), **kwargs):
         return "PASS", {
-            "entries": [{"UUID": "vios-uuid", "Resource": {"PartitionID": 7.0}}]
+            "entries": [{"UUID": VIOS_UUID, "Resource": {"PartitionID": 7.0}}]
         }
 
     monkeypatch.setattr(runner.RunState, "call", scripted_call)
     state = runner.RunState()
 
-    with pytest.raises(TypeError, match="PartitionID of type float"):
-        await connectivity._discover_vios(None, state)
+    await connectivity._discover_vios(None, state)
 
     assert state.artifacts.vios_uuid is None
+    assert [r["status"] for r in state.results if r["tool"] == "recorded VIOS"] == [
+        "SKIP"
+    ]
 
 
 _ST1_SYSTEM = "example-lt-609-system"
