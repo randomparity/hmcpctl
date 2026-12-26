@@ -6,7 +6,7 @@ import importlib.util
 import runpy
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -98,3 +98,16 @@ async def test_probe_profile_default_does_not_opt_out(monkeypatch):
     )
     assert "error" not in result
     assert observed[0]["known_hosts"] is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, reported", [(0, 0), (3, 3), (None, -1)])
+async def test_run_ssh_command_reports_a_missing_status(status, reported):
+    connection = AsyncMock()
+    connection.run.return_value = MagicMock(
+        exit_status=status, stdout="partial", stderr="warning"
+    )
+    rc, stdout, stderr = await probe.run_ssh_command(connection, "lshmc -V")
+    assert (rc, stdout) == (reported, "partial")
+    assert stderr.startswith("warning")
+    assert ("no exit status" in stderr) is (status is None)

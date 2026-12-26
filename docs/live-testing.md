@@ -2267,9 +2267,12 @@ Check it before you change anything:
    For `vios-backup`, always keep the backup at first. If only letter case differs, do not run
    the `rstviosbk … -r` part of the printed `clear with:` line: it restores the I/O
    configuration and can restart the VIOS. Confirm two things in the HMC console: no restore is
-   running, and the VIOS's `lsmap -all` matches the run's baseline. The baseline is the first
-   row `hmc_run_command (lsmap -all)` in the results file. It holds at most 2000 characters, so
-   a longer listing is cut off there. If you cannot confirm both, leave the backup and stop.
+   running, and four listings on the VIOS match the run's baseline, line order and spacing
+   aside: `lsmap -all`, `lsmap -all -net`, `lsmap -all -npiv` and `lsdev -virtual`. The baseline
+   is the first row for each one in the results file: `hmc_run_command (lsmap -all)`,
+   `hmc_run_command (lsmap -all -net)`, `hmc_run_command (lsmap -all -npiv)` and
+   `hmc_run_command (lsdev -virtual)`. A row holds at most 2000 characters. A row that long was
+   cut off, so it cannot confirm a match. If you cannot confirm both, leave the backup and stop.
    Only after you confirm both, run the `rmviosbk` part, and only if it names the backup in
    `artifacts.vios_backup_name` of the results file. The HMC can add `.tar.gz`. If anything else
    differs, follow **Cleanup** in [The vios-backup arm](#the-vios-backup-arm).

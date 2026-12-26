@@ -11,8 +11,12 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import make_config
+
+from hmcpctl.ssh.transport import HMCCLIError, run_hmc_command
 
 _RUNNER_PATH = Path(__file__).parents[1] / "scripts" / "live_test_runner.py"
 sys.path.insert(0, str(_RUNNER_PATH.parent))
@@ -359,6 +363,29 @@ async def test_a_dropped_session_during_the_restore_is_left_alone(monkeypatch):
     state = await _run(monkeypatch, vios)
 
     assert _mutations(vios) == ["hmc_backup_vios", "rmvdev", "hmc_restore_vios"]
+    assert _observations(state)["vios.backup"]["cleanup"] == "not-run"
+
+
+@pytest.mark.asyncio
+async def test_a_restore_without_an_exit_status_is_left_alone(monkeypatch):
+    """The session closed first: `rstviosbk` may still run, so keep the way back."""
+    connection = AsyncMock()
+    connection.__aenter__.return_value = connection
+    connection.__aexit__.return_value = False
+    connection.run.return_value = MagicMock(exit_status=None, stdout="", stderr="")
+    with (
+        patch("hmcpctl.ssh.transport.asyncssh.connect", return_value=connection),
+        pytest.raises(HMCCLIError) as caught,
+    ):
+        await run_hmc_command(make_config(), "rstviosbk -t viosioconfig")
+    vios = FakeVios(
+        restore_status="FAIL", restore_restores=False, restore_error=str(caught.value)
+    )
+
+    state = await _run(monkeypatch, vios)
+
+    assert _mutations(vios) == ["hmc_backup_vios", "rmvdev", "hmc_restore_vios"]
+    assert vios.backups
     assert _observations(state)["vios.backup"]["cleanup"] == "not-run"
 
 
