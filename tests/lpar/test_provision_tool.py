@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import socket
 import threading
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -31,7 +32,7 @@ from conftest import (
 
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.documents.lpar_io import LparPhysicalIO, SriovLogicalPortAssignment
-from hmcpctl.errors import HMCTransportError
+from hmcpctl.errors import HMCTLSFingerprintError, HMCTransportError
 from hmcpctl.jobs import JobOutcome, PollSchedule, PowerOnActivation
 from hmcpctl.operations.affinity.rest import (
     AffinityAssessmentResult,
@@ -2140,6 +2141,8 @@ def _failed_create(
     def feed(_request):
         if not (create.called or commands) or after == "absent":
             return httpx.Response(200, text=OTHER_LPAR_FEED)
+        if after == "tls-mismatch":
+            raise HMCTLSFingerprintError("mismatch")
         if after == "unreadable":
             return httpx.Response(503)
         return httpx.Response(200, text=_created_feed())
@@ -2170,7 +2173,7 @@ def _failed_create(
         )
     operation = hmc_provision_lpar(**_provision_args(**args)).operation
     assert operation is not None
-    return operation, create, commands
+    return operation
 
 
 _IBMI = {
@@ -2181,9 +2184,13 @@ _NOT_CREATED = [
     pytest.param({"rest": _error_response(400, "REST0002 Refused")}, id="http-400"),
     pytest.param({"rest": _error_response(500, "REST0126 Refused")}, id="rest0126"),
     pytest.param({"rest": httpx.ConnectError("refused")}, id="rest-connect"),
+    pytest.param({"rest": httpx.ConnectTimeout("slow")}, id="rest-connect-timeout"),
     pytest.param({"run": _process_error(1)}, id="cli-exit-1"),
     pytest.param({"run": _process_error(1), **_IBMI}, id="native-exit-1"),
     pytest.param({"connect": asyncssh.PermissionDenied("no")}, id="ssh-login"),
+    pytest.param({"connect": asyncssh.HostKeyNotVerifiable("no")}, id="ssh-host-key"),
+    pytest.param({"connect": asyncssh.KeyImportError("no")}, id="ssh-bad-key"),
+    pytest.param({"connect": socket.gaierror("no")}, id="ssh-no-host"),
     pytest.param({"connect": ConnectionRefusedError("no")}, id="ssh-refused"),
     pytest.param({"connect": FileNotFoundError("key")}, id="ssh-key-file"),
     # The mksyscfg fallback refuses an IBM i create without a console by itself.
@@ -2192,7 +2199,7 @@ _NOT_CREATED = [
 _UNKNOWN = [
     pytest.param({"rest": httpx.ReadTimeout("slow")}, id="rest-timeout"),
     pytest.param({"rest": httpx.RemoteProtocolError("lost")}, id="rest-lost"),
-    pytest.param({"rest": _error_response(500, "REST9999 Other")}, id="other-500"),
+    pytest.param({"rest": _error_response(500, "Not REST0126")}, id="other-500"),
     pytest.param({"rest": httpx.Response(503)}, id="http-503"),
     pytest.param({"rest": httpx.Response(200, text="<cut")}, id="unreadable-reply"),
     pytest.param({"rest": httpx.Response(201)}, id="empty-reply"),
@@ -2211,7 +2218,7 @@ def _create_status(operation) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize("failure", _NOT_CREATED)
 def test_a_proven_refusal_is_not_applied(monkeypatch, mock_hmc, failure):
-    operation, _create, _commands = _failed_create(monkeypatch, mock_hmc, **failure)
+    operation = _failed_create(monkeypatch, mock_hmc, **failure)
 
     assert (operation.state, operation.outcome) == ("terminal", "failed")
     assert _create_status(operation) == [("create", "not_applied")]
@@ -2221,9 +2228,7 @@ def test_a_proven_refusal_is_not_applied(monkeypatch, mock_hmc, failure):
 @pytest.mark.parametrize("after", ["absent", "unreadable"])
 @pytest.mark.parametrize("failure", _UNKNOWN)
 def test_an_unknown_completion_stays_uncertain(monkeypatch, mock_hmc, failure, after):
-    operation, _create, _commands = _failed_create(
-        monkeypatch, mock_hmc, after=after, **failure
-    )
+    operation = _failed_create(monkeypatch, mock_hmc, after=after, **failure)
 
     assert (operation.state, operation.outcome) == ("paused", "needs_attention")
     assert _create_status(operation) == [("create", "uncertain")]
@@ -2239,9 +2244,7 @@ def test_an_unknown_completion_stays_uncertain(monkeypatch, mock_hmc, failure, a
     ids=["refused", "unknown"],
 )
 def test_a_listed_partition_stays_uncertain(monkeypatch, mock_hmc, failure):
-    operation, _create, _commands = _failed_create(
-        monkeypatch, mock_hmc, after="listed", **failure
-    )
+    operation = _failed_create(monkeypatch, mock_hmc, after="listed", **failure)
 
     assert operation.outcome == "needs_attention"
     assert _create_status(operation) == [("create", "uncertain")]
@@ -2249,12 +2252,32 @@ def test_a_listed_partition_stays_uncertain(monkeypatch, mock_hmc, failure):
 
 
 def test_an_unread_lookup_after_a_refusal_stays_uncertain(monkeypatch, mock_hmc):
-    operation, _create, _commands = _failed_create(
+    operation = _failed_create(
         monkeypatch, mock_hmc, rest=httpx.Response(400), after="unreadable"
     )
 
     assert _create_status(operation) == [("create", "uncertain")]
     assert operation.warnings == ("HMCError: HTTP 503",)
+
+
+def test_a_tls_mismatch_in_the_lookup_is_reported_as_itself(monkeypatch, mock_hmc):
+    operation = _failed_create(
+        monkeypatch, mock_hmc, rest=httpx.ReadTimeout("slow"), after="tls-mismatch"
+    )
+
+    assert _create_status(operation) == [("create", "uncertain")]
+    assert operation.warnings[0].startswith("HMCTLSFingerprintError")
+
+
+def test_a_command_builder_refusal_is_not_applied(monkeypatch, mock_hmc):
+    monkeypatch.setattr(
+        "hmcpctl.operations.lpar.creation.core.create_lpar_via_cli",
+        AsyncMock(side_effect=ValueError("refused before any command")),
+    )
+
+    operation = _failed_create(monkeypatch, mock_hmc)
+
+    assert _create_status(operation) == [("create", "not_applied")]
 
 
 def test_a_failed_read_before_the_create_is_not_applied(monkeypatch, mock_hmc):
@@ -2264,9 +2287,9 @@ def test_a_failed_read_before_the_create_is_not_applied(monkeypatch, mock_hmc):
         AsyncMock(side_effect=HMCTransportError("timed out")),
     )
 
-    operation, create, commands = _failed_create(monkeypatch, mock_hmc)
+    operation = _failed_create(monkeypatch, mock_hmc)
 
-    assert not create.called and not commands
+    assert_no_mutating_requests(mock_hmc)
     assert operation.outcome == "failed"
     assert _create_status(operation) == [("create", "not_applied")]
 
@@ -2278,7 +2301,7 @@ def test_a_later_error_stays_uncertain(monkeypatch, mock_hmc):
         AsyncMock(side_effect=ValueError("unexpected")),
     )
 
-    operation, _create, _commands = _failed_create(
+    operation = _failed_create(
         monkeypatch, mock_hmc, rest=httpx.Response(201, text=CREATED_LPAR_FEED)
     )
 

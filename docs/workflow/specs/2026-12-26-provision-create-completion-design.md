@@ -51,7 +51,8 @@ it drops today. A shell reports a command killed by a signal as 128 or more, so 
 
 A failed lookup when `may_exist` is false re-raises, as today. A TLS fingerprint error, from the
 create or the lookup, re-raises unchanged. A create that returns no partition UUID, `uncertain`
-today, gives the same advice after `the create returned no partition UUID`. The facade route and other callers do not change.
+today, gives the same advice after `the create returned no partition UUID`. The facade route and
+other callers do not change.
 
 ## Failure model
 
@@ -60,8 +61,9 @@ today, gives the same advice after `the create returned no partition UUID`. The 
 2. **Invariants:** a create that may have taken effect is not recorded `not_applied`; a refusal in
    the table does not need attention when no partition is listed.
 3. **Accepted:**
-   - A refusal or an unsent create that the table does not list, such as a 500 with another code
-     or a failed SSH key exchange, ends `uncertain`. Its cost is one check by the operator.
+   - A refusal or an unsent create that the table does not list, such as a 500 with another code,
+     a failed SSH key exchange or a host name whose several addresses all refuse, ends
+     `uncertain`. Its cost is one check by the operator.
    - `resume` still settles an open create `not_applied` when no partition is listed, and creates
      again. Excluded by the operator; the message tells the operator to look first.
    - `REST0126` wraps the error of a console command that ended, and one storage write had changed
