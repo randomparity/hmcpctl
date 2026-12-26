@@ -109,11 +109,28 @@ async def _read(client, tool, **options):
     return data
 
 
+def _with_baselines(hmc, rows):
+    """The rows after the baselines that ST9 always saves before it adds an adapter."""
+    titles = [row["tool"] for row in rows]
+    baselines = []
+    for kind, native, data in (
+        (STORAGE[0], "hmc_run_command (vSCSI adapters, baseline)", hmc.scsi),
+        (STORAGE[1], "hmc_list_fc_ports (vFC adapters, baseline)", hmc.fc),
+    ):
+        listing = f"hmc_list_adapters ({kind}, "
+        if any(t.startswith((ADD_TOOL[kind], f"{listing}after")) for t in titles):
+            baselines.append(_row(native, data))
+            if f"{listing}baseline)" not in titles:
+                listed = FakeHMC()._hmc_list_adapters({"adapter_type": kind})[1]
+                baselines.append(_row(f"{listing}baseline)", listed))
+    return [*baselines, *rows]
+
+
 async def _recover(hmc, rows):
     document = {
         "config": {"system_name": SYSTEM, "lp3_name": LPAR},
         "artifacts": {},
-        "results": json.loads(json.dumps(rows)),
+        "results": json.loads(json.dumps(_with_baselines(hmc, rows))),
     }
     inputs = recovery.network_inputs_from_document(document, [9])
     assert inputs is not None
@@ -676,6 +693,10 @@ async def test_registered_adapter_identity_and_metadata(
     baseline = _row(f"hmc_list_adapters ({kind}, baseline)", listed)
     add = _row(f"{ADD_TOOL[kind]} (paired)", created)
     if valid:
+        server = "11" if kind == STORAGE[0] else "31"
+        lines = f"{VIOS},1,{server},server,3,6\n{LPAR},3,6,client,1,{server}\n"
+        hmc.scsi = lines if kind == STORAGE[0] else hmc.scsi
+        hmc.fc = recovery.network._csv_rows(lines, recovery.network._SCSI_FIELDS)
         assert await _recover(hmc, [baseline, add]) == []
     else:
         with monkeypatch.context() as patch:

@@ -3131,8 +3131,9 @@ def native_run(tmp_path, monkeypatch, mock_hmc):
             "config": dataclasses.asdict(state.config),
             "results": json.loads(json.dumps(state.results, default=str)),
         }
-        run = Mock(document=document, hmc=hmc, fc=st9._FC_PAIR)
+        run = Mock(document=document, hmc=hmc, fc="".join(map(st9._fc_text, hmc.fc)))
         run.saved = {row["tool"]: row for row in document["results"]}
+        run.adds = hmc.mutations()
 
         async def ssh(config, cmd, **_kwargs):
             assert config.verify_ssl is True
@@ -3151,9 +3152,11 @@ def native_run(tmp_path, monkeypatch, mock_hmc):
             try:
                 findings = await real_check(*args)
             except recovery.StateUnreadable as error:
-                run.problems = str(error).split("; ")
+                problems = str(error).split("; ")
+                run.missing = [p for p in problems if ": cannot verify the " in p]
+                run.problems = [p for p in problems if p not in run.missing]
                 raise
-            run.problems = []
+            run.problems = run.missing = []
             return findings
 
         for module in ("server_tools.command", "ssh.io_inventory"):
@@ -3268,7 +3271,7 @@ def test_native_fresh_fault(native_run, kind, fault):
     [
         ([], "unavailable", "Could not read the fresh vFC listing"),
         (["baseline"], "unavailable", "Could not read the fresh vFC listing"),
-        (["baseline", "after delete", "final"], "unavailable", None),
+        (["baseline", "after delete", "final"], "unavailable", "fresh vFC listing"),
         (["baseline", "after delete", "final"], _FC_REFUSAL, _FC_REFUSAL),
     ],
 )
@@ -3282,9 +3285,24 @@ def test_native_fresh_unavailable(native_run, failed, fresh, expected):
         row.update(status="FAIL", result="failed", data="unavailable")
     run.fc = HMCCLIError(fresh)
     code, problems, reads = run.recover()
-    assert code == (2 if expected else 0)
-    assert [expected in problem for problem in problems] == [True] * bool(expected)
+    assert code == 2
+    assert [expected in problem for problem in problems] == [True]
+    assert len(run.missing) == ("baseline" in failed)
     assert reads == _BOTH_READS
+
+
+def test_native_never_listed(native_run):
+    """REST is enough for a kind that ST9 could not list, and so did not change."""
+    import test_live_network_arm as st9
+
+    from hmcpctl.errors import HMCCLIError
+
+    hmc = st9.FakeHMC()
+    hmc._hmc_list_fc_ports = lambda _: ("FAIL", "unavailable")
+    run = native_run(hmc)
+    assert st9.ADD_TOOL[st9._FC_KIND] not in run.adds
+    run.fc = HMCCLIError("unavailable")
+    assert run.recover() == (0, [], _BOTH_READS)
 
 
 def test_native_unread_listing_is_named_beside_another_fault(native_run):

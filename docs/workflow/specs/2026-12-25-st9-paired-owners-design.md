@@ -36,7 +36,9 @@ native number and exact name.
   must be the REST pair at that slot, in either order and letter case. A single WWPN or no `wwpns`
   field is incomplete. It is kept and proves no pair, but a single WWPN must be one of the REST
   pair when there is one. Any other value is a disagreement. No port of the client's pairs may
-  be in another adapter's complete pair, on any partition.
+  be in another adapter's complete pair, on any partition. A blank `wwpns` value on another
+  partition's adapter counts as no ports, as it claims none. On the client's own adapter it is
+  malformed, and so a disagreement.
 
 The result maps each adapter's UUID key to its slot, server end and ports. It keeps the listed UUID
 spelling for requests. It also holds the server slots with the client slot each one names.
