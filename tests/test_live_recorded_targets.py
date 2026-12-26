@@ -136,6 +136,17 @@ async def test_st0_stops_when_something_is_left_on_another_target(
     assert getattr(state.artifacts, target) == FIRST
 
 
+async def test_st1_keeps_a_recorded_vios_and_stops_for_a_lost_partition(run):
+    state = run[0]
+    state.artifacts.vios_uuid = FIRST
+    await st1(None, state)
+    assert state.artifacts.vios_uuid == FIRST
+
+    state.artifacts.lp3_uuid, state.artifacts.vmedia_powered_on = None, True
+    with pytest.raises(vmedia.RecordedTargetConflict, match="test partition"):
+        await st1(None, state)
+
+
 async def test_a_rerun_that_st0_stops_leaves_the_earlier_files(
     run, tmp_path, monkeypatch, capsys
 ):

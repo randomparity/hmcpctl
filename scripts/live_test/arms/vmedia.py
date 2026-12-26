@@ -471,8 +471,9 @@ def _keep_what_is_left(
             f"the restored results name something left on {what} {recorded or '(missing)'}, "
             f"but this run found {found or 'none'}{why}. Nothing was changed and no results "
             "were written. If a read failed, rerun. Otherwise run "
-            "scripts/live_test_recovery.py on the earlier run's file, and when nothing is "
-            "left, move aside that file, test-results-vmedia.json and "
+            "scripts/live_test_recovery.py on the earlier run's file. It is never clean for "
+            "a file without a VIOS or with a scratch volume group: then check by hand. When "
+            "nothing is left, move aside that file, test-results-vmedia.json and "
             "test-results-round2.json, then rerun"
         )
 
