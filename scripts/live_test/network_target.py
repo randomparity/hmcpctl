@@ -171,6 +171,26 @@ def check_switch(target: Target, listing: object, verified: str) -> None:
         _expect(f"switch {target.switch_id} UUID", found, verified)
 
 
+def check_partition(
+    rows: object,
+    data: object,
+    *,
+    system: tuple[str, str],
+    partition: tuple[str, str, str],
+) -> None:
+    """Raise Refused unless fresh reads show this partition inactive and applied.
+
+    *system* is its name and UUID, *partition* its name, UUID and partition ID.
+    """
+    name, identity, number = partition
+    with _reading("partition state"):
+        _expect("partition ID", _inactive_row(rows, name), number)
+    with _reading("partition"):
+        _expect_uuid(
+            network_rest.client_identity(data, *system, name, number), identity
+        )
+
+
 def check(target: Target, seen: Readings) -> str:
     """Raise Refused at the first reading that does not show the approved target.
 
