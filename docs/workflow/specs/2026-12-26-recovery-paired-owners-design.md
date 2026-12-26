@@ -48,7 +48,7 @@ adapter is.
 |---|---|
 | Any pair, saved or fresh, disagrees | exit 2. The message names the partition, kind, moment and difference. |
 | An adapter does not show its baseline REST port pair at a later moment | exit 2 |
-| The native listing after the add is present and does not prove the adapter in the creation reply, by `added` | exit 2. This needs a baseline pair that was compared (see the cut text below). |
+| The native listing after the add is present and does not prove the adapter in the creation reply, by `added` | exit 2. |
 | The file shows a storage add of the kind, and a baseline row failed or is absent | missing evidence, exit 2 |
 | The native listing after the add passed, but its REST listing or creation reply is missing | missing evidence, exit 2 |
 | The file shows no add of the kind, and a baseline row failed or is absent | exit code as before. There is no change to clear. |
@@ -56,7 +56,7 @@ adapter is.
 | One row of a later pair failed or is absent | exit code as before. The fresh pair shows the end state. |
 | The file has no native rows and no storage add | exit code as before |
 | A bad saved row | exit 2 as before, also after a repair by hand. The same holds for a pair that disagrees. |
-| A saved vSCSI text cut at 2,000 characters | a whole saved copy completes it, as now, and it is compared. If only the fresh text completes it, it counts as present but is not compared: it would show later changes, and ST9 compared the whole text. With neither, exit 2 as before. |
+| A saved vSCSI text cut at 2,000 characters | a whole saved copy completes it, as now, and it is compared. If only the fresh text completes it, only its own whole rows are compared, since the rest would show later changes. A client slot that they do not show proves nothing. The reply is then judged against the REST baseline, which is whole. With neither, exit 2 as before. |
 | The fresh native listing cannot be read, and any saved listing of the kind passed, `after add` included | exit 2 |
 | It cannot be read, and ST9 could never read it either, and the file shows no add | exit code as before |
 

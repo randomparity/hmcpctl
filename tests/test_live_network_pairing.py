@@ -229,6 +229,7 @@ def _faults(kind):
         "client number": ("native", f"(^{LPAR}|server),3,", r"\1,4,"),
         "client slot": ("native", rf"(server|^{LPAR}),3,{client}\b", r"\1,3,78"),
         "server slot": ("native", rf"(client|^{VIOS}),1,{server}\b", r"\1,1,77"),
+        "VIOS name": ("native", f"^{VIOS},", "vios-Z,"),
         "VIOS number": ("native", f"(client|^{VIOS}),1,", r"\1,2,"),
         "row absent": ("native", r"\n.*\Z", ""),
         "extra server": ("native", r"\Z", "\nvios-B,2,40,server,3,99"),
@@ -394,7 +395,15 @@ def _repair(hmc):
             adapters.pop(own, None)
 
 
-@pytest.mark.parametrize("phase", ["baseline", "added", "deleted", "now"])
+MOMENTS = {
+    "baseline": "at the baseline",
+    "added": "after the add",
+    "deleted": "after the delete",
+    "now": "now",
+}
+
+
+@pytest.mark.parametrize("phase", MOMENTS)
 @pytest.mark.parametrize(("kind", "fault"), CASES)
 def test_recovery_disagreement(st9, recover, kind, fault, phase):
     """A pair that disagrees is never clean, saved or fresh."""
@@ -410,6 +419,95 @@ def test_recovery_disagreement(st9, recover, kind, fault, phase):
         _repair(hmc)
     code, output = recover(hmc, state)
     assert code == 2, output
+    if fault in ("REST peer", "REST VIOS number"):
+        reason = "REST ownership"  # the REST reader refuses the row
+    elif (fault, phase) == ("client name", "added"):
+        reason = "Inspect saved result"  # the new row is no longer the run's own
+    else:
+        reason = f"they disagree {MOMENTS[phase]}: "
+    assert reason in output
+
+
+OPEN_SLOTS = "".join(f"{VIOS},1,{n},server,any,any\n" for n in range(100, 200))
+
+
+def _free_slot(st9):
+    """A server slot that names the slot of ST9's new client.
+
+    The native rows of that client are then sound, also after a failed delete.
+    """
+    probe = _hmc()
+    asyncio.run(st9(probe))
+    slot = next(iter(probe.native.values()))["slot_num"]
+    return f"{VIOS},1,5,server,3,{slot}\n"
+
+
+def test_recovery_cut_leftover(st9, recover):
+    """What a cut listing no longer shows is not taken from the fresh one."""
+    hmc = _hmc()
+    hmc.scsi = OPEN_SLOTS + _free_slot(st9) + hmc.scsi
+    http = hmc.http
+    hmc.http = lambda kind: (*http(kind)[:2], lambda _: httpx.Response(504))
+    state = asyncio.run(st9(hmc))
+    assert len(hmc.native) == 1
+    code, output = recover(hmc, state)
+    assert code == 1 and next(iter(hmc.native)).lower() in output.lower()
+    _repair(hmc)
+    code, output = recover(hmc, state)
+    assert code == 0, output
+    # An adapter of the baseline that was gone after the add is still seen.
+    rows = _saved(state)
+    by_title = {row["tool"]: row for row in rows}
+    native = by_title[_SCSI_TITLE("after add")]["data"]
+    native.remove(f"{LPAR},3,2,client,1,11\n")
+    native.remove(f"{VIOS},1,11,server,3,2\n")
+    listed = by_title[_rest_title("after add", _SCSI_KIND)]
+    listed["data"] = [
+        entry
+        for entry in listed["data"]
+        if entry["UUID"].lower() in map(str.lower, hmc.native)
+    ]
+    code, output = recover(hmc, state, rows)
+    assert code == 2 and "they disagree after the add: " in output
+
+
+@pytest.mark.parametrize(
+    ("fault", "phase"),
+    [
+        ("REST peer omitted", "baseline"),
+        ("REST server slot", "deleted"),
+        ("REST adapter absent", "deleted"),
+        ("reply", "added"),
+    ],
+)
+def test_recovery_cut_disagreement(st9, recover, fault, phase):
+    """What a cut listing still shows is compared, also without a whole copy."""
+    hmc = _hmc()
+    hmc.scsi += OPEN_SLOTS
+    if fault == "reply":
+        hmc.scsi = _free_slot(st9) + hmc.scsi
+        http = hmc.http
+
+        def wrong(kind):
+            read, add, delete = http(kind)
+
+            def other(request):
+                reply = add(request)
+                own = next(iter(hmc.native), "none").lower()
+                text = reply.text.replace(own, FOREIGN)
+                return httpx.Response(reply.status_code, text=text)
+
+            return read, other, delete
+
+        hmc.http = wrong
+    else:
+        side, *change = _faults(_SCSI_KIND)[fault]
+        hmc.fault = (side, _SCSI_KIND, phase, *change)
+    state = asyncio.run(st9(hmc))
+    assert not any("label owners" in row["tool"] for row in state.results)
+    _repair(hmc)
+    code, output = recover(hmc, state)
+    assert code == 2 and f"they disagree {MOMENTS[phase]}: " in output
 
 
 @pytest.mark.parametrize("kind", STORAGE)
@@ -614,7 +712,7 @@ def test_recovery_reordered(st9, recover, monkeypatch):
 def test_recovery_later_server_slot(st9, recover):
     """A cut baseline is not judged by what the VIOS shows after the run."""
     hmc = _hmc()
-    hmc.scsi += "".join(f"{VIOS},1,{n},server,any,any\n" for n in range(100, 200))
+    hmc.scsi += OPEN_SLOTS
     read, _, delete = hmc.http(_FC_KIND)
     refused = httpx.Response(400)
     http = hmc.http
@@ -654,6 +752,10 @@ def test_recovery_older_owners(st9, recover, monkeypatch, vios_saved):
     hmc.fc[0]["lpar_name"] = "vios-new"
     code, output = recover(hmc, state, rows)
     assert code == 0, output
+    (final,) = (row for row in rows if row["tool"] == _FC_TITLE("final"))
+    final["data"][0]["lpar_name"] = "vios-Z"
+    # Only a saved name can contradict it.
+    assert recover(hmc, state, rows)[0] == (2 if vios_saved else 0)
 
 
 def test_recovery_without_vios(st9, recover, monkeypatch):

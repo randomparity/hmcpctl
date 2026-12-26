@@ -109,10 +109,13 @@ _NATIVE_TITLE = {
 }
 #: ST9 makes these REST reads only after it tried to add an adapter.
 _AFTER_ADDS = ("after slot collision", "after add", "after verified fixture delete")
-#: Each checked listing and creation reply by its title. None is a whole listing that
-#: ST9 checked and the results file holds only in part.
+#: Each checked listing and creation reply by its title.
 Read = dict[str, Any]
 Owners = tuple[network_rest.Owners, network_rest.Owners]  # saved, current
+
+
+class _Part(list):
+    """The whole rows that a cut listing still holds."""
 
 
 def _pairs(kind: str) -> dict[str, tuple[str, str]]:
@@ -386,7 +389,7 @@ def _saved_native(inputs: NetworkInputs, read: Read, *fresh: str) -> list[str]:
     problems = []
     for row in inputs.native_reads:
         kind, status, data = _native_kind(row), row.get("status"), row.get("data")
-        partial = False
+        cut = None
         try:
             if kind is None:
                 raise network_native.BadListing("malformed tool label or subtask")
@@ -398,9 +401,11 @@ def _saved_native(inputs: NetworkInputs, read: Read, *fresh: str) -> list[str]:
             ):
                 # The arm saves the listing after an add whole. No other copy shows it.
                 copies = [] if _after_add(row) else [*whole, *fresh]
-                data = next((text for text in copies if text.startswith(data)), None)
-                # The fresh text also shows what changed after the run.
-                partial = data not in whole
+                text = next((text for text in copies if text.startswith(data)), None)
+                if text not in whole:
+                    # The rest of the fresh text may have changed since the run.
+                    cut = data[: data.rfind("\n") + 1]
+                data = text
                 if data is None:
                     raise network_native.BadListing(
                         "cut by the recorder, no matching whole copy"
@@ -408,7 +413,9 @@ def _saved_native(inputs: NetworkInputs, read: Read, *fresh: str) -> list[str]:
             own = _added(inputs, kind) if _after_add(row) else None
             rows = _listing_read(kind, status, data, own)
             if rows is not None:
-                read[row["tool"]] = None if partial else rows
+                read[row["tool"]] = (
+                    rows if cut is None else _Part(rows[: cut.count("\n")])
+                )
         except network_native.BadListing as error:
             number = inputs.history.index(row) + 1
             title = str(row.get("tool"))[:80]
@@ -479,6 +486,34 @@ def _lost_ports(before: network_pairing.Agreed, after: network_pairing.Agreed) -
     )
 
 
+def _shown(
+    listed: dict[str, Any], rows: list[dict[str, str]], client: str
+) -> dict[str, Any]:
+    """The REST adapters to compare: a cut native listing proves no slot absent."""
+    if not isinstance(rows, _Part):
+        return listed
+    slots = {row["slot_num"] for row in rows if row["lpar_id"] == client}
+    # Entries pass through as listed; `compare` reads the UUIDs.
+    return dict(
+        item for item in listed.items() if item[1]["VirtualSlotNumber"] in slots
+    )
+
+
+def _before_add(
+    baseline: network_pairing.Agreed,
+    listed: dict[str, Any],
+    after: network_pairing.Agreed,
+) -> network_pairing.Agreed:
+    """The baseline whose native listing was cut, with what the listing lost.
+
+    The REST listing names every adapter that was there. The rest is as after the add.
+    """
+    gone = network_pairing.Adapter("", ("", ""), frozenset(), frozenset(), "")
+    keys = {resource_uuid_key(uuid) for uuid in listed}
+    adapters = {key: after.adapters.get(key, gone) for key in keys}
+    return network_pairing.Agreed({**adapters, **baseline.adapters}, after.server_slots)
+
+
 def _scope(
     inputs: NetworkInputs, owners: Owners, moment: str, rows: list[dict[str, str]]
 ) -> network_rest.Owners:
@@ -501,7 +536,8 @@ def _compare_kind(
 ) -> list[str]:
     """Name each pair of one kind that disagrees."""
     problems = []
-    baseline = None
+    baseline = whole = None
+    there: dict[str, Any] = {}
     created = read.get(_paired_add(kind))
     for moment, pair in _pairs(kind).items():
         listed, rows = map(read.get, pair)
@@ -513,15 +549,18 @@ def _compare_kind(
         vios = next(iter(known), ("", ""))
         if mapping is not None:
             vios = mapping["server_id"], mapping["vios"]
+        client = str(scope.number), inputs.lpar_name
+        shown = _shown(listed, rows, client[0])
         try:
-            agreed = network_pairing.compare(
-                kind, scope, (str(scope.number), inputs.lpar_name), vios, rows, listed
-            )
+            agreed = network_pairing.compare(kind, scope, client, vios, rows, shown)
             if moment == "at the baseline":
                 baseline = agreed
+                whole = None if isinstance(rows, _Part) else baseline
+                there = listed
             elif baseline and moment == "after the add" and created:
-                end = vios[0], baseline.slot or ""
-                network_pairing.added(kind, baseline, agreed, created, end)
+                before = whole or _before_add(baseline, there, agreed)
+                end = vios[0], before.slot or ""
+                network_pairing.added(kind, before, agreed, created, end)
             elif baseline and _lost_ports(baseline, agreed):
                 raise network_pairing.Disagreement("ports differ from the baseline")
         except network_pairing.Disagreement as error:
