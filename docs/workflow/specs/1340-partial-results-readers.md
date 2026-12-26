@@ -14,7 +14,8 @@ prints the selection as `Subtasks dispatched` and the interruption time as
 A document is partial when `run.partial` is present and is not `false`. A
 non-boolean value fails closed as partial, since the runner only writes
 booleans. A document without the key, as older runs wrote, keeps today's
-behaviour in both scripts.
+behaviour in both scripts. (Since #2516 such a file reads as completion
+unconfirmed; see [its design](2026-12-26-recovery-damaged-files-design.md).)
 
 - **Recovery:** the header line starts `PARTIAL` and says the run was
   interrupted, not finished. The script still runs every check and prints its
