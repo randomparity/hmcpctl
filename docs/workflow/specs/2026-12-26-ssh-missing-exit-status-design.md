@@ -45,8 +45,9 @@ No ADR: the issue fixes the behavior, and it extends the rule the output-limited
 3. **Accepted:**
    - A read that loses its status now fails even if its text was complete. Completeness cannot
      be shown without a status, and a read can be repeated.
-   - A command that contains an `HSCL` code or the arm's exit-status text is quoted in the error,
-     as in the timeout error today. No command hmcpctl or the arm builds contains either.
+   - Caller text in a command, such as a description or selector, can put an `HSCL` code in the
+     error, as in the timeout error today. Write outcomes are sorted by the fields and the cause;
+     the two callers that match message text only read.
 4. **Covered elsewhere:** the output-limited path (existing check), the console (its own
    sentinel), hardware runs (#2279).
 
@@ -60,7 +61,8 @@ caller and adds none. The command text crosses into the error through the existi
 - C1: the ordinary path raises the error above, with both remote fields at their defaults.
 - C2: a declared secret in the command or in the returned text is absent from the error, its
   traceback and its cause.
-- C3: existing tests for status 0, non-zero, signal, timeout and the output limit pass unchanged.
+- C3: existing tests for status 0, non-zero, signal, timeout and the output limit pass with their
+  assertions unchanged. Fakes that model no status gain a status of 0.
 - C4: when the restore call ends this way, the arm's mutations stop at `hmc_restore_vios` and its
   backup remains.
 - C5: the probe reports `-1`, not `0`.
