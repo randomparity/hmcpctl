@@ -20,6 +20,7 @@ from live_test.arms import (
 from live_test.arms.storage import scsi_adapter_listing
 from live_test.arms.vmedia import (
     _BOOT_BASELINE_STEP,
+    _REPOSITORY_ALREADY_GONE,
     BLANK_PREFIX,
     BOOT_GROUP,
     BOOT_TASKS,
@@ -277,19 +278,72 @@ _NEVER_IN_CORE = (
 )
 
 
+#: What an ST16 from before #2527 wrote when it dropped the claim of an earlier file: a row
+#: of its own, or in some versions only this note on the create that it skipped.
+_DROPPED_CLAIM_ROW = "hmc_get_media_repository (restored ownership)"
+_DROPPED_CLAIM_NOTE = "a repository read failed"
+
+
+def _older_repository_state(rows: list[tuple[Any, str, dict[str, Any]]]) -> str:
+    """What the rows of an older file show: none, made, gone or unclear.
+
+    A create also passes when the repository was already there, so it proves nothing after
+    an unclear step, or in the first arm, which read nothing before it (#967).
+    """
+    state, read = "none", False
+    for subtask, tool, row in rows:
+        passed, note = row.get("status") == "PASS", row.get("note")
+        gone = passed or note == _REPOSITORY_ALREADY_GONE.reason
+        if tool == "hmc_get_media_repository":
+            read = read or (passed and subtask == 16)
+            if row["tool"] == _DROPPED_CLAIM_ROW:
+                state = "unclear"
+        elif tool not in _REPOSITORY_TOOLS:
+            continue
+        elif note == _DROPPED_CLAIM_NOTE:
+            state = "unclear"
+        elif tool == "hmc_delete_media_repository" and gone:
+            state = "gone"
+        elif row.get("status") == "SKIP":
+            continue
+        elif tool == "hmc_create_media_repository" and passed:
+            proven = state in ("made", "gone") or (state == "none" and read)
+            state = "made" if proven else "unclear"
+        else:
+            state = "unclear"
+    return state
+
+
 def _repository_claim(
-    artifacts: dict[str, Any], document: dict[str, Any]
+    artifacts: dict[str, Any], document: dict[str, Any], damaged: bool
 ) -> tuple[bool, str | None]:
     """Whether the repository is the run's, and the group where one may be.
 
-    This alone decides ownership. A file from before #2527 has no pending record, and any
-    create or delete row still counts as a claim there.
+    This alone decides ownership. A file from before #2527 has no pending record, so its
+    rows must prove the claim. An empty group is one that the file does not name.
     """
-    created = artifacts.get("vmedia_repo_created") is True
+    created = artifacts.get("vmedia_repo_created")
     if "vmedia_repo_pending" in artifacts:
-        return created, artifacts["vmedia_repo_pending"]
-    rows = recorded_calls(document, MEDIA_SUBTASKS, _REPOSITORY_TOOLS)
-    return created or bool(rows), None
+        return created is True, artifacts["vmedia_repo_pending"]
+    configured = artifacts.get("vg_uuid")
+    claimed = artifacts.get("vmedia_vg_uuid") or configured
+    rows = [
+        (row.get("subtask"), str(row.get("tool", "")).split(" ", 1)[0], row)
+        for row in _media_rows(document)
+        if row.get("subtask") in MEDIA_SUBTASKS
+    ]
+    state = _older_repository_state(rows)
+    # Those runs changed a repository only in the configured group.
+    used = configured or claimed
+    whole = not damaged and without_damaged_rows(document) == document
+    if state == "made" and created and whole and used == claimed:
+        return True, None
+    if state != "none":
+        return False, used or ""
+    # ST16 always left a create row, and recorded the group before it sent the call.
+    ran = [tool for subtask, tool, _ in rows if subtask == 16]
+    interrupted = claimed and ran and "hmc_create_media_repository" not in ran
+    return False, (claimed or "") if created or interrupted else None
 
 
 def _unreadable_claims(record: dict[str, Any]) -> bool:
@@ -415,10 +469,11 @@ def lpar_inputs_from_document(
     made = []
     if _is_core_media(document, subtasks):
         made = _made_media(_media_rows(document))
-        # A release run makes nothing else, so no other claim may prompt a removal.
+        # A release run makes no repository or boot order and powers nothing, so no such
+        # claim counts.
         unowned = dict.fromkeys(_NEVER_IN_CORE)
         artifacts, document = artifacts | unowned, document | {"results": []}
-    owned, pending = _repository_claim(artifacts, document)
+    owned, pending = _repository_claim(artifacts, document, bool(damage))
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     if not (
         isinstance(saved_boot, list) and all(isinstance(p, str) for p in saved_boot)
@@ -707,10 +762,9 @@ async def _empty_optical_target_left(
 
 async def _repository_there(call, inputs: LparResidueInputs, vg: Any) -> bool:
     """Whether volume group *vg* of the run's VIOS holds a media repository."""
-    vios = _required(inputs.vios_uuid, "artifacts.vios_uuid", "the media repository")
-    vg = _required(
-        isinstance(vg, str) and vg, "artifacts.vmedia_vg_uuid", "the media repository"
-    )
+    purpose = "the media repository; look in every volume group of the VIOS by hand"
+    vios = _required(inputs.vios_uuid, "artifacts.vios_uuid", purpose)
+    vg = _required(isinstance(vg, str) and vg, "artifacts.vmedia_vg_uuid", purpose)
     status, data = await call(
         "hmc_get_media_repository",
         vios_name_or_uuid=vios,
@@ -746,8 +800,9 @@ async def _repository_unconfirmed(call, inputs: LparResidueInputs) -> Finding | 
         return None
     return Finding(
         "media repository unconfirmed",
-        f"volume group {vg} on VIOS {vios} has a media repository. A create of this run or "
-        "an earlier one may have made it, but the file cannot show that",
+        f"volume group {vg} on VIOS {vios} has a media repository, and the file does not "
+        "show that it is the run's. A create that failed or was interrupted may have made "
+        "it, or it was made after the run",
         f"hmcpctl storage list-optical-media {_q(vios)} --vg {_q(vg)} "
         f"--system {_q(inputs.system_name)}; find out who made it before you delete it",
     )

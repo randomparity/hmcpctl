@@ -349,13 +349,17 @@ Run `scripts/live_test_recovery.py` on the latest saved file of each of the
 former `vmedia` arm, and require exit 0, with these exceptions:
 
 - The file of an interrupted run always exits 2. Require a report without a STRANDED or NOT READ line.
-- The [vmedia arm](#the-vmedia-arm) section names the core files that keep a NOT READ line.
+- The [vmedia arm](#the-vmedia-arm) section names the files that keep a NOT READ line.
+- Recovery cannot list the media of a volume group whose repository is gone, and reports NOT READ.
+  Read the group with `hmcpctl storage get-media-repo <VIOS> --vg <group> --system <system>`. Accept
+  the line only if that command succeeds and shows no repository, and record its output.
 - A file can report `media repository unconfirmed`. Settle it as the vmedia arm section says.
-- An older `vmedia` or `vmedia-media-change` file can report `media repository left` for a
-  repository made after its run: recovery calls any repository now in the volume group that the
-  run used the run's own. If yours was made later, do not run the `delete-media` and
-  `delete-media-repo` commands printed for it. Record who made it and accept that one finding.
-  Every other finding in the report still counts.
+  An older `vmedia` or `vmedia-media-change` file reports it for any repository that its rows do
+  not prove to be the run's, also for one that you made after the run. If yours was made later,
+  record who made it and accept that one finding. Every other finding still counts.
+- `media repository left` means that the file shows a create that passed and no delete after it. An
+  older file cannot show a delete that was interrupted, so find out who made the repository before
+  you run the printed `delete-media` and `delete-media-repo` commands.
 
 If a run ended without saving a file, list the repository with
 `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>` and look for
@@ -2086,7 +2090,7 @@ these sets of them:
 
 | Subtasks | What it reads |
 |---|---|
-| 16–22 (vmedia-repository, vmedia-boot, default and older vmedia runs) | the test partition left running, its pending boot string changed, a medium of the run's still mounted to it or still in the repository, a VIOS vSCSI server adapter toward it with no mapping, the media repository the run created, and one that it may have created. For a file of either named group recovery exits 2 on the damage listed for vmedia-core below, or when the record of the repository, boot order or power is unreadable |
+| 16–22 (vmedia-repository, vmedia-boot, default and older vmedia runs) | the test partition left running, its pending boot string changed, a medium of the run's still mounted to it or still in the repository, a VIOS vSCSI server adapter toward it with no mapping, the media repository the run created, and one that it may have created (an older file must prove its claim by its create and delete rows). For a file of either named group recovery exits 2 on the damage listed for vmedia-core below, or when the record of the repository, boot order or power is unreadable |
 | 16, 18, 19, 22 (vmedia-core) | the same reads as for 16–22. It also looks for the medium that each upload and create row names, because a finished run keeps no other record. Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, that does not say whether the run completed, that lost its system, partition or ISO name, its record of the run's media or the rows of a step, or that claims a repository or boot order. It still runs every check the file allows |
 | 71 (vmedia-media-change) | everything 16–22 reads, for its own two media and its power-on, and a virtual optical device toward the test partition mapped with no medium |
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
