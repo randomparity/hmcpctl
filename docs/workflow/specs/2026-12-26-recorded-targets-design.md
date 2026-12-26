@@ -1,0 +1,99 @@
+# ST0 and ST1: record the VIOS and partition that the media tests use
+
+## Problem and decision
+
+ST0 and ST1 record the first VIOS that the HMC lists, and outside `round2-core` they read the test
+partition by name on any system. The media tests choose the VIOS by the rule of #2525 and refuse a
+record that differs. On a system with two VIOSs a run can so record a wrong target, and the media
+tests then refuse to start (#2532).
+
+The rule moves from the media arm to `scripts/live_test/inventory.py`, which ST0, ST1 and the media
+arm already share. All three call it. No second copy stays, and the saved record gets no new field.
+
+## The rule and the record
+
+`select_vios` takes the VIOS listing that its caller has read and recorded. It returns the only VIOS
+listed, or the only one whose volume groups include `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, as today.
+With two or more VIOSs it reads the volume groups of each and records each read as a row. It raises
+`TargetRefused` with the reason when no single VIOS follows.
+
+- **ST0** records what the rule gives. When it gives none, ST0 records none, and a SKIP row
+  `recorded VIOS` holds the reason. A group read that failed is a FAIL row, as other failed reads are.
+- **ST1** applies the rule only while no VIOS is recorded, as it does today. Its two assertions on
+  the listing stay and do not depend on the rule. A partition ID of a wrong type is now a reason to
+  record none; it no longer stops the run.
+- **Partition.** ST0 and ST1 pass the configured system to `hmc_get_lpar`, `hmc_lpar_summary` and
+  `hmc_list_adapters` in every group. A read that fails records no partition.
+
+`round2` and `round2-core` already refuse to change anything when ST0 recorded no VIOS. That holds,
+and now also covers a system with two VIOSs of which not exactly one has the group. A run of these
+groups no longer takes the first one as its witness.
+
+## A record restored from a saved file
+
+A run can start from a saved file, also one of an earlier version, which recorded the first VIOS.
+Today ST0 replaces that record, and a failed read keeps it. Both can be wrong now.
+
+- The file names nothing that is left there: ST0 replaces the record, also with none. When the VIOS
+  changes, the recorded volume groups are dropped, because their UUIDs belong to the other VIOS.
+- The file names something left there, and the target found is not the recorded one, or none was
+  found: ST0 stops the run with an error before anything is changed, and the file keeps the record.
+  Otherwise recovery would look on the wrong VIOS and could report CLEAN. The error names the
+  recorded target and says to run recovery first.
+
+Left on a VIOS: a medium of the run, a claimed or pending repository, a disk or a volume group of the
+storage arm. Left on a partition: a saved boot order, or a power-on that was not undone.
+
+ST1 follows the same check when it records a target. The special case in the runner that clears the
+restored partition before the `storage` group goes away, because ST0 now does this for each group.
+
+## Later steps without a recorded target
+
+| Step | No VIOS | No partition |
+|---|---|---|
+| ST3 | SKIP | not used |
+| ST8 `round2-core` | not used | not reached: ST0 has a FAIL row and the run stops |
+| ST1 partition views | not used | the assertions that compare the UUID fail |
+| ST13 | SKIP | not used |
+| ST14 | FAIL `pre-flight check` | not used |
+| ST16 to ST22, ST71 | ST16 chooses by the rule and refuses; ST17 to ST20 and ST71 SKIP; ST22 deletes nothing | ST16 refuses |
+| ST40 | SKIP | SKIP |
+| ST42 | SKIP | not used |
+| ST78 | SKIP | not used |
+| `round2` snapshot | the run stops before a change | `round2-core` stops |
+| recovery | each check that needs the VIOS is unread: exit 2, not CLEAN | `round2-core` file refused; other checks use the name on the configured system |
+
+ST2, ST9 and the arms that make their own partition choose a VIOS themselves (no owner). The `profiles`
+arm uses neither record. The group `vg-lifecycle` runs ST0 but takes its VIOS from its own setting.
+
+## Verification
+
+Tests cover, for ST0 and for ST1: one VIOS; two VIOSs in both orders; two with the group on none or
+on both; an unreadable group list, with the other checks still run; a partition of the same name on
+another system; and a restored record that agrees, differs, or names something left. A test for
+`round2-core` covers two VIOSs. The tests of the media arm's selection stay unchanged.
+
+## Failure model
+
+- Actors and deployments
+  - one operator in a serial candidate checkout, the local runner, one HMC
+  - offline CI with doubles
+- Invariants and assets
+  - ST0 and ST1 record only a VIOS that the shared rule gave, or none
+  - a restored record that names something left on a target is not replaced by another target
+- Accepted failure classes
+  - a single step started alone on a saved file, without ST0 or ST16, uses the VIOS that the file
+    recorded, also one of an earlier version (#2343)
+  - a VIOS whose volume groups cannot be read leaves a system with two VIOSs without a record, so
+    storage steps are skipped until it can be read
+  - the volume groups are read again by ST16, because ST16 confirms its own targets
+- Covered elsewhere
+  - steps that choose a VIOS themselves: no owner; reruns #2343; UUID migration #2378, #2382, #2383;
+    release work #2258, #2280; hardware #2279
+
+## Threat model
+
+- Boundaries: none added. HMC replies and saved results are read as before.
+- Actors: the operator and the checkout are trusted. Replies and saved results can be wrong.
+- Controls: one selection rule, a valid UUID and a positive partition ID, typed decoding of the file.
+- Out of scope: an operator who edits evidence on purpose.
