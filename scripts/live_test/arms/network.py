@@ -1209,20 +1209,14 @@ class _Arm:
                 "inspect the adapter slots on the HMC; ST9 took no slot from it",
             )
 
-    async def later_rows(
-        self, adapter_type: str, label: str
-    ) -> list[dict[str, str]] | None:
-        """One kind's native listing; None when it could not be read or is bad."""
-        try:
-            return await self.slot_inventory(adapter_type, label)
-        except network_native.BadListing:
-            return None
-
     async def server_rows(
         self, adapter_type: str, vios_id: str, label: str
     ) -> frozenset[tuple[str, ...]] | None:
         """The VIOS's server adapters of the client type's kind, as comparable rows."""
-        rows = await self.later_rows(adapter_type, label)
+        try:
+            rows = await self.slot_inventory(adapter_type, label)
+        except network_native.BadListing:
+            return None
         return None if rows is None else _server_rows(rows, vios_id)
 
     def compare(
