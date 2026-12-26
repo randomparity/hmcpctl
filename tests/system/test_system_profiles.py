@@ -1,5 +1,6 @@
 """Whole system-profile inventory, admission and outcome contracts (#1725)."""
 
+import json
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -858,6 +859,13 @@ def test_malformed_association_is_not_absence(system_profiles, raw):
     h, _, _, _ = system_profiles
     with pytest.raises((TypeError, ValueError)):
         ops._associated(h, {"AssociatedPartitionProfile": raw}, SimpleNamespace())
+
+
+@pytest.mark.parametrize("raw", [{"link": []}, {"link": {}}, {"@attrs": "x"}])
+@pytest.mark.parametrize("field", ["AssociatedManagedSystem", "AssociatedPartition"])
+def test_malformed_association_is_not_compared(field, raw):
+    with pytest.raises((TypeError, ValueError), match="native profile"):
+        ops._evidence({field: raw})
 
 
 @pytest.mark.asyncio
@@ -1938,3 +1946,138 @@ async def test_validation_reconciles_partition_resource_uuid(system_profiles, ch
         assert (result.state, result.postcondition) == ("uncertain", "unverified")
     else:
         assert (result.state, result.postcondition) == ("completed", "not-applicable")
+
+
+def nested_records(member, profile):
+    """Put UUIDs in the nested places where partition and profile records hold them."""
+    from resource_uuid_cases import MIXED
+
+    base = "https://hmc.test/rest/api/uom"
+    pool = {"href": f"{base}/ManagedSystem/{MIXED}/SharedProcessorPool/{MIXED}"}
+    member["Resource"].update(
+        PartitionProcessorConfiguration={"Pool": pool},
+        Peers={"link": [{"href": f"{base}/LogicalPartition/{MIXED}"}, pool]},
+    )
+    profile["Resource"].update(
+        Metadata={"Atom": {"AtomID": MIXED}},
+        PowerControlPartitions={"link": {"@attrs": dict(pool), "Note": "n"}},
+        Port={
+            "Metadata": {"Atom": {"AtomID": {"@attrs": {"kb": "ROO"}, "text": MIXED}}},
+            "PartitionUUID": MIXED,
+        },
+        Free={
+            "Description": f"{base}/LogicalPartition/{L}/abc",
+            "AssignedUUIDs": "b" + MIXED[1:],
+            "link": {"href": f"{base}/LogicalPartition/b{MIXED[1:-1]}"},
+        },
+    )
+
+
+async def changing_call(system_profiles, action, change=lambda: None):
+    """Delete or validate one system profile, and change the replies with that effect."""
+    h, _, _, ssh = system_profiles
+    original, deleted = ssh.side_effect, False
+
+    async def command(config, cmd, **kwargs):
+        nonlocal deleted
+        if cmd.startswith(("rmsyscfg", "chsysstate")):
+            deleted = cmd.startswith("rmsyscfg")
+            change()
+            return ""
+        if "-F name:lpar_id:curr_profile" in cmd:
+            return "name:lpar_id:curr_profile\nmember-a:1:\n"
+        if deleted:
+            return "No results were found.\n"
+        return await original(config, cmd, **kwargs)
+
+    ssh.side_effect = command
+    if action == "validate":
+        result = await ops.activate_system_profile(h, S, "scratch", action=action)
+    else:
+        result = await ops.delete_system_profile(
+            h, S, "scratch", exclusive_writer_window=True
+        )
+    return result.state, result.postcondition
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "expected"), [("delete", "verified"), ("validate", "not-applicable")]
+)
+async def test_nested_resource_uuids_match_in_any_letter_case(
+    system_profiles, action, expected
+):
+    from resource_uuid_cases import MIXED
+
+    h, member, profile, _ = system_profiles
+    nested_records(member, profile)
+    spellings = (MIXED, MIXED.upper(), MIXED.lower())
+
+    def respelled(row):
+        reads = iter(range(100))
+
+        def reply(*_):
+            text = json.dumps([row]).replace(MIXED, spellings[next(reads) % 3])
+            return json.loads(text)
+
+        return reply
+
+    h.list_logical_partitions.side_effect = respelled(member)
+    h.list_child.side_effect = respelled(profile)
+    assert await changing_call(system_profiles, action) == ("completed", expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["delete", "validate"])
+@pytest.mark.parametrize(
+    ("record", "path", "value"),
+    [
+        ("member", "PartitionProcessorConfiguration/Pool/href", L),
+        ("member", "PartitionProcessorConfiguration/Pool/href", "malformed"),
+        ("profile", "PowerControlPartitions/link/@attrs/href", L),
+        ("profile", "PowerControlPartitions/link/@attrs/href", None),
+        ("profile", "PowerControlPartitions/link/Note", "N"),
+        ("profile", "Port/Metadata/Atom/AtomID/text", L),
+        ("profile", "Port/Metadata/Atom/AtomID/@attrs/kb", "roo"),
+        ("profile", "Port/PartitionUUID", "malformed"),
+        ("profile", "Port/PartitionUUID", None),
+        ("profile", "Free/Description", str.upper),
+        ("profile", "Free/AssignedUUIDs", str.upper),
+        ("profile", "Free/link/href", str.upper),
+        ("profile", "ProfileName", "Base"),
+    ],
+)
+async def test_nested_differences_other_than_letter_case_are_refused(
+    system_profiles, action, record, path, value
+):
+    from resource_uuid_cases import MIXED
+
+    _, member, profile, _ = system_profiles
+    nested_records(member, profile)
+    *parents, last = path.split("/")
+    target = (member if record == "member" else profile)["Resource"]
+    for parent in parents:
+        target = target[parent]
+
+    def change():
+        if value is None:
+            del target[last]
+        elif callable(value):
+            head, slash, tail = target[last].rpartition("/")
+            target[last] = head + slash + value(tail)
+        else:
+            old = target[last]
+            target[last] = old.replace(MIXED, value) if MIXED in old else value
+
+    state, postcondition = await changing_call(system_profiles, action, change)
+    assert state == "uncertain"
+    assert postcondition in {"drifted", "unverified"}
+
+
+def test_evidence_folds_a_copy_only(system_profiles):
+    _, member, profile, _ = system_profiles
+    nested_records(member, profile)
+    for record in (member["Resource"], profile["Resource"]):
+        saved = deepcopy(record)
+        assert ops._evidence(record) != saved
+        assert record == saved
