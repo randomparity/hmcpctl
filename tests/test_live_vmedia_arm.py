@@ -2293,6 +2293,23 @@ def test_a_boot_group_that_skips_its_boot_fails_without_a_failed_row(
     assert status == 1 and not [row for row in rows if row["status"] == "FAIL"]
 
 
+@pytest.mark.parametrize("task", [None, 22])
+def test_a_later_run_on_the_file_keeps_the_running_partition(
+    with_iso, monkeypatch, tmp_path, capsys, task
+):
+    state, hmc = with_iso
+    _at_call(monkeypatch, hmc, "hmc_power_on_lpar", 1, done=True)
+    assert _saved_run(state, hmc, monkeypatch, tmp_path, BOOT)[0] == 130
+
+    _, results = _saved_run(state, hmc, monkeypatch, tmp_path, BOOT, task)
+
+    assert "test partition running" in _recovered(hmc, monkeypatch, results, capsys)[1]
+    # A run with another file does not take the record.
+    results.rename(tmp_path / "test-results-vmedia.json")
+    _, other = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
+    assert not json.loads(other.read_text())["artifacts"]["vmedia_powered_on"]
+
+
 @pytest.mark.asyncio
 async def test_st20_never_replaces_a_boot_order_that_is_not_restored(with_iso):
     state, hmc = with_iso

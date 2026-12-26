@@ -2484,6 +2484,23 @@ def test_an_older_file_that_proves_no_claim_says_what_to_inspect(
     assert gone == 0 and "CLEAN" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lost", [None, _row(22, _DELETE) | {"tool": [_DELETE]}])
+@pytest.mark.parametrize("subtasks", [[16, 17, 22], [16, 17, 22, 24, 25]])
+def test_an_older_file_with_a_row_that_cannot_be_read_proves_no_claim(
+    tmp_path, monkeypatch, capsys, lost, subtasks
+):
+    """Another arm's check removes the row before the repository is judged."""
+    _recover_media_file(
+        tmp_path,
+        monkeypatch,
+        run={"subtasks": subtasks, "group": None, "partial": False},
+        artifacts=_media_artifacts() | _CLAIM,
+        results=[*_MADE, lost],
+    )
+    out = capsys.readouterr().out
+    assert "media repository unconfirmed" in out and "delete-media-repo" not in out
+
+
 @pytest.mark.parametrize("rows", [(_FOUND,), (_row(22, "x"),)])
 def test_an_older_file_that_changed_no_repository_is_clean(
     tmp_path, monkeypatch, capsys, rows
@@ -4039,7 +4056,7 @@ def test_main_selects_ordered_inputs_once_and_bootstraps_only_when_needed(
     decoded = []
     for index, decoder in enumerate(decoders):
 
-        def decode(*args, index=index):
+        def decode(*args, index=index, **_):
             decoded.append(index)
             return values[index] if index in selected else None
 

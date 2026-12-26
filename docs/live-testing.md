@@ -357,6 +357,8 @@ former `vmedia` arm, and require exit 0, with these exceptions:
   An older `vmedia` or `vmedia-media-change` file reports it for any repository that its rows do
   not prove to be the run's, also for one that you made after the run. If yours was made later,
   record who made it and accept that one finding. Every other finding still counts.
+  For such a file also find out who made any repository on the VIOS when the report is clean: one
+  rerun of the older arm can remove every trace of a create that failed or was interrupted.
 - `media repository left` means that the file shows a create that passed and no delete after it. An
   older file cannot show a delete that was interrupted, so find out who made the repository before
   you run the printed `delete-media` and `delete-media-repo` commands.
@@ -1126,7 +1128,7 @@ replace the first result.
 
 After an interrupted or failed boot test, the last recovery can report NOT READ because `<file>`
 records a boot order write and no baseline. Read the partition's pending boot string with
-`hmcpctl lpars read-boot-order <partition> --system <system>` and compare its devices with
+`hmcpctl lpars read-boot-order <system> <partition>` and compare its devices with
 `vmedia_orig_boot_order` in the copy. When they agree, record that and accept the line. The boot test does not start while a saved boot order is not restored.
 
 **A repository that may be the run's.** A create that failed, lost its reply or was interrupted

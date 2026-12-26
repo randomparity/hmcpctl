@@ -1228,7 +1228,6 @@ def _restore_artifacts_from_results(
     # Recovery witnesses belong to one invocation, never to restored context.
     candidate.lp3_baseline.pop("round2_snapshot", None)
     candidate.lp3_baseline.pop("round2_fixture", None)
-    candidate.vmedia_powered_on = False
     state.artifacts = candidate
     print(
         f"  ℹ  Artifacts restored from {results_path} "
@@ -1426,6 +1425,9 @@ async def _execute_run(
                     "❌ Existing results cannot be restored; use another --results-file."
                 )
                 return 1
+            if prior != results_path:
+                # Another run's file keeps its own record of the running partition.
+                state.artifacts.vmedia_powered_on = False
             break
 
     full_storage = group == "storage" and subtask_filter is None

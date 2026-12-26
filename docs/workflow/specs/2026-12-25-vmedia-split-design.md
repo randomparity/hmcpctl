@@ -75,9 +75,9 @@ steps, and every step of ST71, stay as they are.
 ST20 sets a new artifact, `vmedia_powered_on`, before it calls power-on and clears it when the
 power-off after the test passes. Today an interrupted power-on call leaves no row, and recovery
 does not look at the partition. ST20 does not start while a saved boot order is not restored,
-because its new baseline would replace the saved one. The saved boot order is already recorded before its write. A later
-run does not restore the power record, as it restores no power-on row today; the first recovery
-and the operator's copy of the file carry it.
+because its new baseline would replace the saved one. The saved boot order is already recorded
+before its write. A run on the same file keeps the power record, so subtask 22 or a rerun does not
+hide a running partition. A run that restores another run's file does not take it.
 
 ## Recovery
 
@@ -128,7 +128,7 @@ before its create. An unclear delete may have worked, so it ends the proof.
 | The file | Result when the group holds a repository |
 |---|---|
 | `made`, `vmedia_repo_created` true, the claimed group is the one the calls used | the run's own |
-| `made` without that claim, or with a claim on another group, or with damaged rows | unconfirmed |
+| `made` without that claim, or with a claim on another group, or with a row that cannot be read | unconfirmed |
 | `unclear`: a create or a delete that failed or gave no clear reply, or a dropped claim | unconfirmed |
 | `gone`: the repository was made after the run's own was deleted | unconfirmed |
 | `none` with the claim true: its rows are missing | unconfirmed |
@@ -195,7 +195,8 @@ sanitized doubles only. No packaged code changes. No change to ST71's steps or t
   - a file edited by hand
   - an older file whose run was interrupted during a delete, after a create that passed: no row
     shows the delete, so a repository in that group still reads as the run's own
-  - an older file that was run twice more: the second rerun keeps no trace of the dropped claim
+  - an older file of a rerun: one rerun after a create that was never claimed, or two after a
+    claim, leave no trace of it. The guide says to find out who made the repository
   - an older file whose create passed because another writer had just made the same repository
 - Covered elsewhere
   - target checks #2525; release route #2526; whole route #2354; selective reruns #2343;

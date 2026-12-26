@@ -5067,7 +5067,6 @@ def test_an_older_claim_restores_as_a_repository_to_inspect(tmp_path):
         state = runner.RunState(config=config)
         assert runner._restore_artifacts_from_results(state, hmc_config, str(results))
         record = state.artifacts
-        assert not record.vmedia_powered_on  # It belongs to one run, as its row does.
         restored.append((record.vmedia_repo_created, record.vmedia_repo_pending))
     pending = ["vg-1", "vg-2", "", "vg-2", None]
     assert restored == [(True, None), *((False, group) for group in pending)]

@@ -290,7 +290,6 @@ def _repository_claim(
     if "vmedia_repo_pending" in artifacts:
         return created is True, artifacts["vmedia_repo_pending"]
     state, group = older_repository(artifacts, _media_rows(document))
-    damaged = damaged or without_damaged_rows(document) != document
     proven = state == "made" and not damaged
     return proven, None if proven else group
 
@@ -393,12 +392,22 @@ def media_custody_problem(document: dict[str, Any], subtasks: list[int]) -> str 
     )
 
 
+def _lost_rows(document: dict[str, Any]) -> bool:
+    """Whether *document* holds a row that no check can read."""
+    rows = document.get("results")
+    return not isinstance(rows, list) or len(_media_rows(document)) != len(rows)
+
+
 def lpar_inputs_from_document(
-    document: Any, subtasks: list[int]
+    document: Any, subtasks: list[int], *, saved: dict[str, Any] | None = None
 ) -> LparResidueInputs | None:
-    """Read the test-partition residue a run could have left, or `None` for none."""
+    """Read the test-partition residue a run could have left, or `None` for none.
+
+    *saved* is the file as it was read, when the caller removed damaged rows from it.
+    """
     if not isinstance(document, dict):
         return None
+    lost = _lost_rows(saved or document)
     damage = damaged_rows(document)
     if damage:
         readable = [row for row in document["results"] if not is_damaged(row)]
@@ -422,7 +431,7 @@ def lpar_inputs_from_document(
         # claim counts.
         unowned = dict.fromkeys(_NEVER_IN_CORE)
         artifacts, document = artifacts | unowned, document | {"results": []}
-    owned, pending = _repository_claim(artifacts, document, bool(damage))
+    owned, pending = _repository_claim(artifacts, document, lost)
     saved_boot = artifacts.get("vmedia_orig_boot_order")
     if not (
         isinstance(saved_boot, list) and all(isinstance(p, str) for p in saved_boot)
