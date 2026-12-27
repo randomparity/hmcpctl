@@ -454,6 +454,8 @@ UNTRUSTED: dict[str, tuple[Callable[[dict], Any], str]] = {
         "rows of both subtasks",
     ),
     "no subtask": (_set(NEW, subtask=None), "does not name its subtask"),
+    "listed subtask": (_set(NEW, subtask=[9]), "does not name its subtask"),
+    "listed title": (_set(NEW, tool=[NEW]), "does not name its subtask"),
     "no title": (_set(NEW, tool=None), "does not name its subtask"),
     "refusal test": (_set(NEW, tool=MARK), "leaves out: 'refusal tests'"),
     "label": (_set(NEW, tool="hmc_set_vios_fc_port_label"), "leaves out"),
