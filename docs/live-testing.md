@@ -319,6 +319,20 @@ qualification, except that no partition needs a vNIC.
 Keep `test-results-dedicated-core.json` and its `-observations.json` file private.
 The full dedicated arm changes slots, stays a separate test and cannot qualify the release.
 
+Keep `network` in the verification plan. The window preflights `--group network-core` and runs
+`scripts/live_network.py --core`: the subtask 2 reads, and one network and one client network
+adapter that are added and removed on the approved VLAN and switch. It writes to no storage
+adapter or label and runs no refusal test.
+`LIVE_TEST_NETWORK_TARGET_JSON` is required. Check the `approved network target` entry in the
+authorization: it holds the HMC, system, partition, switch and VLAN of the run. A changed setting
+needs a new authorization. The window compares the setting with that entry before it starts the
+arm, and the target saved in the results after it. When it says that the results do not show the
+authorized target, do not use that attempt's evidence, and inspect the target that the results name.
+Every step must pass; a failed, skipped or repeated one holds qualification, but an inventory
+listing may be empty, except the switch listing.
+Keep `test-results-network-core.json` and its `-observations.json` file private. The
+[full network arm](#the-network-arm) is a separate integration test and cannot qualify the release.
+
 Keep `lpar-power` in the verification plan. The window preflights
 `--group lpar-power-core` and runs `scripts/live_lpar_power.py --core`. That route
 creates one partition directly, activates it to firmware, checks console release and
@@ -493,7 +507,7 @@ below. The table does not grant hardware or VIOS access.
 | vios-backup | `uv run --no-sync python scripts/live_vios_backup.py` | subtask 37 |
 | pcm | `uv run --no-sync python scripts/live_pcm.py` | subtask 38 |
 | network | `uv run --no-sync python scripts/live_network.py` | subtasks 2 and 9 |
-| network-core | `uv run --no-sync python scripts/live_network.py --core` | subtasks 2 and 9, Ethernet only; needs `LIVE_TEST_NETWORK_TARGET_JSON` |
+| network-core (release) | `uv run --no-sync python scripts/live_network.py --core` | subtasks 2 and 9, Ethernet only; needs `LIVE_TEST_NETWORK_TARGET_JSON` |
 | lpar-config | `uv run --no-sync python scripts/live_lpar_config.py` | subtask 39 |
 | storage-core (release) | `uv run --no-sync python scripts/live_storage.py --core` | subtasks 0, 3 and 40 |
 | storage | `uv run --no-sync python scripts/live_storage.py` | subtasks 0, 3, 40 and 42 |
@@ -932,9 +946,7 @@ every change whatever the call returned, and verifies restoration:
   no longer has the confirmed switch, a `network target` FAIL row says so, that create is
   not sent and the run removes the network it added if a fresh read still shows it
   unchanged. A new network or adapter counts as the run's only if its switch ID and switch
-  link are the confirmed ones. Anything else is left with a manual-recovery row. A release
-  window that
-  runs this arm refuses to start while the setting is present. The arm adds a client
+  link are the confirmed ones. Anything else is left with a manual-recovery row. The arm adds a client
   network adapter on that VLAN to the test partition, removes it, then removes its own
   network. Any other network on that VLAN is reported, never deleted.
   After the add and again after the removal, ST9 reads the partition with `lssyscfg` and
@@ -1063,7 +1075,7 @@ slot and server end of that reply. The native listing has no UUIDs, so match it 
 #### The Ethernet-only group, network-core
 
 `scripts/live_network.py --core` runs the subtask 2 reads and then only the **VLAN** step
-above (#2541). A clean run sends four writes: it creates one network, adds one client network
+above (#2541). A release window runs this group for its `network` arm. A clean run sends four writes: it creates one network, adds one client network
 adapter to the test partition, deletes that adapter and deletes that network. It runs no
 refusal test, adds no storage adapter and changes no label.
 
