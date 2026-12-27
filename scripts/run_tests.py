@@ -19,7 +19,13 @@ from typing import BinaryIO
 SERIAL = False
 GROUP: str | None = None
 COMBINE: tuple[str, str] | None = None
-TEST_GROUPS = ("domain-and-unit", "application", "procedure-arms", "tooling")
+TEST_GROUPS = (
+    "domain-and-unit",
+    "application",
+    "procedure-arms-pairing",
+    "procedure-arms-rest",
+    "tooling",
+)
 SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14", "3.15")
 APPLICATION_UNITS = (
     "tests/unit/test_tool_registry.py",
@@ -28,6 +34,14 @@ APPLICATION_UNITS = (
 CLI_INTEGRATION_TESTS = (
     "tests/app/test_cli_commands.py",
     "tests/app/test_cli_e2e.py",
+)
+# Holds about half of the tests/test_live*.py run time. The network pairing file takes as
+# long as the other three together, so it fills one of the two workers (ADR 0558).
+PAIRING_ARMS = (
+    "tests/test_live_credential_files.py",
+    "tests/test_live_network_arm.py",
+    "tests/test_live_network_pairing.py",
+    "tests/test_live_network_state.py",
 )
 CHUNK_SIZE = 64 * 1024
 INTERRUPT_GRACE_SECONDS = 300
@@ -348,6 +362,22 @@ def _domain_group_arguments(root: Path, arms: list[str]) -> list[str]:
     return ["tests", *(f"--ignore={path}" for path in excluded)]
 
 
+def _arm_group_arguments(group: str, arms: list[str]) -> list[str]:
+    if group == "procedure-arms-pairing":
+        # Pytest under xdist fails on a missing path without naming it.
+        missing = [path for path in PAIRING_ARMS if path not in arms]
+        if missing:
+            raise ValueError(
+                f"{group} lists missing files: {', '.join(missing)}; "
+                "check the working directory or correct PAIRING_ARMS"
+            )
+        return list(PAIRING_ARMS)
+    rest = [path for path in arms if path not in PAIRING_ARMS]
+    if not rest:
+        raise ValueError(f"{group} has no test files; check the working directory")
+    return rest
+
+
 def _group_arguments(group: str, root: Path = Path(".")) -> list[str]:
     if group not in TEST_GROUPS:
         raise ValueError(f"unknown test group: {group}")
@@ -366,12 +396,8 @@ def _group_arguments(group: str, root: Path = Path(".")) -> list[str]:
         for path in root.glob("tests/test_live*.py")
         if path.is_file()
     )
-    if group == "procedure-arms":
-        if not arms:
-            raise ValueError(
-                "procedure-arms has no test files; check the working directory"
-            )
-        return arms
+    if group.startswith("procedure-arms-"):
+        return _arm_group_arguments(group, arms)
     return _domain_group_arguments(root, arms)
 
 
@@ -403,7 +429,7 @@ def _combine_coverage(version: str, directory: Path) -> int:
         raise ValueError("coverage artifact directory must be a real directory")
     if {path.name for path in directory.iterdir()} != expected:
         raise ValueError(
-            "coverage requires exactly the four selected-version group artifacts"
+            "coverage requires exactly one selected-version artifact for each test group"
         )
     inputs = []
     for name in sorted(expected):
@@ -609,7 +635,7 @@ if __name__ == "__main__":
         "--combine-coverage",
         nargs=2,
         metavar=("PYTHON", "DIRECTORY"),
-        help="validate and combine all four coverage artifacts",
+        help="validate and combine the coverage artifacts of every group",
     )
     parser.add_argument(
         "--timings", action="store_true", help="retain pytest phase durations"
