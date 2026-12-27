@@ -2334,6 +2334,8 @@ def test_only_a_listing_settles_a_delete_that_gave_no_clear_success(
         return
 
     assert not record["vmedia_repo_created"]
+    # Nothing is made or deleted after it: each delete comes after one create.
+    assert deletes == [tool for tool, _ in hmc.calls].count(CREATE) == number
     assert ("the read after the delete failed" in results.read_text()) is (
         end == "unknown"
     )

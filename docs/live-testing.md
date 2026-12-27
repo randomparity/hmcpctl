@@ -370,8 +370,9 @@ former `vmedia` arm, and require exit 0, with these exceptions:
   record who made it and accept that one finding. Every other finding still counts.
   For such a file also find out who made any repository on the VIOS when the report is clean: one
   rerun of the older arm can remove every trace of a create that failed or was interrupted.
-- `media repository left` means that the file claims a create that passed and shows no delete after
-  it. A file cannot show a delete made by hand or with another copy of it. A file saved before #2560
+- `media repository left` means that the file claims a create that passed. It shows no delete
+  after it, or a read that still showed the repository after the delete. A file cannot show a delete
+  made by hand or with another copy of it. A file saved before #2560
   cannot show one that was interrupted either, and one saved before #2570 cannot show one whose
   end was unclear. So find out who made the repository before you run the printed `delete-media` and
   `delete-media-repo` commands, or subtask 22 on the file.
@@ -1223,11 +1224,12 @@ earlier file that claims a repository, because subtask 16 did not create it in t
 file's claim is treated in this way too, so subtask 22 no longer deletes on it. Do this by hand:
 
 1. List the media with `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>`,
-   and find out who made the repository. In the copy of the file, a create row that passed with no
-   passed delete row after it means that the run made one and may have stopped while it deleted
-   it, or could not read what a failed delete left. After a passed delete row, one that is there now
-   was most likely made later, and without such a row it can still be a later one. If no run made
-   it, keep it and go to step 3.
+   and find out who made the repository before anything is deleted. The rows in the copy of the file
+   do not prove it. A create row that passed with no passed delete row after it means that the run
+   made one and may have stopped while it deleted it, or could not read what a failed delete left.
+   Subtask 17 also creates again after a passed delete, and a create that failed or was interrupted
+   can have made one. In each case the repository that is there now can also be a later one. If no
+   run made it, keep it and go to step 3.
 2. If a run made it, delete each medium of the run with
    `hmcpctl storage delete-media <VIOS> --vg <group> --name <medium> --system <system>`, and then the
    repository with `hmcpctl storage delete-media-repo <VIOS> --vg <group> --system <system>`.

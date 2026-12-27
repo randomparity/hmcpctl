@@ -101,6 +101,8 @@ shows none, or fails, and a passed delete whose read fails, then recovery and su
   - a repository that someone makes between a delete that the HMC did and the read after it counts
     as still there, and the run claims it. So does the run's own, when the HMC finishes the delete only
     after that read. Nothing in the reply tells these apart
+  - a read that passes with an empty reply counts as no repository, as in ST16. If the reply was
+    wrong, the run's own repository stays and is not reported. The row of the failed delete remains
   - a file saved before #2570 can hold a claim after a delete with an unknown end. The file cannot
     show it, and the guide says to find out who made the repository first
   - a file saved before this change can hold a claim although its run stopped during a delete, or
