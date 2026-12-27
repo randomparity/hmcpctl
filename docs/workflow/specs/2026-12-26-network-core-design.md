@@ -73,9 +73,9 @@ the entry from the parsed target and requires an equal one in the list, never a 
 
 - Before dispatch, the window reads the target from `.env` again and stops when it differs. The HMC
   connection is the one loaded at preparation; the target's HMC UUID identifies the HMC.
-- After recovery, the target saved in the results must be the approved one. If not, the window says
-  so on the terminal without the values, and the attempt has no complete proof. This covers a
-  change of `.env` after the dispatch check.
+- After recovery, passed or not, the target in the retained results must be the approved one. If
+  not, the window says so on the terminal without the values, and the attempt has no complete
+  proof. This covers a change of `.env` after the dispatch check.
 - The offline replay of an attempt makes the same comparison with the authorization that was granted.
 
 **Evidence.** The filtered matrix holds no target value, so `hardware_matrix.py matrix` checks the

@@ -236,7 +236,7 @@ def test_a_network_window_needs_the_approved_target(network_window):
 
 
 def test_the_network_window_runs_the_core_route_on_the_authorized_target(
-    network_window, monkeypatch
+    network_window, monkeypatch, capsys
 ):
     from argparse import Namespace
 
@@ -275,7 +275,29 @@ def test_the_network_window_runs_the_core_route_on_the_authorized_target(
             command._attempt("network", prepared, execution)
         assert calls == core[:1]
 
-    result.write_text("{}")
+    # The arm read another target than the window, and its recovery fails.
+    ran = json.loads(text) | {"vlan_id": 315}
+    config = {
+        "network_target_json": json.dumps(ran),
+        "system_name": ran["system_name"],
+        "lp3_name": ran["partition_name"],
+    }
+    _approve_network(root / ".env")
+    (output / "second").mkdir()
+    execution = command.Execution(root, output / "second")
+
+    def arm_only(label, _arguments, **_options):
+        if label == "network-arm":
+            result.write_text(json.dumps({"config": config}))
+        return label != "network-recovery"
+
+    monkeypatch.setattr(execution, "run", arm_only)
+    capsys.readouterr()
+    assert command._attempt("network", prepared, execution) is None
+    printed = capsys.readouterr().err
+    assert "LIVE_TEST_NETWORK_TARGET_JSON" in printed
+    assert ran["system_name"] not in printed
+
     with pytest.raises(command.WindowError, match="prior"):
         command.prepare(Namespace(plan=claims))
 

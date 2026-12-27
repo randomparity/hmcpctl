@@ -717,15 +717,29 @@ def _compare_and_export(
     )
 
 
-def _on_approved_target(arm: str, document: dict, authorization: dict) -> bool:
+def _on_approved_target(document: Any, authorization: dict[str, Any]) -> bool:
     """Whether a network run used the target that the operator authorized."""
-    if arm != network.GROUP:
-        return True
     try:
         approval = _network_approval(document["config"])
     except (KeyError, TypeError, ValueError):
         return False
-    return approval in authorization["mutation_boundary"][arm]
+    return approval in authorization["mutation_boundary"][network.GROUP]
+
+
+def _confirm_target(result: Path, authorization: dict[str, Any]) -> bool:
+    """Tell the operator when a network run's file does not show the authorized target."""
+    try:
+        document = read_json(result, 16 * 1024 * 1024)
+    except (OSError, ValueError):
+        document = None
+    if _on_approved_target(document, authorization):
+        return True
+    print(
+        f"The network results do not show the authorized {network_target.SETTING}. Do "
+        "not use this attempt's evidence; find out which target the arm changed",
+        file=sys.stderr,
+    )
+    return False
 
 
 def _finish(
@@ -735,17 +749,9 @@ def _finish(
     captures: _Baselines,
     saved: dict[Path, str],
     *,
-    authorization: dict[str, Any],
+    candidate: str,
 ) -> bool:
-    exported = _compare_and_export(arm, result, execution, captures)
-    if arm == network.GROUP and not _on_approved_target(
-        arm, read_json(result, 16 * 1024 * 1024), authorization
-    ):
-        raise live_config.LiveInputError(
-            f"The network results do not show the authorized {network_target.SETTING}. "
-            "Do not use this attempt's matrix; find out which target the arm changed"
-        )
-    if not exported:
+    if not _compare_and_export(arm, result, execution, captures):
         return False
     for path, digest in saved.items():
         data = _original(path)
@@ -761,7 +767,7 @@ def _finish(
     run = document["run"]
     return (
         run["group"] == _release_group(arm)
-        and run.get("tested_commit") == authorization["candidate"]
+        and run.get("tested_commit") == candidate
         and run.get("tree_clean") is True
         and run.get("partial") is False
         and bool(passed)
@@ -872,18 +878,27 @@ def _attempt(
             )
         finally:
             saved = _retain(arm, result, execution.output) if execution.safe else {}
+        # Also after a failed recovery, when that target may still hold the run's objects.
+        approved = (
+            arm != network.GROUP
+            or result not in saved
+            or _confirm_target(result, plan["authorization"])
+        )
         if (
             record["recovered"]
             and result in saved
             and (arm != "lpar-netboot" or record["inactive"])
         ):
-            record["proof_complete"] = _finish(
-                arm,
-                result,
-                execution,
-                captures,
-                saved,
-                authorization=plan["authorization"],
+            record["proof_complete"] = (
+                _finish(
+                    arm,
+                    result,
+                    execution,
+                    captures,
+                    saved,
+                    candidate=plan["authorization"]["candidate"],
+                )
+                and approved
             )
         if (
             record["arm_passed"]
@@ -1089,7 +1104,7 @@ def _verify_authorization(attempt, plan, document):
         and hardware_matrix.digest(auth)
         == hardware_matrix.digest(plan["authorization"])
         and inputs["systems"] == plan["systems"]
-        and _on_approved_target(attempt.arm, document, auth)
+        and (attempt.arm != network.GROUP or _on_approved_target(document, auth))
     )
     return frozen
 

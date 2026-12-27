@@ -327,7 +327,7 @@ adapter or label and runs no refusal test.
 authorization: it holds the HMC, system, partition, switch and VLAN of the run. A changed setting
 needs a new authorization. The window compares the setting with that entry before it starts the
 arm, and the target saved in the results after it. When it says that the results do not show the
-authorized target, do not use that attempt's matrix, and inspect the target that the results name.
+authorized target, do not use that attempt's evidence, and inspect the target that the results name.
 Every step must pass; a failed, skipped or repeated one holds qualification, but an inventory
 listing may be empty, except the switch listing.
 Keep `test-results-network-core.json` and its `-observations.json` file private. The

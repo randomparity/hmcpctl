@@ -3154,6 +3154,7 @@ def test_a_network_attempt_needs_the_authorized_target(
     release_plan,
     monkeypatch,
     lab,  # noqa: F811
+    capsys,
 ):
     import run_release_window as window
 
@@ -3190,22 +3191,19 @@ def test_a_network_attempt_needs_the_authorized_target(
 
     current, approved = attempt(entry)
     assert window.assess_group(root, "network", current, [approved]).eligible
+    capsys.readouterr()
 
     # Approved for VLAN 3500, of which the run's own is only the start.
     longer = entry.replace("}", "0}")
-    with pytest.raises(window.live_config.LiveInputError) as refused:
-        attempt(longer)
-    assert "LIVE_TEST_NETWORK_TARGET_JSON" in str(refused.value)
-    assert APPROVED["system_name"] not in str(refused.value)
-    (record,) = [
-        json.loads(path.read_text())
-        for path in root.parent.glob("*/network-attempt.json")
-        if path.parent != approved.window
-    ]
+    _, other = attempt(longer)
+    printed = capsys.readouterr().err
+    assert "LIVE_TEST_NETWORK_TARGET_JSON" in printed
+    assert APPROVED["system_name"] not in printed
+    record = json.loads((other.window / "network-attempt.json").read_text())
     assert record["recovered"] and not record["proof_complete"]
 
     # An attempt whose window did not compare the target is refused by the replay.
-    monkeypatch.setattr(window, "_finish", lambda *_, **__: True)
+    monkeypatch.setattr(window, "_confirm_target", lambda *_: True)
     plan, skipped = attempt(longer)
     assert "reconcile" in window.assess_group(root, "network", plan, [skipped]).reasons
 
