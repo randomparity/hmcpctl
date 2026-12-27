@@ -392,8 +392,8 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
     refuses the run. Nothing exists yet to clean up.
   - Since #2546 and #2558, the partition profile tools in
     `src/hmcpctl/operations/lpar/profiles/core.py` ignore the case of UUIDs in `AtomID`,
-    `PartitionUUID` and links made only of resource types and UUIDs, before and after a
-    write or a copy. A UUID in another field or link compares as text. If its case changes
+    `PartitionUUID`, the Atom `id` and links made only of resource types and UUIDs, before
+    and after a write or a copy. A UUID in another field or link compares as text. If its case changes
     between those reads, the call reports a difference or stops. Subtask 46 then stops and
     can keep its scratch or recovery profile, as today. No issue owns this.
   - `lpar_boot_start.py` reads the system and the boot target by the packet's
