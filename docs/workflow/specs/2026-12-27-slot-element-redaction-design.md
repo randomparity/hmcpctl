@@ -19,7 +19,7 @@ The path rule still finds the same text. Its replacement keeps a match that star
 - an empty pool, `//`, and `0` or `1`;
 - then a comma, a quote, white space or the end.
 
-One match can run past the element, up to the next slash without white space between. That rest
+One match can run past the element, when a later slash follows without white space. That rest
 stays redacted; only the delimiter after the element is kept, so a second pass keeps the element.
 
 The words that #2598 added are removed; no other row text changes. The callers (runner, preflight,
