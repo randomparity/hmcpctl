@@ -4613,6 +4613,22 @@ def test_label_names_of_a_run_cut_off(label_run, monkeypatch, last):
     assert names == "ports ['fcs0']" + (groups if last == "after create" else "")
 
 
+def test_label_names_the_written_port_after_another_is_added(label_run, monkeypatch):
+    """The first write was refused, a new port is listed first, and the run was cut off."""
+    hmc = FakeHMC(fc_labels={"fcs1": "prod A"})
+    _label_fault(hmc, 1, "refused")
+
+    def add():
+        hmc.fc_labels = {"fcs0": "", **hmc.fc_labels}
+
+    _at_label_read(monkeypatch, "after set", add)
+    rows, _, recover = label_run(hmc)
+    del rows[
+        1 + max(i for i, r in enumerate(rows) if r["tool"].endswith("after set)")) :
+    ]
+    assert _changed_by_st9(recover(2)) == "ports ['fcs1']"
+
+
 @pytest.mark.parametrize("readback", [True, False])
 @pytest.mark.parametrize("at", _LEFT)
 def test_label_names_without_the_rows_of_a_write(label_run, monkeypatch, at, readback):

@@ -88,11 +88,11 @@ ST9 wrote a label if the file holds a row of a label write, a readback that foll
 arm's label warning without the row that skips the label steps. The run's own targets are then:
 
 - **Port:** the first port of the verified baseline, and the port in the run's warning, if the
-  warning is exactly the one the arm prints for this VIOS. If a later saved read lists more ports,
-  the baseline is not complete, and its first port does not count. A port that shows `N` in a
-  verified read is a target too. If neither the baseline nor the warning gives a port, the first
-  one of the longest saved list, or else of the current list, is a target. So is `fcs9999` if its
-  call or readback survives without the verified refusal.
+  warning is exactly the one the arm prints for this VIOS. A port that shows `N` in a verified read
+  is a target too. If a later saved read lists more ports, the baseline may have lost its first
+  one, so its first port counts only if the warning and `N` give none. If neither the baseline nor
+  the warning gives a port, the first one of the longest saved list, or else of the current list,
+  is a target. So is `fcs9999` if its call or readback survives without the verified refusal.
 - **Groups:** `N` and `R`, if a row of a group write or a readback that follows one survives, or if
   the warning does and no failed port summary shows that ST9 stopped before its groups. Otherwise
   only those of the two that a verified read shows.
@@ -108,9 +108,9 @@ if its name has the form of ST9's own, on the saved test VLAN if there is one, i
 create or before a delete shows it, and if no readable baseline listing does. One of those must be
 left. If more than one tag remains, the network rows give no `N`. If neither source gives it, `N`
 is the first label or group name of a run's form in the saved reads after the baseline. The current
-read counts only if none of those reads is left. A name that was there
-before the run does not count: one that the baseline shows, or that the final read shows if ST9's
-comparison row says that it equals the baseline.
+read counts only if none of those reads is left. A name that was there before the run does not
+count: one that the baseline shows, or that the final read shows if ST9's comparison row says that
+it equals the baseline.
 
 If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if its probe was sent
 and, after a group write, `R`. It says that the VIOS is not verified. `N` then comes only from the

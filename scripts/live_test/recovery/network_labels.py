@@ -1062,8 +1062,11 @@ def _targets(inputs, saved, fresh, mapping, run_labels):
     warned = _warned_port(inputs, mapping)
     if warned:
         ports.add(warned)
-    if longest and (longest is baseline or not warned):
-        ports.add(next(iter(longest)))
+    # A longer later list means a baseline that lost a port, or a port added since.
+    firsts = [longest] if longest is baseline or not warned else []
+    if not ports:
+        firsts.append(baseline)
+    ports |= {next(iter(rows)) for rows in firsts if rows}
     if all(_probed(inputs, mapping["vios"], name) for name in run_labels or {None}):
         ports.add(network.ABSENT_PORT)
     names = {each for name in run_labels for each in (name, f"{name}-r")}
