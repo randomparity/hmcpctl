@@ -1993,12 +1993,14 @@ def test_pairing_group_fails_when_a_listed_file_is_missing(tmp_path: Path) -> No
     _group_project(tmp_path)
     missing = run_tests.PAIRING_ARMS[-1]
     (tmp_path / missing).rename(tmp_path / "tests/test_live_renamed.py")
-    result = _group_command(tmp_path, "--group", "procedure-arms-pairing", "--serial")
-    assert result.returncode != 0
+    result = _group_command(tmp_path, "--group", "procedure-arms-pairing")
+    assert result.returncode == 1
     assert missing in result.stderr
 
 
-@pytest.mark.parametrize("group", ["unknown", "procedure-arms-rest"])
+@pytest.mark.parametrize(
+    "group", ["unknown", "procedure-arms-pairing", "procedure-arms-rest"]
+)
 def test_group_unknown_and_empty_arm_refuse_before_popen(tmp_path, monkeypatch, group):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(run_tests, "GROUP", group, raising=False)

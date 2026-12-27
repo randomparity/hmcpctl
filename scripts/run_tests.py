@@ -362,6 +362,22 @@ def _domain_group_arguments(root: Path, arms: list[str]) -> list[str]:
     return ["tests", *(f"--ignore={path}" for path in excluded)]
 
 
+def _arm_group_arguments(group: str, arms: list[str]) -> list[str]:
+    if group == "procedure-arms-pairing":
+        # Pytest under xdist fails on a missing path without naming it.
+        missing = [path for path in PAIRING_ARMS if path not in arms]
+        if missing:
+            raise ValueError(
+                f"{group} lists missing files: {', '.join(missing)}; "
+                "check the working directory or correct PAIRING_ARMS"
+            )
+        return list(PAIRING_ARMS)
+    rest = [path for path in arms if path not in PAIRING_ARMS]
+    if not rest:
+        raise ValueError(f"{group} has no test files; check the working directory")
+    return rest
+
+
 def _group_arguments(group: str, root: Path = Path(".")) -> list[str]:
     if group not in TEST_GROUPS:
         raise ValueError(f"unknown test group: {group}")
@@ -371,7 +387,6 @@ def _group_arguments(group: str, root: Path = Path(".")) -> list[str]:
             *APPLICATION_UNITS,
             *(f"--ignore={path}" for path in CLI_INTEGRATION_TESTS),
         ],
-        "procedure-arms-pairing": list(PAIRING_ARMS),
         "tooling": ["tests/scripts"],
     }
     if group in fixed_groups:
@@ -381,13 +396,8 @@ def _group_arguments(group: str, root: Path = Path(".")) -> list[str]:
         for path in root.glob("tests/test_live*.py")
         if path.is_file()
     )
-    if group == "procedure-arms-rest":
-        rest = [path for path in arms if path not in PAIRING_ARMS]
-        if not rest:
-            raise ValueError(
-                "procedure-arms-rest has no test files; check the working directory"
-            )
-        return rest
+    if group.startswith("procedure-arms-"):
+        return _arm_group_arguments(group, arms)
     return _domain_group_arguments(root, arms)
 
 

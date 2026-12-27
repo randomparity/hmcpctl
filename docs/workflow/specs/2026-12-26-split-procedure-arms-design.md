@@ -41,7 +41,7 @@ groups, `max-parallel` and the number of workers stay as they are.
   `test_group_selection_partitions_*` tests, the empty-group test and a missing listed file. Red:
   unknown test group. Green: `uv run --no-sync python -m pytest --no-cov tests/scripts/test_run_tests.py -k group`.
 - Coverage inputs. Mode: focused-test. Same file and command,
-  `test_group_coverage_invalid_inputs_refuse` with a missing artifact for each group.
+  `test_group_coverage_requires_the_artifact_of_each_group`. Red: the refusal counts four groups.
 - CI matrix. Mode: focused-test. `tests/test_ci_pipeline.py`,
   `test_distributed_test_groups_keep_complete_native_producers` and the route tests. Red: the
   matrix still lists four groups. Green:
