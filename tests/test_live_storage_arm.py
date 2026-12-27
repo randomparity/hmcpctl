@@ -2228,6 +2228,8 @@ def test_a_complete_route_file_needs_its_exact_rows(tmp_path, monkeypatch, group
     )
 
     assert storage_lifecycle.route_complete(group, saved["results"], None)
+    pending = f"{storage_lifecycle.DISK_PREFIX}0a1b2c3d"
+    assert not storage_lifecycle.route_complete(group, saved["results"], pending)
     for rows in changed_disk_rows(saved, foreign):
         assert not storage_lifecycle.route_complete(group, rows, None)
         with pytest.raises(ValueError, match="Conflicting|Inconsistent"):
