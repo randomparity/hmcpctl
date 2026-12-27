@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from live_test.arms.users import profile_rows, scratch_users
+from hmcpctl.xmlutil import leaf_text
+from live_test.arms.users import SCRATCH_PREFIX, profile_rows, scratch_users
 from live_test.recovery.common import Finding, StateUnreadable, recorded_calls
-from live_test.results import entries
+from live_test.results import entries, resource
 
 #: The users arm (#632). Its scratch users are found by their reserved prefix,
 #: not by the document's name, so a run killed before it wrote its document, or
@@ -34,6 +35,13 @@ def users_witnessed(document: dict[str, Any], subtasks: list[int]) -> bool:
     return True
 
 
+def _listed_scratch_users(listing: object) -> str:
+    """Name the scratch users of a listing whose UUIDs cannot all be told apart."""
+    names = [leaf_text(resource(entry).get("UserID")) for entry in entries(listing)]
+    left = sorted({str(name) for name in names if str(name).startswith(SCRATCH_PREFIX)})
+    return f"; it names the scratch users {', '.join(left)}" if left else ""
+
+
 async def check_users(call) -> list[Finding]:
     """One finding per HMC user carrying the users arm's reserved prefix."""
     status, console = await call("hmc_get_console_info")
@@ -47,7 +55,7 @@ async def check_users(call) -> list[Finding]:
     status, listing = await call("hmc_list_users", console_uuid=console_uuid)
     rows = profile_rows(listing) if status == "PASS" else {}
     if status != "PASS" or len(rows) != len(entries(listing)):
-        raise StateUnreadable("the HMC user list")
+        raise StateUnreadable("the HMC user list" + _listed_scratch_users(listing))
     return [
         Finding(
             what=f"HMC user {name}",

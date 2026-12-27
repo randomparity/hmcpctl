@@ -319,6 +319,20 @@ qualification, except that no partition needs a vNIC.
 Keep `test-results-dedicated-core.json` and its `-observations.json` file private.
 The full dedicated arm changes slots, stays a separate test and cannot qualify the release.
 
+Keep `network` in the verification plan. The window preflights `--group network-core` and runs
+`scripts/live_network.py --core`: the subtask 2 reads, and one network and one client network
+adapter that are added and removed on the approved VLAN and switch. It writes to no storage
+adapter or label and runs no refusal test.
+`LIVE_TEST_NETWORK_TARGET_JSON` is required. Check the `approved network target` entry in the
+authorization: it holds the HMC, system, partition, switch and VLAN of the run. A changed setting
+needs a new authorization. The window compares the setting with that entry before it starts the
+arm, and the target saved in the results after it. When it says that the results do not show the
+authorized target, do not use that attempt's evidence, and inspect the target that the results name.
+Every step must pass; a failed, skipped or repeated one holds qualification, but an inventory
+listing may be empty, except the switch listing.
+Keep `test-results-network-core.json` and its `-observations.json` file private. The
+[full network arm](#the-network-arm) is a separate integration test and cannot qualify the release.
+
 Keep `lpar-power` in the verification plan. The window preflights
 `--group lpar-power-core` and runs `scripts/live_lpar_power.py --core`. That route
 creates one partition directly, activates it to firmware, checks console release and
@@ -494,7 +508,7 @@ below. The table does not grant hardware or VIOS access.
 | vios-backup | `uv run --no-sync python scripts/live_vios_backup.py` | subtask 37 |
 | pcm | `uv run --no-sync python scripts/live_pcm.py` | subtask 38 |
 | network | `uv run --no-sync python scripts/live_network.py` | subtasks 2 and 9 |
-| network-core | `uv run --no-sync python scripts/live_network.py --core` | subtasks 2 and 9, Ethernet only; needs `LIVE_TEST_NETWORK_TARGET_JSON` |
+| network-core (release) | `uv run --no-sync python scripts/live_network.py --core` | subtasks 2 and 9, Ethernet only; needs `LIVE_TEST_NETWORK_TARGET_JSON` |
 | lpar-config | `uv run --no-sync python scripts/live_lpar_config.py` | subtask 39 |
 | storage-core (release) | `uv run --no-sync python scripts/live_storage.py --core` | subtasks 0, 3 and 40 |
 | storage | `uv run --no-sync python scripts/live_storage.py` | subtasks 0, 3, 40 and 42 |
@@ -933,9 +947,7 @@ every change whatever the call returned, and verifies restoration:
   no longer has the confirmed switch, a `network target` FAIL row says so, that create is
   not sent and the run removes the network it added if a fresh read still shows it
   unchanged. A new network or adapter counts as the run's only if its switch ID and switch
-  link are the confirmed ones. Anything else is left with a manual-recovery row. A release
-  window that
-  runs this arm refuses to start while the setting is present. The arm adds a client
+  link are the confirmed ones. Anything else is left with a manual-recovery row. The arm adds a client
   network adapter on that VLAN to the test partition, removes it, then removes its own
   network. Any other network on that VLAN is reported, never deleted.
   After the add and again after the removal, ST9 reads the partition with `lssyscfg` and
@@ -1064,7 +1076,7 @@ slot and server end of that reply. The native listing has no UUIDs, so match it 
 #### The Ethernet-only group, network-core
 
 `scripts/live_network.py --core` runs the subtask 2 reads and then only the **VLAN** step
-above (#2541). A clean run sends four writes: it creates one network, adds one client network
+above (#2541). A release window runs this group for its `network` arm. A clean run sends four writes: it creates one network, adds one client network
 adapter to the test partition, deletes that adapter and deletes that network. It runs no
 refusal test, adds no storage adapter and changes no label.
 
@@ -2350,14 +2362,12 @@ two different resources as one because of it.
 | any arm followed by `live_test_baseline.py compare`, as in a release window | the comparison exits 1 and its `DRIFT:` line names `vios`, `vios_groups`, `vios_volumes` or `vios_mappings` |
 | `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow` | the row `system baseline compare` fails with cleanup `failed`, and only a partition UUID in `vios_mappings` differs. In `lpar-power` and `logical-workflow` the decommission assertions `dry-run-changed-nothing` or `storage-mapping-absent` can fail too |
 | `lpar-power` with `--detach-probe` | a `detach probe stop` row that names a changed mapping or inventory. The scratch partition and its disk are kept |
-| `storage`, `storage-core` | `VIOS storage mappings differ from the baseline`, `the configured volume group now has another UUID`, or a stop that keeps the run's disk |
-| `vdisk-resize` | the volume group's name `now resolves to` the same UUID in another case, and the run's disk is kept |
-| `vios-backup` | the row `baseline compare (REST mappings)` or `final compare (REST mappings)` fails. After the final one the row `backup kept: VIOS not proven at baseline` says that the run's backup stays. Recovery then prints one line with two commands: see step 3 |
+| `storage`, `storage-core` | `VIOS storage mappings differ from the baseline`, or a stop that keeps the run's disk |
 | `vmedia`, `vmedia-core`, `vmedia-media-change` | `VIOS storage mappings differ from the baseline` |
 | `network` | a `network baseline compare` row fails, a cleanup stops with a manual recovery row, or recovery reports client adapters off their baseline |
 | `vios-ame-source`, `vios-boot-source` | only `SOURCE ONLY: stopped` or `SOURCE ONLY: held`. Compare the snapshots in the private output. If the second preflight stops at a changed baseline, it saves no snapshot: see step 1. A stop before the deletion leaves the run's VIOS in place |
 | `client-ethernet-update` | the output's `errors` say `ST69 phase stopped` before anything was sent, or its `result` is `observed_drift` after the change |
-| `vnic-creation-policy` | status `MANUAL_RECOVERY`. The `reason` in the private output names a target that is not `uniquely and consistently contained`, or a baseline that differs. The run's vNIC or fixture partition can stay in place |
+| `vnic-creation-policy` | status `MANUAL_RECOVERY`. The `reason` in the private output says that the target is not `uniquely and consistently contained`, because two reads of its whole record differ, or that a baseline or the fixture differs or changed. The run's vNIC or fixture partition can stay in place |
 
 Check it before you change anything:
 
@@ -2374,18 +2384,6 @@ Check it before you change anything:
    created it. Remove what the test kept only with a command that the test or the recovery
    check printed for that purpose, after you confirm the run's marker. If a message says to
    inspect only, or there is no command, leave the resource and ask its owner.
-   For `vios-backup`, always keep the backup at first. If only letter case differs, do not run
-   the `rstviosbk … -r` part of the printed `clear with:` line: it restores the I/O
-   configuration and can restart the VIOS. Confirm two things in the HMC console: no restore is
-   running, and four listings on the VIOS match the run's baseline, line order and spacing
-   aside: `lsmap -all`, `lsmap -all -net`, `lsmap -all -npiv` and `lsdev -virtual`. The baseline
-   is the first row for each one in the results file: `hmc_run_command (lsmap -all)`,
-   `hmc_run_command (lsmap -all -net)`, `hmc_run_command (lsmap -all -npiv)` and
-   `hmc_run_command (lsdev -virtual)`. A row holds at most 2000 characters. A row that long was
-   cut off, so it cannot confirm a match. If you cannot confirm both, leave the backup and stop.
-   Only after you confirm both, run the `rmviosbk` part, and only if it names the backup in
-   `artifacts.vios_backup_name` of the results file. The HMC can add `.tar.gz`. If anything else
-   differs, follow **Cleanup** in [The vios-backup arm](#the-vios-backup-arm).
 4. The recovery check can report the same difference again, and the run still counts as
    failed. Report the finding with both spellings redacted.
 5. If anything else differs, the difference is real. Follow the section above.

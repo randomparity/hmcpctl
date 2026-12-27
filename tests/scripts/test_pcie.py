@@ -34,6 +34,9 @@ _CONFIG = {
 }
 _DRC = "21010020"
 _ASSIGNED = f"{_DRC}/none/0"
+_FIXTURE_UUID = "abcdef00-0000-4000-8000-000000000001"
+_PROBE_UUID = "abcdef00-0000-4000-8000-000000000002"
+_OTHER_UUID = "abcdef00-0000-4000-8000-000000000003"
 #: The one profile read ADR 0165 Decision 1 admits, as a literal so a builder
 #: that drifts from it fails here rather than agreeing with itself.
 _PROFILE_READ = "lssyscfg -r prof -m sys-one -F lpar_name,name,io_slots --header"
@@ -214,7 +217,7 @@ def _happy_responses(
     description: str | None = None,
     descriptions: list[str] | None = None,
     probe_description: Any = None,
-    uuid_value: str | None = "fixture-uuid",
+    uuid_value: str | None = _FIXTURE_UUID,
     uuids: list[str | None] | None = None,
     ownership_stamped: bool | None = True,
     hmc_version: str = _ADMITTED_VERSION,
@@ -317,7 +320,7 @@ def _probe_create_succeeds(
             command_model({"cmd": _io_slots_plus(str(kwargs["name"]))}, index)
         return {
             "resource_created": True,
-            "lpar": {"UUID": "probe-uuid" if probe else "fixture-uuid"},
+            "lpar": {"UUID": _PROBE_UUID if probe else _FIXTURE_UUID},
             "ownership_stamped": True,
             "warnings": [],
         }
@@ -765,7 +768,7 @@ async def test_probe_create_with_failed_apply_step_is_recorded_fail(
     # still proceeds to create the fixture and clean the probe up.
     assert state.row("create-time probe partition not confirmed absent") is None
     assert any(
-        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == "probe-uuid"
+        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == _PROBE_UUID
         for t, k in state.calls
     )
     assert any(t == "hmc_create_lpar" and not _is_probe(k) for t, k in state.calls)
@@ -798,7 +801,7 @@ async def test_probe_uuid_is_read_from_a_dataclass_create_result(
     )
 
     assert any(
-        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == "probe-uuid"
+        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == _PROBE_UUID
         for t, k in state.calls
     )
 
@@ -840,7 +843,7 @@ async def test_fixture_create_with_failed_apply_step_is_recorded_fail(
     stamp_row = state.row("fixture ownership stamp")
     assert stamp_row is not None and stamp_row[2] == "PASS"
     assert any(
-        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == "fixture-uuid"
+        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == _FIXTURE_UUID
         for t, k in state.cleanup_calls()
     )
 
@@ -903,7 +906,7 @@ async def test_create_time_assignment_is_verified_and_removed_before_the_fixture
     )
     probe_delete = _index_of(
         state,
-        lambda t, k: t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == "probe-uuid",
+        lambda t, k: t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == _PROBE_UUID,
     )
     fixture_create = _index_of(
         state, lambda t, k: t == "hmc_create_lpar" and not _is_probe(k)
@@ -911,7 +914,7 @@ async def test_create_time_assignment_is_verified_and_removed_before_the_fixture
     assert probe_removal < probe_delete < fixture_create
     # Final cleanup has only the fixture left to remove.
     deletes = [k for t, k in state.cleanup_calls() if t == "hmc_delete_lpar"]
-    assert [k["lpar_name_or_uuid"] for k in deletes] == ["fixture-uuid"]
+    assert [k["lpar_name_or_uuid"] for k in deletes] == [_FIXTURE_UUID]
 
 
 @pytest.mark.asyncio
@@ -931,7 +934,7 @@ async def test_probe_whose_assignment_did_not_land_is_deleted_without_a_removal(
     assert state.notes[_CREATE_TIME_JUDGED] == "unmet: profile-lists-slot"
     assert not [c for c in state.commands() if "io_slots-" in c and "-createtime" in c]
     assert any(
-        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == "probe-uuid"
+        t == "hmc_delete_lpar" and k["lpar_name_or_uuid"] == _PROBE_UUID
         for t, k in state.calls
     )
     assert any(t == "hmc_create_lpar" and not _is_probe(k) for t, k in state.calls)
@@ -974,7 +977,7 @@ async def test_unfinished_probe_cleanup_blocks_the_fixture_and_is_retried_once(
     assert "cleanup failed" in state.notes[_CREATE_TIME_JUDGED]
     assert not any(t == "hmc_create_lpar" and not _is_probe(k) for t, k in state.calls)
     deletes = [k for t, k in state.cleanup_calls() if t == "hmc_delete_lpar"]
-    assert [k["lpar_name_or_uuid"] for k in deletes] == ["probe-uuid"]
+    assert [k["lpar_name_or_uuid"] for k in deletes] == [_PROBE_UUID]
     assert [c for c in state.cleanup_commands() if "io_slots-" in c]
 
 
@@ -1011,7 +1014,7 @@ def _fixture_absent_after_delete(responses: dict[str, Any]) -> None:
         return "deleted"
 
     def get_description(kwargs: dict[str, Any], index: int) -> Any:
-        if "fixture-uuid" in deleted and not _is_probe_name(kwargs):
+        if _FIXTURE_UUID in deleted and not _is_probe_name(kwargs):
             return _NOT_FOUND
         return describe(kwargs, index)
 
@@ -1156,7 +1159,7 @@ async def test_happy_path_removes_slot_then_deletes_by_uuid(
     assert len(deletes) == 1, (
         "the probe created nothing, so only the fixture is deleted"
     )
-    assert deletes[0]["lpar_name_or_uuid"] == "fixture-uuid"
+    assert deletes[0]["lpar_name_or_uuid"] == _FIXTURE_UUID
     assert "ownership_override" not in deletes[0]
 
 
@@ -1203,15 +1206,82 @@ async def test_uuid_drift_between_reads_blocks_cleanup(
 ) -> None:
     """Guard A: UUID changes between fixture create and cleanup read."""
     holder: dict[str, str] = {}
-    # The fixture is created with fixture-uuid; the second hmc_get_lpar call
-    # (Guard A's read inside _read_dedicated_state) returns other-uuid.
-    responses = _happy_responses(holder, uuids=["fixture-uuid", "other-uuid"])
+    # The fixture is created with _FIXTURE_UUID; the second hmc_get_lpar call
+    # (Guard A's read inside _read_dedicated_state) returns _OTHER_UUID.
+    responses = _happy_responses(holder, uuids=[_FIXTURE_UUID, _OTHER_UUID])
     state = await _run_arm(monkeypatch, responses, holder)
 
     assert "hmc_delete_lpar" not in state.cleanup_tools()
     row = state.row("uuid mismatch")
     assert row is not None and row[2] == "FAIL"
     assert "MANUAL RECOVERY REQUIRED" in str(row[3])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [1, 2], ids=["guard-a", "guard-c"])
+@pytest.mark.parametrize(
+    ("found", "deleted"),
+    [
+        (_FIXTURE_UUID.upper(), True),
+        (_OTHER_UUID, False),
+        ("abcdef00", False),
+        (None, False),
+    ],
+)
+async def test_cleanup_matches_the_fixture_uuid_in_any_letter_case(
+    monkeypatch: pytest.MonkeyPatch, read: int, found: str | None, deleted: bool
+) -> None:
+    """The delete keeps the spelling that the create returned."""
+    holder: dict[str, str] = {}
+    uuids: list[str | None] = [_FIXTURE_UUID] * read + [found]
+    responses = _happy_responses(holder, uuids=uuids)
+    state = await _run_arm(monkeypatch, responses, holder)
+
+    deletes = [k for t, k in state.cleanup_calls() if t == "hmc_delete_lpar"]
+    assert [k["lpar_name_or_uuid"] for k in deletes] == [_FIXTURE_UUID] * deleted
+    title = "uuid mismatch" if read == 1 else "identity changed before delete"
+    assert (state.row(title) is None) is deleted
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"{{'UUID': '{_OTHER_UUID.upper()}'}}", _OTHER_UUID.upper()),
+        ("{'UUID': '------------------------------------'}", None),
+        ("{'UUID': 'abcdef00'}", None),
+        ("{'UUID': None}", None),
+    ],
+)
+def test_a_uuid_quoted_by_a_create_result_is_checked(text, expected):
+    assert dedicated_pcie._fixture_creation_identity(text, None) == (expected, None)
+    kept = dedicated_pcie._fixture_creation_identity(text, _FIXTURE_UUID)
+    assert kept == (_FIXTURE_UUID, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("quoted", "expected"),
+    [
+        (f" 'UUID': '{_OTHER_UUID.upper()}'", _OTHER_UUID.upper()),
+        ("", ""),
+        (
+            " 'UUID': '------------------------------------'",
+            dedicated_pcie._Absence.UNCONFIRMED,
+        ),
+        (" 'UUID': 'abcdef00'", dedicated_pcie._Absence.UNCONFIRMED),
+    ],
+)
+async def test_a_uuid_quoted_after_a_failed_create_is_checked(quoted, expected):
+    """A malformed UUID leaves the partition for manual recovery, not for a delete."""
+    text = "[hmcpctl owner:hmcpctl created:2026-09-02] [caller run-marker]" + quoted
+    state = ScenarioState({"hmc_get_lpar_description": text})
+    fixture = SimpleNamespace(
+        config=SimpleNamespace(system_name="sys-one"), run_marker="run-marker"
+    )
+    found = await dedicated_pcie._created_despite_failure(
+        None, state, fixture, "live-x"
+    )
+    assert found == expected
 
 
 @pytest.mark.asyncio

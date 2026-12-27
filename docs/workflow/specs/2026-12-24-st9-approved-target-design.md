@@ -71,10 +71,9 @@ so before today's early skips, so no exercise can write unchecked.
   end ST9 before `check` with their existing rows and no write.
 - **Not set:** the calls and rows are today's.
 
-The release window starts the same arm from the same `.env`, and its authorization text names the
-VLAN range. So a window that selects the network arm refuses to start while the setting is
-present, before it shows that text. The message the operator sees names the setting and says to remove it. #2395
-removes this refusal when it wires the target in.
+The release window requires the setting for its network arm, which is the Ethernet-only group. Its
+authorization names the whole target
+([#2542](https://github.com/randomparity/hmcpctl/issues/2542), `2026-12-26-network-core-design.md`).
 
 ## Failure model
 
@@ -85,11 +84,9 @@ removes this refusal when it wires the target in.
   - A change between the reads and the write is not seen. The window is one run's baseline.
   - An HMC that cannot serve its console record (HTTP 500, #880) refuses each run with a target.
   - A complete, consistent but false reading passes.
-  - A setting added to `.env` after a release window was authorized is not refused. The window
-    does not re-read the network arm's other settings either.
   - Trunk copies nested in shared Ethernet adapters are not read; they carry no owner.
 - **Covered elsewhere:** later writes and readback (#2390), preflight and ST2 (#2499), release
-  dispatch (#2395), storage slots (#2407), interrupted runs (#2394).
+  dispatch (#2542), storage slots (#2407), interrupted runs (#2394).
 
 ## Threat model
 
@@ -110,5 +107,4 @@ removes this refusal when it wires the target in.
   above; the test states which for each. With a target that is neither the lowest switch nor in
   the VLAN range, writes use only the approved pair.
 - C5: without the setting, ST9 never makes the two extra reads and today's tests pass unchanged.
-  A release window refuses the setting with the network arm, and is as today without either.
 - C6: `check` is a synchronous function of the target and the readings.

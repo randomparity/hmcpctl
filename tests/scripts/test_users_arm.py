@@ -20,6 +20,11 @@ from live_test.arms import users  # noqa: E402
 from live_test.observation import classify_failure  # noqa: E402
 
 CONSOLE = "00000002-abcd-4ef0-8abc-000000000002"
+OPERATOR = "abcdef00-0000-4000-8000-000000000001"
+AUDITOR = "abcdef00-0000-4000-8000-000000000002"
+RESIDUE = "abcdef00-0000-4000-8000-000000000009"
+#: The scratch user, as this HMC spells it.
+NEW = "ABCDEF00-0000-4000-8000-00000000000A"
 #: A pre-existing user, parsed from the V10R3 capture so field shapes are real.
 _CAPTURED = parse_hmc_feed(live_fixture("rest-user-profile")["body"], "/x")[0]
 _CONSOLE_ENTRY = parse_hmc_feed(live_fixture("rest-management-console")["body"], "/x")[
@@ -42,8 +47,8 @@ class FakeHmc:
 
     def __init__(self) -> None:
         self.users: dict[str, dict[str, Any]] = {
-            "uuid-1": _profile("uuid-1", "operator"),
-            "uuid-2": _profile("uuid-2", "auditor"),
+            OPERATOR: _profile(OPERATOR, "operator"),
+            AUDITOR: _profile(AUDITOR, "auditor"),
         }
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail: dict[str, int] = {}
@@ -73,8 +78,8 @@ class FakeHmc:
         return copy.deepcopy(_CONSOLE_ENTRY)
 
     def hmc_create_user(self, console_uuid: str, user_id: str, **fields: Any) -> None:
-        self.users["uuid-new"] = _profile(
-            "uuid-new",
+        self.users[NEW] = _profile(
+            NEW,
             user_id,
             AssociatedTaskRole={"text": fields["associated_task_role"]},
             UserDescription={"text": fields["description"]},
@@ -164,7 +169,7 @@ async def test_the_lifecycle_records_verified_postconditions(hmc):
     assert create["verify_session_timeout"] == 15
     assert hmc.calls[12][1] == {
         "console_uuid": CONSOLE,
-        "user_profile_uuid": "uuid-new",
+        "user_profile_uuid": NEW,
     }
     modifies = [call[1] for call in hmc.calls if call[0] == "hmc_modify_user"]
     assert modifies[0]["verify_session_timeout"] == 5
@@ -187,7 +192,7 @@ async def test_the_lifecycle_records_verified_postconditions(hmc):
     assert "description-cleared" in observed["user.modify"]["assertions"]
     assert len({o["id"] for o in observed.values()}) == 8
     assert "resource-roles-empty-branch" in observed["resource_role.list"]["assertions"]
-    assert set(hmc.users) == {"uuid-1", "uuid-2"}
+    assert set(hmc.users) == {OPERATOR, AUDITOR}
     password = create["password"]
     assert password not in json.dumps([state.results, state.observations], default=str)
 
@@ -223,12 +228,12 @@ async def test_description_reset_requires_the_observed_default(
     assert observed["user.modify"]["result"] == "failed"
     assert "description-cleared" not in observed["user.modify"]["assertions"]
     assert observed["user.delete"]["result"] == "passed"
-    assert set(hmc.users) == {"uuid-1", "uuid-2"}
+    assert set(hmc.users) == {OPERATOR, AUDITOR}
 
 
 @pytest.mark.asyncio
 async def test_a_disclosed_password_fails_the_listing(hmc):
-    hmc.users["uuid-1"]["Resource"]["UserProfilePassword"] = {"text": "leaked"}
+    hmc.users[OPERATOR]["Resource"]["UserProfilePassword"] = {"text": "leaked"}
     state = _state()
 
     await users.exercise_users(None, state)
@@ -262,7 +267,7 @@ async def test_a_failed_modify_still_deletes_the_scratch_user(hmc):
     await users.exercise_users(None, state)
 
     assert "hmc_delete_user" in [tool for tool, _ in hmc.calls]
-    assert set(hmc.users) == {"uuid-1", "uuid-2"}
+    assert set(hmc.users) == {OPERATOR, AUDITOR}
     observed = _observations(state)
     assert observed["user.modify"]["result"] == "failed"
     assert observed["user.delete"]["result"] == "passed"
@@ -294,8 +299,8 @@ async def test_an_ambiguous_create_is_found_and_deleted(hmc, monkeypatch):
     await users.exercise_users(None, state)
 
     deletes = [kwargs for tool, kwargs in hmc.calls if tool == "hmc_delete_user"]
-    assert deletes == [{"console_uuid": CONSOLE, "user_profile_uuid": "uuid-new"}]
-    assert set(hmc.users) == {"uuid-1", "uuid-2"}
+    assert deletes == [{"console_uuid": CONSOLE, "user_profile_uuid": NEW}]
+    assert set(hmc.users) == {OPERATOR, AUDITOR}
     assert _observations(state)["user.create"]["result"] == "failed"
 
 
@@ -328,7 +333,7 @@ async def test_a_refused_create_that_echoes_the_password_records_none_of_it(
         (lambda fake: setattr(fake, "roles", []), "task role hmcviewer is not listed"),
         (
             lambda fake: fake.users.update(
-                {"uuid-9": _profile("uuid-9", "hmcpctl-live-0badf00d")}
+                {RESIDUE: _profile(RESIDUE, "hmcpctl-live-0badf00d")}
             ),
             "a scratch user from an earlier run remains",
         ),
@@ -337,11 +342,28 @@ async def test_a_refused_create_that_echoes_the_password_records_none_of_it(
             "the user listing failed or could not be read",
         ),
         (
-            lambda fake: fake.users["uuid-1"].pop("UUID"),
+            lambda fake: fake.users[OPERATOR].pop("UUID"),
+            "the user listing failed or could not be read",
+        ),
+        (
+            lambda fake: fake.users[OPERATOR].update(UUID="uuid-1"),
+            "the user listing failed or could not be read",
+        ),
+        (
+            lambda fake: fake.users.update(
+                {OPERATOR.upper(): _profile(OPERATOR.upper(), "twin")}
+            ),
             "the user listing failed or could not be read",
         ),
     ],
-    ids=["no-viewer-role", "residue", "listing-failed", "listing-unmappable"],
+    ids=[
+        "no-viewer-role",
+        "residue",
+        "listing-failed",
+        "listing-unmappable",
+        "malformed-uuid",
+        "same-uuid-in-another-case",
+    ],
 )
 async def test_no_user_is_created_without_its_preconditions(hmc, setup, reason):
     setup(hmc)
@@ -395,7 +417,7 @@ async def test_a_scratch_user_left_with_remote_access_fails_the_read(hmc, monkey
 
     def ignoring_flags(console_uuid: str, user_id: str, **fields):
         original(console_uuid, user_id, **fields)
-        resource = hmc.users["uuid-new"]["Resource"]
+        resource = hmc.users[NEW]["Resource"]
         resource["AllowSSHRemoteAccess"] = {"text": "true"}
 
     monkeypatch.setattr(hmc, "hmc_create_user", ignoring_flags)
@@ -477,3 +499,97 @@ async def test_an_ignored_verify_session_timeout_fails_create_and_modify(
     assert observed["user.modify"]["result"] == "failed"
     assert "verify-session-timeout-updated" not in observed["user.modify"]["assertions"]
     assert observed["user.get"]["result"] == "passed"
+
+
+def _relisted(hmc, monkeypatch, change) -> None:
+    """Apply *change* to the entries of every listing after the create."""
+    original = hmc.hmc_list_users
+
+    def listing(console_uuid: str) -> list[dict[str, Any]]:
+        found = original(console_uuid)
+        created = any(tool == "hmc_create_user" for tool, _ in hmc.calls)
+        return change(found) if created else found
+
+    monkeypatch.setattr(hmc, "hmc_list_users", listing)
+
+
+@pytest.mark.asyncio
+async def test_users_are_matched_when_the_hmc_changes_letter_case(hmc, monkeypatch):
+    def swapped(listing):
+        return [entry | {"UUID": entry["UUID"].swapcase()} for entry in listing]
+
+    original = hmc.hmc_get_user
+    monkeypatch.setattr(
+        hmc,
+        "hmc_get_user",
+        lambda console_uuid, user_profile_uuid: original(console_uuid, NEW),
+    )
+    for tool in ("hmc_modify_user", "hmc_delete_user"):
+        call = getattr(hmc, tool)
+        monkeypatch.setattr(
+            hmc, tool, lambda call=call, **k: call(**k | {"user_profile_uuid": NEW})
+        )
+    _relisted(hmc, monkeypatch, swapped)
+    state = _state()
+
+    await users.exercise_users(None, state)
+
+    observed = _observations(state)
+    assert {o["result"] for o in observed.values()} == {"passed"}, observed
+    sent = [k["user_profile_uuid"] for _, k in hmc.calls if "user_profile_uuid" in k]
+    assert set(sent) == {NEW.swapcase()}, "the listed spelling is sent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["same", "foreign"])
+async def test_a_scratch_user_with_an_ambiguous_uuid_is_kept_and_reported(
+    hmc, monkeypatch, name
+):
+    def twinned(listing):
+        own = listing[-1]["Resource"]["UserID"]["text"]
+        user_id = own if name == "same" else "foreign"
+        return [*listing, _profile(NEW.lower(), user_id)]
+
+    _relisted(hmc, monkeypatch, twinned)
+    state = _state()
+
+    await users.exercise_users(None, state)
+
+    assert "hmc_delete_user" not in [tool for tool, _ in hmc.calls]
+    created = _observations(state)["user.create"]
+    assert created["cleanup"] == "failed"
+    assert "scratch-profile-listed" not in created["assertions"]
+    assert "no listed profile could be identified" in json.dumps(state.results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found", [OPERATOR, "", None])
+async def test_another_profile_uuid_fails_the_modify(hmc, monkeypatch, found):
+    original = hmc.hmc_get_user
+
+    def another(console_uuid: str, user_profile_uuid: str) -> dict:
+        entry = original(console_uuid, user_profile_uuid)
+        entry["Resource"]["UserProfileUUID"] = {"text": found}
+        return entry
+
+    monkeypatch.setattr(hmc, "hmc_get_user", another)
+    state = _state()
+
+    await users.exercise_users(None, state)
+
+    modify = _observations(state)["user.modify"]
+    assert "profile-uuid-unchanged" not in modify["assertions"]
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_user_is_not_unchanged(hmc, monkeypatch):
+    def replaced(listing):
+        return [listing[0] | {"UUID": RESIDUE}, *listing[1:]]
+
+    _relisted(hmc, monkeypatch, replaced)
+    state = _state()
+
+    await users.exercise_users(None, state)
+
+    deleted = _observations(state)["user.delete"]
+    assert "pre-existing-profiles-unchanged" not in deleted["assertions"]

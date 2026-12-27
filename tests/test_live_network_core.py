@@ -19,12 +19,14 @@ from live_connection import offline_hmc_config
 from storage.volume_group_fixtures import feed
 from test_live_network_arm import FOREIGN, LPAR, SYSTEM, network, runner
 from test_live_network_rest import FRAME, OWNER
-from test_live_network_switch import HTTP, ROUND_TRIP, Row, _refusal
+from test_live_network_switch import HTTP, ROUND_TRIP, VIOS, Row, _refusal
 from test_live_network_target import APPROVED
 
 # test_live_network_arm installs the scripts path before live_test is importable.
 # isort: split
+import live_network
 import live_test_recovery
+import run_release_window
 from live_test import config as live_config
 from live_test.recovery import network as recovery
 
@@ -42,6 +44,8 @@ class Lab:
     http: HTTP
     results: Path
     partition: str = f"{LPAR},3,Not Activated,1\n"
+    #: The vSCSI listing, by which the full group finds the serving VIOS.
+    servers: str = _NONE
     commands: list[str] = field(default_factory=list)
 
     def writes(self) -> list[tuple[str, str]]:
@@ -98,6 +102,8 @@ def lab(hmc, tmp_path, monkeypatch) -> Lab:
 
     async def command(_config, cmd, **_options):
         served.commands.append(cmd)
+        if "--rsubtype scsi" in cmd:
+            return served.servers
         return served.partition if "resource_config" in cmd else _NONE
 
     monkeypatch.setattr(hmc, "_get", answer)
@@ -114,6 +120,30 @@ def lab(hmc, tmp_path, monkeypatch) -> Lab:
     monkeypatch.setattr(runner.evidence, "destination_is_ignored", lambda _path: True)
     monkeypatch.chdir(tmp_path)
     return served
+
+
+def script_run(
+    lab: Lab, monkeypatch, *arguments: str, target: Any = APPROVED, candidate=None
+) -> Path:
+    """Run the arm's script in the current directory; return its passed results file.
+
+    The run counts as one of the clean checkout *candidate*.
+    """
+    config = live_config.LiveTestConfig(
+        system_name=SYSTEM, lp3_name=LPAR, network_target_json=json.dumps(target)
+    )
+    with monkeypatch.context() as patch:
+        patch.setenv("HMC_SCHEMA_VERSION", "V1_0")
+        patch.setattr(live_config.LiveTestConfig, "from_env_file", lambda: config)
+        patch.setattr(runner, "_bootstrap_config", lambda *_: offline_hmc_config())
+        observed = ("V10R3M1060", "POWER10")
+        patch.setattr(runner.evidence, "read_environment", lambda: observed)
+        if candidate:
+            patch.setattr(runner.evidence, "repository_root", lambda: candidate)
+        assert live_network.main(list(arguments)) == 0
+    group = CORE if arguments else "network"
+    lab.results = Path(f"test-results-{group}.json").absolute()
+    return lab.results
 
 
 # ---------------------------------------------------------------------------
@@ -133,6 +163,43 @@ def test_the_group_sends_only_the_four_ethernet_writes(lab):
     assert {row["subtask"] for row in rows} == {2, 9}
     assert {row["status"] for row in rows} == {"PASS"}
     assert not [row for row in rows if row["tool"] == "refusal tests"]
+
+
+def test_only_the_full_script_writes_beyond_the_round_trip(lab, monkeypatch):
+    """The release window's own command, then the same script as an operator runs it."""
+    lab.servers = f"{VIOS},1,12,server,3,2\n"
+    config = live_config.LiveTestConfig(
+        system_name=SYSTEM, lp3_name=LPAR, network_target_json=json.dumps(APPROVED)
+    )
+    entry = run_release_window._network_approval(vars(config))
+    authorization = {"candidate": "", "mutation_boundary": {"network": [entry]}}
+    monkeypatch.setattr(run_release_window, "git", lambda *_: "")
+    with monkeypatch.context() as patch:
+        patch.setattr(live_config.LiveTestConfig, "from_env_file", lambda: config)
+        result, (script, *arguments), _ = run_release_window._command(
+            "network", {"root": Path.cwd(), "authorization": authorization}
+        )
+    assert script == "scripts/live_network.py"
+    # What these write is tested with the full group.
+    storage, labels = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(network._Arm, "client_round_trip", storage)
+    monkeypatch.setattr(network._Arm, "label_round_trips", labels)
+
+    assert script_run(lab, monkeypatch, *arguments) == result
+    assert lab.writes() == ROUND_TRIP
+    assert all(cmd.startswith(_LISTINGS) for cmd in lab.commands)
+    storage.assert_not_awaited()
+    labels.assert_not_awaited()
+
+    lab.http.writes.clear()
+    script_run(lab, monkeypatch)
+    writes = lab.writes()
+    assert writes[:4] == ROUND_TRIP and len(writes) == 8  # Two refusal tests.
+    assert [call.args[0] for call in storage.await_args_list] == [
+        "VirtualSCSIClientAdapter",
+        "VirtualFibreChannelClientAdapter",
+    ]
+    labels.assert_awaited_once()
 
 
 def test_the_round_trip_alone_commands_only_partition_listings(lab):
