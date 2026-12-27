@@ -2786,7 +2786,7 @@ async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
     before = observed.call_count
     document = {
         "config": {"system_name": SYSTEM, "lp3_name": LPAR},
-        "artifacts": {},
+        "artifacts": {"test_vlan_id": state.artifacts.test_vlan_id},
         "results": json.loads(json.dumps(state.results)),
     }
     inputs = recovery.network_inputs_from_document(document, [9])
@@ -2861,7 +2861,7 @@ def test_st9_mapping_failure_in_bad_result(monkeypatch, tmp_path, field, capsys)
     path = tmp_path / "results.json"
     path.write_text(json.dumps(document), encoding="utf-8")
     assert recovery.main(["--results", str(path)]) == 2
-    assert "mapping" in capsys.readouterr().out
+    assert "network arm were not checked" in capsys.readouterr().out
 
 
 def _damage_mapping(mappings, fault):

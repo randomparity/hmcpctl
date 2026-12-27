@@ -33,7 +33,7 @@ from live_test.arms.vmedia import (
 )
 from live_test.recovery.common import Finding, StateUnreadable
 
-from .common import NOT_ACTIVATED, is_damaged, recorded_calls
+from .common import NOT_ACTIVATED, is_damaged, recorded_calls, saved_name
 from .pcie import without_damaged_rows
 
 #: The vMedia arm's subtasks and its media-change capture (#1284),
@@ -89,15 +89,15 @@ def provision_boot_media_inputs_from_document(
     document: dict[str, Any], subtasks: list[int]
 ) -> ProvisionBootMediaInputs | None:
     """ST72's medium, or `None` when the arm never reached its provision call."""
-    config, artifacts = document.get("config"), document.get("artifacts")
+    artifacts = document.get("artifacts")
     if provision_boot.SUBTASK not in subtasks or not isinstance(artifacts, dict):
         return None
     media = artifacts.get("provision_boot_media")
-    system = config.get("system_name") if isinstance(config, dict) else None
+    system = saved_name(document, "system_name")
     if not isinstance(media, dict) or not media or not system:
         return None
     return ProvisionBootMediaInputs(
-        str(system),
+        system,
         str(media.get("vios_uuid") or ""),
         media.get("vg_uuid"),
         media.get("media_name"),
@@ -424,7 +424,9 @@ def lpar_inputs_from_document(
         document = document | {"results": [row for row in rows if not is_damaged(row)]}
     config = document.get("config")
     artifacts = document.get("artifacts")
-    if not isinstance(config, dict) or not isinstance(artifacts, dict):
+    # The check reports the names that a lost config takes with it.
+    config = config if isinstance(config, dict) else {}
+    if not isinstance(artifacts, dict):
         return None
     damage = ""
     changes = artifacts.get("vmedia_change_names")
@@ -450,8 +452,8 @@ def lpar_inputs_from_document(
     ):
         saved_boot = []
     inputs = LparResidueInputs(
-        system_name=str(config.get("system_name") or ""),
-        lpar_name=str(config.get("lp3_name") or ""),
+        system_name=saved_name(document, "system_name"),
+        lpar_name=saved_name(document, "lp3_name"),
         vios_uuid=artifacts.get("vios_uuid"),
         vios_partition_id=artifacts.get("vios_partition_id"),
         # A document written before #1347 names the repository's group `vg_uuid`.
@@ -1014,6 +1016,12 @@ async def _run_volume_group_left(call, inputs: LparResidueInputs) -> Finding | N
     )
 
 
+_LOST_NAME = (
+    "the file has no readable config.{}, so the storage, media and test-partition "
+    "checks that need it did not run; check the system by hand"
+)
+
+
 async def check_test_partition(call, inputs: LparResidueInputs) -> list[Finding]:
     """Read independent classes in order and resolve advice after the final read."""
     findings: list[Finding] = []
@@ -1021,8 +1029,13 @@ async def check_test_partition(call, inputs: LparResidueInputs) -> list[Finding]
     pairs: set[tuple[str, str]] = set()
     disputed: set[str] = set()
     mounted: dict[str, tuple[str, set[str | None]]] = {}
+    if not inputs.system_name:
+        unread.append(_LOST_NAME.format("system_name"))
+        raise StateUnreadable("; ".join(unread))
 
     async def observed(tool, **args):
+        if not args.get("lpar_name_or_uuid", True):
+            raise StateUnreadable(_LOST_NAME.format("lp3_name"))
         status, data = await call(tool, **args)
         if (
             inputs.storage_ran
@@ -1037,7 +1050,8 @@ async def check_test_partition(call, inputs: LparResidueInputs) -> list[Finding]
         try:
             finding = await check_one(observed, inputs, **args)
         except StateUnreadable as unreadable:
-            unread.append(str(unreadable))
+            if str(unreadable) not in unread:
+                unread.append(str(unreadable))
             findings.extend(unreadable.findings)
         else:
             if finding:

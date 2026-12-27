@@ -16,7 +16,7 @@ from live_test.arms import creation_memory, creation_memory_layout, lpar_config
 from live_test.config import hmc_identity
 from live_test.results import same_resource
 
-from .common import Finding, StateUnreadable
+from .common import Finding, StateUnreadable, require_names
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,7 @@ def creation_memory_inputs_from_document(
 ) -> CreationMemoryInputs | None:
     if creation_memory.SUBTASK not in subtasks:
         return None
+    require_names(document, "ST65", "its partition was", "system_name")
     config = live_config.decode_saved_config(document.get("config"))
     artifacts = live_artifacts.decode_artifacts(document.get("artifacts"))
     journal = artifacts.creation_memory

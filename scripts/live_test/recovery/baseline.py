@@ -12,7 +12,7 @@ from live_test import runner
 from live_test.arms.profiles import ARTIFACT_PREFIX, backup_artifact_names
 from live_test.config import hmc_identity
 from live_test.inventory import core_partition_uuid, core_partitions_match
-from live_test.recovery.common import Finding, StateUnreadable
+from live_test.recovery.common import Finding, StateUnreadable, require_names
 from live_test.results import same_resource
 
 
@@ -37,6 +37,7 @@ def round2_inputs_from_document(
         return None
     if subtasks != runner.SUBTASK_GROUPS[group]:
         raise ValueError("round2 dispatch does not match the complete named arm")
+    require_names(document, "round2", "its baseline was", "system_name", "lp3_name")
     config = live_config.decode_saved_config(document.get("config"))
     artifacts = document.get("artifacts")
     saved = artifacts.get("lp3_baseline") if isinstance(artifacts, dict) else None

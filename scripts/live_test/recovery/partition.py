@@ -33,6 +33,8 @@ from live_test.recovery.common import (
     Finding,
     NotChecked,
     StateUnreadable,
+    require_names,
+    saved_name,
 )
 
 from .common import VOLUME_LISTING
@@ -54,22 +56,8 @@ def lpar_config_inputs_from_document(
     The reserved name prefix is the identity, as the users arm's is: a run
     interrupted before it wrote its document still has its partition found.
     """
-    config = document.get("config")
-    system = config.get("system_name") if isinstance(config, dict) else None
-    if partition_processor_pool.SUBTASK in subtasks and (
-        not isinstance(system, str) or not system.strip()
-    ):
-        raise ValueError(
-            "ST76 recovery requires a readable nonempty config.system_name"
-        )
-    if processor_sharing_weight.SUBTASK in subtasks and (
-        not isinstance(system, str) or not system.strip()
-    ):
-        raise ValueError(
-            "ST59 recovery requires a readable nonempty config.system_name"
-        )
-    if (
-        not {
+    ran = sorted(
+        {
             lpar_config.SUBTASK,
             lpar_config.SETTINGS_SUBTASK,
             lpar_config.REPORTING_SUBTASK,
@@ -87,10 +75,16 @@ def lpar_config_inputs_from_document(
             lpar_affinity_group.SUBTASK,
             lpar_linux_roles.SUBTASK,
         }.intersection(subtasks)
-        or not system
-    ):
+    )
+    if not ran:
         return None
-    return LparConfigInputs(str(system))
+    require_names(
+        document,
+        f"ST{'/'.join(map(str, ran))}",
+        f"{lpar_config.NAME_PREFIX}* partitions and all else it can leave were",
+        "system_name",
+    )
+    return LparConfigInputs(saved_name(document, "system_name"))
 
 
 async def check_lpar_config(call, inputs: LparConfigInputs) -> list[Finding]:
@@ -160,12 +154,11 @@ def lpar_power_inputs_from_document(
     document: dict[str, Any], subtasks: list[int]
 ) -> LparPowerInputs | None:
     """The run's system when it dispatched ST41, ST72 or ST73, else `None`; found by prefix."""
-    config = document.get("config")
-    system = config.get("system_name") if isinstance(config, dict) else None
+    system = saved_name(document, "system_name")
     if not _POWER_SUBTASKS & set(subtasks) or not system:
         return None
-    group = config.get("vdisk_volume_group_name") if isinstance(config, dict) else ""
-    return LparPowerInputs(str(system), str(group or ""))
+    group = saved_name(document, "vdisk_volume_group_name")
+    return LparPowerInputs(system, group)
 
 
 def lpar_power_custody_problem(
@@ -207,14 +200,11 @@ def lpar_reconfigure_inputs_from_document(
     document: dict[str, Any], subtasks: list[int]
 ) -> LparPowerInputs | None:
     """The run's system and group when it dispatched ST70, else `None`."""
-    config = document.get("config")
-    system = config.get("system_name") if isinstance(config, dict) else None
+    system = saved_name(document, "system_name")
     if lpar_reconfigure.SUBTASK not in subtasks or not system:
         return None
-    group = config.get("vdisk_volume_group_name") if isinstance(config, dict) else ""
-    return LparPowerInputs(
-        str(system), str(group or ""), lpar_reconfigure, "lpar-reconfigure"
-    )
+    group = saved_name(document, "vdisk_volume_group_name")
+    return LparPowerInputs(system, group, lpar_reconfigure, "lpar-reconfigure")
 
 
 async def _cli_rows(call, command: str, what: str) -> list[list[str]]:

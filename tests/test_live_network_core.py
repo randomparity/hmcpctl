@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import io
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -742,6 +743,157 @@ def test_recovery_of_a_run_without_a_target_reads_by_name(lab, reads, older):
     assert f"network_uuid and system_name_or_uuid {SYSTEM!r}" in printed
     assert reads[0] == (NETWORKS, SYSTEM)
     assert {system for _, system in reads} <= {SYSTEM, None}
+
+
+def _filter(keep: Callable[[str], bool]) -> Callable[[dict], None]:
+    """Lose each row of subtask 9 whose title *keep* refuses."""
+
+    def lose(document):
+        rows = document["results"]
+        kept = [row for row in rows if row["subtask"] != 9 or keep(row["tool"])]
+        assert len(kept) < len(rows)
+        document["results"] = kept
+
+    return lose
+
+
+CREATE = f"{NEW} (create)"
+_WRITES = re.compile("hmc_(create|delete|add)_")
+#: What a finished full file may lose, and what recovery then says.
+LOST: dict[str, tuple[Callable[[dict], Any], str]] = {
+    "ST9 rows": (_filter(lambda _: False), "lost every row of subtask 9"),
+    "create row": (_filter(lambda t: t != CREATE), "lost its create row"),
+    "VLAN": (lambda doc: doc["artifacts"].pop("test_vlan_id"), "lost its test VLAN"),
+    "artifacts": (lambda doc: doc.update(artifacts=None), "no readable artifacts"),
+    "config": (
+        lambda doc: (_filter(lambda t: t == CREATE)(doc), doc.pop("config")),
+        "no readable config",
+    ),
+    "blank system": (
+        lambda doc: doc["config"].update(system_name=" "),
+        "no readable config.system_name",
+    ),
+}
+
+
+@pytest.mark.parametrize("target", [APPROVED, None], ids=["target", "no target"])
+@pytest.mark.parametrize(("change", "words"), LOST.values(), ids=LOST)
+def test_a_full_file_with_lost_rows_is_never_clean(lab, reads, change, words, target):
+    assert lab.run(group="network", target=target) == 0
+    assert lab.recover()[0] == 0
+    reads.clear()
+
+    code, printed = lab.recover(change)
+
+    assert code == 2 and words in printed and "CLEAN" not in printed
+    assert "names another system" not in printed
+    if "no readable" in words:
+        assert UNCHECKED in printed and reads == []
+
+
+def _late(document: dict) -> None:
+    """Keep only a target verdict, and a read that followed the first write."""
+    _filter(lambda tool: "after create" in tool)(document)
+    row = {"subtask": 9, "tool": "network target", "status": "FAIL", "data": "moved"}
+    document["results"].append(row)
+
+
+def _manual(document: dict) -> None:
+    """Keep a manual recovery that ST9 asks for only after a write."""
+    _filter(lambda tool: tool.endswith("baseline)"))(document)
+    text = "MANUAL RECOVERY REQUIRED: virtual networks on test VLAN 3 remain (x)"
+    row = {"subtask": 9, "tool": "network round trip", "status": "FAIL", "data": text}
+    document["results"].append(row)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_filter(lambda tool: not _WRITES.match(tool)), _late, _manual],
+    ids=["write rows", "late verdict", "late manual"],
+)
+def test_a_target_file_with_lost_writes_is_never_clean(lab, change):
+    lab.run(group="network")
+
+    code, printed = lab.recover(change)
+
+    assert code == 2 and "shows no write of subtask 9" in printed
+
+
+#: The failed read of the full run, and the code its file had before this rule.
+REFUSED = {
+    "partition not ready": (None, 0),
+    "another switch": (None, 0),
+    "networks unread": (("VirtualNetwork", 3), 0),
+    "adapters unread": (("ClientNetworkAdapter", 2), 0),
+    "switch moved": (("VirtualSwitch", 4), 0),
+    "system unread": (("ManagedSystem", 2), 2),
+    "slots unread": (None, 2),
+}
+
+
+@pytest.mark.parametrize("stop", REFUSED)
+def test_a_refused_full_run_keeps_its_exit_code(lab, stop):
+    """Each way an approved run can stop before its first write."""
+    failed, before = REFUSED[stop]
+    if failed:
+        lab.http.replies["GET", *failed] = lambda: _refusal(500, "x")
+    elif stop == "partition not ready":
+        lab.partition = f"{LPAR},3,Running,1\n"
+    elif stop == "slots unread":
+        lab.servers = "x\n"
+    change = {"switch_id": 7} if stop == "another switch" else {}
+    lab.run(group="network", target=APPROVED | change)
+    assert lab.writes() == []
+
+    code, printed = lab.recover()
+
+    assert code == before and "shows no write" not in printed
+
+
+MANUAL = "MANUAL RECOVERY REQUIRED: x"
+
+
+@pytest.mark.parametrize(
+    ("tool", "status", "text", "stops"),
+    [
+        ("hmc_get_lpar", "FAIL", "", True),
+        (NEW, "SKIP", "the baseline could not be read", True),
+        ("network round trip", "FAIL", f"{MANUAL} (verify before any mutation)", True),
+        ("network round trip", "FAIL", f"{MANUAL} (inspect it)", False),
+        ("network preconditions", "SKIP", "needs one Not Activated row with x", True),
+        ("network preconditions", "SKIP", "needs exactly one VIOS", False),
+        ("network baseline compare (networks)", "PASS", "", False),
+    ],
+)
+def test_only_a_refused_run_explains_lost_writes(lab, tool, status, text, stops):
+    lab.run(group="network")
+
+    def change(document):
+        _filter(lambda title: title == BASELINE)(document)
+        row = {"subtask": 9, "tool": tool, "status": status, "note": text, "data": text}
+        document["results"].append(row)
+
+    assert ("shows no write" not in lab.recover(change)[1]) is stops
+
+
+@pytest.mark.parametrize("clause", ["group", "setting"])
+def test_each_target_clause_stands_alone(lab, reads, clause):
+    """Without its target rows, a file still shows its target by group or setting."""
+    lab.run(group=CORE if clause == "group" else "network")
+    titles = ("network target", "(approved target)")
+
+    def change(document):
+        rows = document["results"]
+        document["results"] = [r for r in rows if not r["tool"].endswith(titles)]
+        if clause == "group":
+            del document["config"]["network_target_json"]
+
+    code, printed = lab.recover(change)
+
+    if clause == "group":
+        assert code == 2 and UNCHECKED in printed and reads == []
+    else:
+        assert code == 0 and reads[0] == ("hmc_get_system", SYSTEM_ID)
 
 
 def test_a_whole_file_of_another_group_is_not_this_route(lab):

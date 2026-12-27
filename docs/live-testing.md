@@ -2223,6 +2223,11 @@ cannot be read or has another name now, it prints that the virtual networks and 
 network arm were not checked, and exits 2. It does not look for the system by name. Find the
 system with that UUID and check it by hand.
 
+Recovery also exits 2, and says what it did not check, for a file that lost a system or partition
+name that a check needs. The same holds for a finished `network` file without a row of subtask 9,
+for one with a target that shows neither a write nor why ST9 stopped before one, and for one that
+shows a network write but lost its create row or test VLAN.
+
 A complete current round2 run carries a fresh producer baseline. Recovery validates
 its scope against the run, independently recaptures system/VIOS tables and compares
 the original partition's description and profile compatibility. ST14 now provisions
@@ -2235,7 +2240,7 @@ witnesses are unreadable, never clean. Other unsupported dispatched subtasks pri
 |---|---|
 | 0 | every dispatched subtask is witnessed and nothing is left behind in what was checked. A `NOT CHECKED` line names what was not |
 | 1 | something is stranded. Follow the reported recovery guidance after checking ownership |
-| 2 | some state could not be read, the run dispatched subtasks the check does not witness, the file has rows but an empty dispatch list, a row names no subtask that the runner writes or one that the dispatch list does not explain, or the file does not confirm that the run completed (`run.partial` is not `false`), even when something is also stranded — **this is not clean** |
+| 2 | some state could not be read, the run dispatched subtasks the check does not witness, the file has no list of rows, or has rows but an empty dispatch list, a row names no subtask that the runner writes or one that the dispatch list does not explain, or the file does not confirm that the run completed (`run.partial` is not `false`), even when something is also stranded — **this is not clean** |
 
 For **SR-IOV**, use the original connection and live settings. Recovery
 matches the saved HMC identity and target before reading the logical port

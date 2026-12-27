@@ -8,7 +8,7 @@ from typing import Any
 
 from live_test.arms import vios_backup
 
-from .common import Finding, StateUnreadable
+from .common import Finding, StateUnreadable, require_names, saved_name
 
 
 @dataclass(frozen=True)
@@ -32,16 +32,18 @@ def vios_backup_inputs_from_document(
     """ST37's inputs, or `None` when it did not run far enough to change anything.
 
     The arm records them before its backup, so their absence means it stopped at
-    its preconditions or baseline, which change nothing.
+    its preconditions or baseline, which change nothing. Raises ValueError for a
+    file that lost a name.
     """
     if vios_backup.SUBTASK not in subtasks or not isinstance(document, dict):
         return None
-    config, artifacts = document.get("config"), document.get("artifacts")
-    if not isinstance(config, dict) or not isinstance(artifacts, dict):
+    names = ("system_name", "lp3_name")
+    require_names(document, "ST37", "its backup and disk mapping were", *names)
+    artifacts = document.get("artifacts")
+    if not isinstance(artifacts, dict):
         return None
     values = (
-        config.get("system_name"),
-        config.get("lp3_name"),
+        *(saved_name(document, name) for name in names),
         artifacts.get("vios_backup_vios"),
         artifacts.get("vios_backup_vios_uuid"),
         artifacts.get("vios_backup_name"),

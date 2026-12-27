@@ -22,7 +22,12 @@ from live_test.arms.dedicated_pcie import (
     partition_not_found,
     select_profile_io_slots,
 )
-from live_test.recovery.common import NOT_ACTIVATED, Finding, StateUnreadable
+from live_test.recovery.common import (
+    NOT_ACTIVATED,
+    Finding,
+    StateUnreadable,
+    saved_name,
+)
 
 
 @dataclass(frozen=True)
@@ -55,12 +60,12 @@ def inputs_from_document(document: Any) -> RecoveryInputs | None:
         return None
     marker = _text(artifacts.get("pcie_run_marker"))
     fixture = _text(artifacts.get("pcie_fixture_lpar"))
-    system = config.get("dedicated_pcie_system_name")
+    system = saved_name(document, "dedicated_pcie_system_name")
     baseline = artifacts.get("pcie_baseline_io_slots")
     if not marker or not fixture or not system:
         return None
     return RecoveryInputs(
-        system_name=str(system),
+        system_name=system,
         run_marker=marker,
         fixture_lpar=fixture,
         drc_index=_text(artifacts.get("pcie_drc_index")),
@@ -211,7 +216,7 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
     ):
         return (
             "the file does not show that the run stopped before it selected a slot, and "
-            f"its run marker, partition name or slot is missing; {_BY_HAND}"
+            f"its run marker, partition name, slot or system name is missing; {_BY_HAND}"
         )
     return None
 

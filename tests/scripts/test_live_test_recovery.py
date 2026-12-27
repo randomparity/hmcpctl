@@ -1768,7 +1768,7 @@ def test_a_group_procedure_needs_the_marker_to_confirm_completion(
 
     monkeypatch.setattr(profile_contract_run, "recover_document", confirmed)
     run = {"group": "partition-profile-contract", "subtasks": [45]} | marker
-    document = {"run": run}
+    document = {"run": run, "results": []}
     assert _main(tmp_path, monkeypatch, document) == (0 if marked else 2, False)
     captured = capsys.readouterr()
     assert ("CLEAN" in captured.out) == marked
@@ -2095,12 +2095,72 @@ def test_an_unusable_row_leaves_the_st46_attempt_held(tmp_path, capsys):
     assert "ERROR: cannot read" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("rows", [None, {}, "x"])
+@pytest.mark.parametrize("rows", [None, {}, "x", "missing"])
 def test_unusable_results_are_never_clean(run_real_checks, capsys, rows):
     document = _lpar_document([39]) | {"results": rows}
+    if rows == "missing":
+        del document["results"]
     assert run_real_checks(document, {"hmc_run_command": "lpar-A,Running\n"}) == 2
     out = capsys.readouterr().out
-    assert "results is not a list" in out and "CLEAN" not in out
+    state = "missing" if rows == "missing" else "not a list"
+    assert f"results is {state}, so no step can be read" in out and "CLEAN" not in out
+
+
+#: Subtasks whose check reads by the system name. The users arm needs none, the PCIe arm
+#: has its own, and the network arm's files are tested with that arm.
+_NAMED = sorted(recovery._WITNESSED_SUBTASKS - {0, 2, 3, 9, 11, 24, 25, 29})
+
+
+@pytest.mark.parametrize("config", [None, {}, {"system_name": " \t"}])
+@pytest.mark.parametrize("subtask", _NAMED)
+def test_a_lost_name_is_reported_without_a_read(
+    run_real_checks, capsys, subtask, config
+):
+    document = _lpar_document([subtask], [_row(subtask, "x")])
+    document["run"]["group"] = None
+    document["config"] = config
+    seen = []
+    assert run_real_checks(document, seen=seen) == 2
+    out = capsys.readouterr().out
+    assert "NOT READ" in out and "CLEAN" not in out and seen == []
+
+
+@pytest.mark.parametrize("subtask", [37, 39, 48, 57, 70])
+def test_a_file_without_a_lost_name_keeps_its_exit_code(
+    run_real_checks, capsys, subtask
+):
+    whole = _vios_document() if subtask == 37 else _storage_document()
+    whole["run"] = {"partial": False, "subtasks": [subtask], "group": None}
+    replies = {
+        "hmc_run_command": "No results were found.\n",
+        "hmc_list_volume_groups": [{"name": _GROUP}],
+        "hmc_list_vios_backups": [],
+        "hmc_list_storage_mappings": _MAPPED if subtask == 37 else [],
+    }
+    assert run_real_checks(whole, replies) == 0
+    assert "CLEAN" in capsys.readouterr().out
+    del whole["config"]
+    assert run_real_checks(whole, replies) == 2
+
+
+def test_a_lost_name_of_the_partition_is_never_sent():
+    document = _lpar_document([*range(16, 23), 40], _VMEDIA_ROWS)
+    document["config"]["lp3_name"] = " "
+    sent = []
+
+    async def call(tool, **arguments):
+        sent.append(arguments)
+        return "PASS", ""
+
+    with pytest.raises(recovery.StateUnreadable) as error:
+        asyncio.run(storage_recovery.check_test_partition(call, _inputs(document)))
+    assert str(error.value).count("no readable config.lp3_name") == 1
+    assert sent
+    assert all(str(value).strip() for args in sent for value in args.values())
+    with pytest.raises(ValueError, match="config.lp3_name, so its backup"):
+        lost = _vios_document()
+        lost["config"]["lp3_name"] = ""
+        recovery.vios_backup_inputs_from_document(lost, [37])
 
 
 def test_a_row_outside_the_dispatch_list_is_named(run_real_checks, capsys):
@@ -3231,6 +3291,7 @@ def _vios_document(subtasks=(37,), **artifacts) -> dict:
             "vios_backup_backing": "lp3-vd1",
             **artifacts,
         },
+        "results": [],
     }
 
 
@@ -3449,6 +3510,29 @@ def test_a_vlan_never_created_is_not_witnessed_from_a_restored_artifact():
     document = _network_document()
     document["results"] = document["results"][1:]
     assert recovery.network_inputs_from_document(document, [9]).vlan is None
+
+
+def test_a_storage_write_after_a_skipped_create_is_not_damage():
+    document = _network_document(test_vlan_id=None)
+    skip = _row(9, "hmc_create_virtual_network", "SKIP")
+    delete = _row(9, "hmc_delete_adapter (verified fixture delete)")
+    document["results"] = [skip, document["results"][1], delete]
+    assert recovery.network_inputs_from_document(document, [2, 9]).problems == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "reported"),
+    [(None, True), (" ", True), ("hmcpctl-live-vlan3101-0badcafe", True), ("x", False)],
+)
+async def test_an_unreadable_network_entry_is_reported_unless_named(name, reported):
+    entry = {"UUID": "net-2", "Resource": {"NetworkVLANID": "?", "NetworkName": name}}
+    call = _caller(_clean_hmc(hmc_list_virtual_networks=[entry]))
+    if not reported:
+        assert await recovery.check_network(call, _network_inputs()) == []
+        return
+    with pytest.raises(recovery.StateUnreadable, match="VLAN of virtual network"):
+        await recovery.check_network(call, _network_inputs())
 
 
 @pytest.mark.asyncio
@@ -3898,11 +3982,8 @@ def test_native_row_alone_needs_a_valid_envelope(native_run):
     run.document["results"] = [run.saved[_SCSI_BASELINE]]
     run.document["config"]["lp3_name"] = None
     code, problems, reads = run.recover()
-    assert (code, problems, reads) == (
-        2,
-        ["Invalid ST9 native result envelope"],
-        [],
-    )
+    assert (code, reads) == (2, [])
+    assert "no readable config.lp3_name" in " ".join(problems)
 
 
 def test_recovery_may_list_fc_ports():
@@ -4595,7 +4676,8 @@ def test_main_selects_ordered_inputs_once_and_bootstraps_only_when_needed(
 
     monkeypatch.setattr(recovery, "_run_checks", run)
     path = tmp_path / "results.json"
-    path.write_text(json.dumps({"run": {"subtasks": [], "partial": False}}))
+    run = {"subtasks": [], "partial": False}
+    path.write_text(json.dumps({"run": run, "results": []}))
     assert recovery.main(["--results", str(path)]) == 0
     assert len(decoded) == 7
     assert bootstrapped == ([True] if users or selected else [])
@@ -5036,7 +5118,8 @@ def test_sharing_recovery_keeps_legacy_decoder():
             {"config": {"system_name": _SYSTEM}}, [subtask]
         )
         assert inputs is not None and inputs.system_name == _SYSTEM
-    assert partition_recovery.lpar_config_inputs_from_document({}, [39]) is None
+    with pytest.raises(ValueError, match="ST39 recovery requires .*system_name"):
+        partition_recovery.lpar_config_inputs_from_document({}, [39])
 
 
 @pytest.mark.parametrize(
@@ -5199,7 +5282,7 @@ def test_statistics_recovery_routes_without_clean_claim(
 ):
     from live_test.arms import memory_statistics
 
-    document = {"run": {"group": "lpar-memory-statistics"}}
+    document = {"run": {"group": "lpar-memory-statistics"}, "results": []}
     path = tmp_path / "results.json"
     path.write_text(json.dumps(document))
     monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
@@ -5602,7 +5685,8 @@ def test_paging_recovery_routes_before_generic_partial_gate(
 ):
     from live_test.arms import paging_switchover
 
-    document = {"run": {"group": "lpar-paging-switchover", "partial": True}}
+    run = {"group": "lpar-paging-switchover", "partial": True}
+    document = {"run": run, "results": []}
     path = tmp_path / "results.json"
     path.write_text(json.dumps(document))
     monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)

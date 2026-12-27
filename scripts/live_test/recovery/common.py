@@ -84,6 +84,28 @@ def _is_source_file(run: dict[str, Any]) -> bool:
     return run.get("group") == GROUP and run.get("subtasks") == []
 
 
+def saved_name(document: dict[str, Any], key: str) -> str:
+    """The name saved as ``config.<key>``, or empty text for a lost one."""
+    config = document.get("config")
+    value = config.get(key) if isinstance(config, dict) else None
+    return value if isinstance(value, str) and value.strip() else ""
+
+
+def require_names(
+    document: dict[str, Any], label: str, unchecked: str, *keys: str
+) -> None:
+    """Raise ValueError when a run that needs *keys* saved no such name.
+
+    Every run records its names, so an absent one is damage and not a reason to
+    leave the check out.
+    """
+    if lost := [f"config.{key}" for key in keys if not saved_name(document, key)]:
+        raise ValueError(
+            f"{label} recovery requires a readable nonempty {' and '.join(lost)}, so "
+            f"{unchecked} not checked; check the system by hand"
+        )
+
+
 def row_problem(document: dict[str, Any]) -> str:
     """Name by position the rows no check can be trusted to have covered, if any.
 
@@ -92,9 +114,10 @@ def row_problem(document: dict[str, Any]) -> str:
     """
     run, rows = document.get("run"), document.get("results")
     run = run if isinstance(run, dict) else {}
-    if "results" in document and not isinstance(rows, list):
-        return "results is not a list, so no step can be read; check the system by hand"
-    numbered = dict(enumerate(rows or [], start=1))
+    if not isinstance(rows, list):
+        state = "not a list" if "results" in document else "missing"
+        return f"results is {state}, so no step can be read; check the system by hand"
+    numbered = dict(enumerate(rows, start=1))
     if _is_source_file(run):
         numbered = {n: row for n, row in numbered.items() if not _is_source_row(row)}
     explained = _explained(run.get("subtasks"))

@@ -21,7 +21,7 @@ from live_test.observation import CallFailure
 from live_test.results import field
 
 from . import network_labels
-from .common import Finding, StateUnreadable
+from .common import Finding, StateUnreadable, recorded_calls, saved_name
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,8 @@ class NetworkInputs:
     system_uuid: str = ""
     #: Why the file of a run with a target does not say which system that was.
     lost_system: str = ""
+    #: What the file lost that every read needs; set when the names are empty.
+    lost: str = ""
 
 
 _SYSTEM = "hmc_get_system"
@@ -207,11 +209,68 @@ def _adapter_baselines(rows: list[Any]) -> dict[str, Any]:
     }
 
 
-def _named_scope(config: dict) -> bool:
-    return all(
-        isinstance(value, str) and value.strip() and value == value.strip()
-        for value in (config.get("system_name"), config.get("lp3_name"))
-    )
+def _lost_names(document: dict) -> list[str]:
+    """What the file lost of the names that every read needs."""
+    if not isinstance(document.get("config"), dict):
+        return ["config"]
+    names = {key: saved_name(document, key) for key in ("system_name", "lp3_name")}
+    return [f"config.{k}" for k, v in names.items() if not v or v != v.strip()]
+
+
+#: A write of the VLAN round trip: ST9 saves the test VLAN and its create row first.
+_NETWORK_WRITES = frozenset(
+    {
+        "hmc_create_virtual_network",
+        "hmc_delete_virtual_network",
+        "hmc_add_network_adapter",
+    }
+)
+_WRITE = re.compile(r"hmc_(?:add|create|delete|remove|set|update)_")
+#: How the manual recoveries that ST9 can ask for before its first write end.
+_EARLY_MANUAL = ("before any mutation)", "ST9 took no slot from it)")
+
+
+def _stopped(rows: list[dict]) -> bool:
+    """Whether a row of subtask 9 shows that the arm stopped before its first write."""
+
+    def stop(row: dict) -> bool:
+        tool, status = row.get("tool"), row.get("status")
+        if status == "SKIP":
+            # A partition without one serving VIOS gets the same title, and goes on.
+            return tool == "hmc_create_virtual_network" or (
+                tool == "network preconditions"
+                and "Not Activated row" in str(row.get("note"))
+            )
+        return status == "FAIL" and (
+            tool in (_SYSTEM, _CLIENT, "network target")
+            or (
+                tool == "network round trip"
+                and str(row.get("data")).endswith(_EARLY_MANUAL)
+            )
+        )
+
+    late = any(re.search(r"[( ]after ", str(row.get("tool"))) for row in rows)
+    return not late and any(map(stop, rows))
+
+
+def _lost_rows(run: Any, rows: list, target: bool) -> list[str]:
+    """Why a finished file of the full group does not show what ST9 did."""
+    if field(run, "group") != network.GROUP or field(run, "partial") is not False:
+        return []
+    own = [r for r in rows if field(r, "subtask") == network.SUBTASK]
+    if not own:
+        lost = "The file lost every row of subtask 9"
+    elif (
+        target
+        and not _stopped(own)
+        and not any(
+            r.get("status") != "SKIP" and _WRITE.match(str(r.get("tool"))) for r in own
+        )
+    ):
+        lost = "The file shows no write of subtask 9, nor why it stopped before one"
+    else:
+        return []
+    return [f"{lost}, so what it left was not fully checked: check by hand"]
 
 
 _ETHERNET_BASELINE = f"hmc_list_adapters ({network._ETHERNET}, baseline)"
@@ -285,9 +344,14 @@ def _approved_system(config: dict, rows: list, core: bool) -> tuple[str, str]:
         return "", str(error)
     if target is None:
         return "", f"the file lost {network_target.SETTING}"
-    if target.system_name != config.get("system_name"):
+    named = saved_name({"config": config}, "system_name")
+    if named and target.system_name != named:
         return "", f"{network_target.SETTING} names another system than the run"
     return target.system_uuid, ""
+
+
+def _lost_text(lost: list[str]) -> str:
+    return f"the file has no readable {' and '.join(lost)}" if lost else ""
 
 
 def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
@@ -316,8 +380,9 @@ def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
     rest_reads = tuple(row for row in rows if _rest_observation(row))
     core = document["run"].get("group") == network.CORE_GROUP
     system_uuid, lost_system = _approved_system(config, rows, core)
+    lost = _lost_names(document)
     return NetworkInputs(
-        str(system) if _named_scope(config) else "",
+        "" if lost else str(system),
         str(lpar),
         vlan,
         _adapter_baselines(rows),
@@ -331,6 +396,7 @@ def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
         problems=tuple(problems),
         system_uuid=system_uuid,
         lost_system=lost_system,
+        lost=_lost_text(lost),
     )
 
 
@@ -342,8 +408,8 @@ def network_inputs_from_document(
         return None
     if _core_route(document.get("run"), subtasks):
         return _core_inputs(document, subtasks)
-    config, artifacts = document.get("config"), document.get("artifacts")
-    rows = document.get("results")
+    run, config = document.get("run"), document.get("config")
+    artifacts, rows = document.get("artifacts"), document.get("results")
     if not isinstance(rows, list):
         return None
     history = tuple(rows)
@@ -369,13 +435,18 @@ def network_inputs_from_document(
     system_uuid, lost_system = _approved_system(
         config if isinstance(config, dict) else {}, rows, core=False
     )
-    if (
-        network.SUBTASK not in subtasks
-        or not isinstance(config, dict)
-        or not isinstance(artifacts, dict)
-        or ((rest_reads or evidence) and not _named_scope(config))
-    ):
-        if mapping_reads or rest_reads or evidence:
+    problems = _lost_rows(run, rows, bool(system_uuid or lost_system))
+    adapters = _adapter_baselines(rows)
+    wrote = recorded_calls(document, {network.SUBTASK}, _NETWORK_WRITES)
+    ran = network.SUBTASK in subtasks
+    lost = _lost_names(document)
+    if not isinstance(artifacts, dict):
+        lost.append("artifacts")
+    if not ran:
+        lost.append("subtask 9 in run.subtasks")
+    if lost:
+        own = ran and (adapters or wrote or field(run, "group") == network.GROUP)
+        if mapping_reads or rest_reads or evidence or problems or own:
             return NetworkInputs(
                 "",
                 "",
@@ -386,11 +457,12 @@ def network_inputs_from_document(
                 mapping_reads=mapping_reads,
                 rest_reads=rest_reads,
                 native_reads=native_reads,
+                problems=tuple(problems),
                 system_uuid=system_uuid,
                 lost_system=lost_system,
+                lost=_lost_text(lost),
             )
         return None
-    adapters = _adapter_baselines(rows)
     # Any create row, whatever its status: a refused create can still have applied.
     created = any(
         isinstance(row, dict)
@@ -398,19 +470,27 @@ def network_inputs_from_document(
         and row.get("tool") == "hmc_create_virtual_network (create)"
         for row in rows
     )
-    vlan = artifacts.get("test_vlan_id") if created else None
-    if not (mapping_reads or rest_reads or adapters or evidence or vlan is not None):
+    saved = artifacts.get("test_vlan_id")
+    vlan = saved if type(saved) is int and (created or wrote or problems) else None
+    if wrote and not (created and vlan is not None):
+        what = "test VLAN" if created else "create row"
+        problems.append(
+            f"ST9 wrote, but the file lost its {what}, so the run's network may not "
+            "have been looked for: check by hand"
+        )
+    if not (mapping_reads or rest_reads or adapters or evidence or wrote or problems):
         return None
     return NetworkInputs(
         str(config.get("system_name")),
         str(config.get("lp3_name")),
-        vlan if isinstance(vlan, int) else None,
+        vlan,
         adapters,
         history,
         stages,
         mapping_reads,
         rest_reads,
         native_reads,
+        problems=tuple(problems),
         system_uuid=system_uuid,
         lost_system=lost_system,
     )
@@ -433,13 +513,8 @@ async def _wrong_system(call, inputs: NetworkInputs) -> str:
 async def _unchecked(call, inputs: NetworkInputs) -> list[str]:
     """Why nothing of this arm can be read on the HMC; empty when it can."""
     if not inputs.system_name:
-        kind = "mapping" if inputs.mapping_reads else "REST"
-        if not (inputs.mapping_reads or inputs.rest_reads):
-            kind = "label" if inputs.stages or not inputs.native_reads else "native"
-        problems = [*inputs.problems] or [f"Invalid ST9 {kind} result envelope"]
-        if not (inputs.system_uuid or inputs.lost_system):
-            return problems
-        wrong = inputs.lost_system or "the file lost its system or partition name"
+        problems = [*inputs.problems]
+        wrong = " and ".join(filter(None, (inputs.lost, inputs.lost_system)))
     else:
         problems, wrong = [*inputs.problems], await _wrong_system(call, inputs)
         if not wrong:
@@ -983,10 +1058,12 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
     if inputs.vlan is not None:
         prefix = f"{network.NAME_PREFIX}vlan{inputs.vlan}-"
         known = "" if inputs.core else ", which was unused before the run"
+        unknown = []
         for entry in data:
             resource = entry.get("Resource", entry) if isinstance(entry, dict) else {}
             vlan = resource.get("NetworkVLANID")
-            named = str(resource.get("NetworkName")).startswith(prefix)
+            name = resource.get("NetworkName")
+            named = str(name).startswith(prefix)
             if network.as_int(vlan) == inputs.vlan or (inputs.core and named):
                 findings.append(
                     Finding(
@@ -998,6 +1075,16 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
                         f"run's (its name starts {network.NAME_PREFIX})",
                     )
                 )
+            elif network.as_int(vlan) is None and (
+                named or not isinstance(name, str) or not name.strip()
+            ):
+                unknown.append(repr(field(entry, "UUID")))
+        if unknown:
+            raise StateUnreadable(
+                f"could not read the VLAN of virtual network {', '.join(unknown)}, which "
+                f"may be the run's on VLAN {inputs.vlan}: check it by hand",
+                findings,
+            )
     return findings
 
 
