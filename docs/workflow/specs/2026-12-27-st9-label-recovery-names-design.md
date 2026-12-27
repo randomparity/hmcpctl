@@ -16,8 +16,8 @@ inspect](2026-12-24-st9-group-label-steps-design.md#names-to-inspect). In short:
 - **C1:** if ST9 wrote a label, a group of another kind that holds `N` or `N-r` in the current
   listing gives exit 2.
 - **C2:** a later readback or the arm's warning also counts as evidence of a write. `N` comes from
-  the network rows, the warning or, without both, any later verified read. A printed port or
-  group name is cut after 32 characters.
+  the network rows, the warning or, without both, any later verified read. A printed port
+  name is cut after 32 characters.
 - **C3:** a label that the baseline shows is not `N` unless a network row or the warning says so.
   If the baseline is lost and ST9's comparison row says that the final read equals it, the final
   read stands in for it.

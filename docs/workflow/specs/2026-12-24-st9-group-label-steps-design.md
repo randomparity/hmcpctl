@@ -122,7 +122,7 @@ network rows or the warning.
 - **Exit 2 from a label check** names every target that no finding names, in one line. It also
   names any other port or group that differs between two verified reads, middle stages included.
 
-A port or group name is cut after 32 characters. The names are added only when another message
+A port name is cut after 32 characters. The names are added only when another message
 or a saved difference already gives exit 2, so they cannot change the exit code. They ask for
 inspection and suggest no repair. The messages about a failed step no longer repeat them.
 
@@ -171,7 +171,7 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
 - **Actor:** a damaged or hand-edited file, and an HMC trusted to authenticate.
 - **Control:** exact titles, types and values. Saved text is never run. Messages name the VIOS,
   the step from the table, the run's own port and groups, and any other port or group that
-  differs between two verified reads. No printed port or group name exceeds 32 characters.
+  differs between two verified reads. A port name is cut after 32 characters.
 - **Out of scope:** a file forged to look sound.
 
 ## Success

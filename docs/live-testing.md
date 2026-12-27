@@ -1049,8 +1049,9 @@ rename may change it, and only its name.
 When a label check gives exit 2, recovery names every port and group that ST9 may have
 changed, even if a read failed: either as a finding or in the line that ends in `ST9 may have
 changed them`. Inspect each one on the named VIOS against the private baseline. Some may turn
-out to be unchanged. If a results file lost its baseline, its network rows and its warning, the
-line can hold the label of an earlier run or miss a name. For such a file, or if that line
+out to be unchanged. A results file that lost or changed saved rows can leave a name out. If it lost
+its baseline, its network rows and its warning, the line can also hold the label of an earlier
+run. For such a file, or if that line
 is missing or says the VIOS is not verified, compare by hand the private baseline, the saved
 port and group reads, the final rows and the `network round trip` warning if there is one.
 
