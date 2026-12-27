@@ -67,6 +67,11 @@ _FILENAME_EXTENSIONS = frozenset(
     }
 )
 _ABSOLUTE_PATH_RE = re.compile(r"(?<![:\w])/(?:[^\s/]+/)*[^\s,;:'\")]+")
+#: The tail `/0` or `/1` of a slot element in a profile change, such as
+#: `io_slots-=2101001B//0` (#2606). The index is `DRC_INDEX_PATTERN`'s form.
+_SLOT_ELEMENT_TAIL_RE = re.compile(
+    r"(?<=io_slots[+-]=[0-9A-F]{8}/)/[01](?=[\s,'\"]|\Z)"
+)
 
 
 def _redact_hostname(match: re.Match[str]) -> str:
@@ -74,6 +79,15 @@ def _redact_hostname(match: re.Match[str]) -> str:
     if "." not in stem and extension.lower() in _FILENAME_EXTENSIONS:
         return match.group()
     return "<REDACTED-HOST>"
+
+
+def _redact_path(match: re.Match[str]) -> str:
+    slot = _SLOT_ELEMENT_TAIL_RE.match(match.string, match.start())
+    if slot is None:
+        return "<REDACTED-PATH>"
+    # The match can run on to a later slash: keep the delimiter, hide the rest.
+    rest = match.group()[2:]
+    return slot.group() + (f"{rest[0]}<REDACTED-PATH>" if rest else "")
 
 
 class _FailureRedactionLimit(Exception):
@@ -348,7 +362,7 @@ def redact_failure_data(data: Any) -> Any:
         value = _SECRET_VALUE_RE.sub(r"\g<name>\g<separator><REDACTED-SECRET>", value)
         value = _URL_USERINFO_RE.sub(r"\g<scheme><REDACTED-URL-USERINFO>@", value)
         value = _HOSTNAME_RE.sub(_redact_hostname, value)
-        return _ABSOLUTE_PATH_RE.sub("<REDACTED-PATH>", value)
+        return _ABSOLUTE_PATH_RE.sub(_redact_path, value)
 
     return finish(prepared)
 
