@@ -15,8 +15,10 @@ a different one. Results go to `test-results-network.json`.
 **This mutates a managed system.** Run `scripts/live_test_preflight.py
 --group network` first to see what it will touch.
 
-Takes no options: everything else about a run is configuration, and the
-runner itself is there for an invocation this does not cover.
+With --core it runs the Ethernet-only group after preflight --group network-core:
+the subtask 2 reads, then one network and one client network adapter on the VLAN and
+switch of LIVE_TEST_NETWORK_TARGET_JSON, which it requires. No storage adapter, label
+or refusal test runs. Recover test-results-network-core.json.
 """
 
 from __future__ import annotations
@@ -28,9 +30,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_test import runner
+from live_test.arms import network
 
-#: The one argument vector this wrapper dispatches.
-GROUP = "network"
+GROUP = network.GROUP
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,13 +43,19 @@ def main(argv: list[str] | None = None) -> int:
     the former. Calling `main` directly would run uncredentialled and write
     every arm's results over `test-results-round2.json`.
     """
-    # Parsed even though there are no options: without this, `--help` would be
-    # ignored and the wrapper would start mutating a managed system instead of
-    # explaining itself.
-    argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    ).parse_args(argv)
-    return runner._run_from_arguments(["--group", GROUP])
+    # `allow_abbrev=False`: a mistyped flag must not select the other route.
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--core", action="store_true", help="run the Ethernet-only group"
+    )
+    args = parser.parse_args(argv)
+    return runner._run_from_arguments(
+        ["--group", network.CORE_GROUP if args.core else GROUP]
+    )
 
 
 if __name__ == "__main__":

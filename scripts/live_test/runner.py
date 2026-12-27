@@ -22,7 +22,7 @@ Of those, `dedicated-core` alone also dispatches 29, the release's adapter reads
 Subtask 41 runs its release cycle in `lpar-power-core` and its provisioned one in `lpar-power`.
 ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75, ST76, ST77 and ST78 require named groups and are excluded from default and all selections.
 Subtasks 9, 11, 37, 38, 39, 40, 41, 42, 45, 46, 71, 72, 73 and 74 SKIP outside their
-own `network`, `users`, `vios-backup`, `pcm`, `lpar-config`, `storage` and
+own `network` (9 also in `network-core`), `users`, `vios-backup`, `pcm`, `lpar-config`, `storage` and
 `lpar-power`, `partition-profile-contract`, `partition-profiles`,
 `vmedia-media-change` and `provision-boot` groups (72 also in the
 `native-ubuntu-boot-started` and `native-rocky-boot-started` groups, and 42 also
@@ -78,7 +78,13 @@ from hmcpctl.server import TOOL_SECURITY, _gates, create_mcp
 from hmcpctl.server_tools.command import configure_arbitrary_command_tool
 from live_test import config as live_config
 from live_test import evidence, private_files, profile_evidence, scenario_validation
-from live_test.arms import dedicated_pcie, lpar_power, partition_profiles, vmedia
+from live_test.arms import (
+    dedicated_pcie,
+    lpar_power,
+    network,
+    partition_profiles,
+    vmedia,
+)
 from live_test.arms.accelerator_qos import exercise_accelerator_qos
 from live_test.arms.bare_cec import exercise_bare_cec
 from live_test.arms.connectivity import inventory_connectivity
@@ -776,8 +782,10 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     partition_profiles.CORE_GROUP: [46],
     "partition-profile-contract": [45],
     "users": [11],
-    # ST9 runs only here: its round trips need the operator's network authorization.
-    "network": [2, 9],
+    # ST9 runs only in these two: its round trips need the operator's network authorization.
+    network.GROUP: [2, 9],
+    # The release's Ethernet check alone (#2541): one network and one client adapter.
+    network.CORE_GROUP: list(network.CORE_TASKS),
     # Not in "all": the arm restores a VIOS's I/O configuration and needs its own
     # operator authorization (docs/live-testing.md).
     "vios-backup": [37],
@@ -885,6 +893,19 @@ def validate_iso_bind_selection(
         config.iso_bind_address()
 
 
+def validate_network_selection(config: LiveTestConfig, group: str | None) -> None:
+    """Require the approved target before the Ethernet-only group contacts the HMC."""
+    if group == network.CORE_GROUP:
+        network.core_target(
+            config.network_target_json, config.system_name, config.lp3_name
+        )
+
+
+def _skips_fail(group: str | None, rows: list[dict[str, Any]]) -> bool:
+    """Whether a run left out a step of a group that has no optional one."""
+    return group == network.CORE_GROUP and any(row["status"] == "SKIP" for row in rows)
+
+
 def _validate_private_results(
     tasks: list[int], group: str | None, results_path: str
 ) -> None:
@@ -938,6 +959,7 @@ def _core_selection(group: str | None, tasks: list[int], results_path: str) -> b
         ),
         lpar_power.CORE_GROUP: (lpar_power.CORE_RESULT, lpar_power.CORE_TASKS),
         vmedia.CORE_GROUP: (vmedia.CORE_RESULT, vmedia.CORE_TASKS),
+        network.CORE_GROUP: (network.CORE_RESULT, network.CORE_TASKS),
     }
     if dedicated_pcie.INVENTORY_SUBTASK in tasks and group != dedicated_pcie.CORE_GROUP:
         raise ValueError(
@@ -1112,6 +1134,7 @@ def _run_from_arguments(
             try:
                 config = LiveTestConfig.from_env_file()
                 validate_iso_bind_selection(config, arguments.subtask, arguments.group)
+                validate_network_selection(config, arguments.group)
                 # Validated here, beside the rest of the configuration: `evidence.emit_observations`
                 # runs after a completed hardware run, and an uncaught ValueError there
                 # would replace the run summary and failed-test listing with a traceback.
@@ -1343,6 +1366,7 @@ async def _execute_run(
 ) -> int:
     try:
         validate_iso_bind_selection(config, subtask_filter, group)
+        validate_network_selection(config, group)
         scenario_validation.validate_declared_outcomes(_SCENARIO_MODULES)
         validate_profile_settings(group, environment)
         repo_root = evidence.repository_root()
@@ -1592,6 +1616,6 @@ async def _execute_run(
     ):
         print(DISK_INCOMPLETE)
         return 1
-    if vmedia.incomplete(group, state.results):
+    if vmedia.incomplete(group, state.results) or _skips_fail(group, state.results):
         return 1
     return 1 if failed or stopped_early else 0

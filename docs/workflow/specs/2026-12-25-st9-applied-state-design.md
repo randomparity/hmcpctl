@@ -72,9 +72,10 @@ scenarios and assertion names stay: `duplicate-vlan-refused` for `network.create
 `unknown-uuid-refused` for `adapter.delete`. The matrix and its requirements do not change. The
 round trip's records no longer fail with a refusal test, so a run in which only a test failed can
 add positive history for the round trip. The test's own failed row stays in the matrix, and the
-release window's check refuses it. A separate `hardware_matrix.py qualify` refuses a failed row only
-for an operation its plan requires, so it can now accept a run in which only the duplicate test
-failed. That is accepted here. #2395 owns the release route.
+release window's check refuses it. A separate `hardware_matrix.py qualify` refuses a failed or
+skipped row for an operation its plan requires, and one that names no operation. The duplicate
+test's row names `network.create_network`, which no plan requires, so `qualify` can now accept a
+run in which only that test failed. That is accepted here. #2395 owns the release route.
 
 ## Recovery
 
