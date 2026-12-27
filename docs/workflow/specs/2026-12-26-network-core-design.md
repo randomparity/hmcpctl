@@ -38,20 +38,21 @@ reads no labels and no native adapter listing, unless the file holds rows of tho
 
 Exit 2 follows, with the checks still run where the file allows, when the file
 
-- has a group and subtasks that do not belong together. Subtasks 2 and 9 with any group other
-  than `network` count as this route;
+- has a group and subtasks that do not belong together. A `run` block with subtasks 2 and 9 and
+  a missing or other group than `network` counts as this route;
 - does not say whether the run completed, or finished without rows of both subtasks;
 - has a row that does not name its subtask or step, or a row of a step the route leaves out;
-- has no readable target for its own system and partition;
+- has no readable target for its own system and partition. Then only the adapter baseline is compared;
 - shows a write, but no saved client-adapter baseline.
 
 **The `refusal tests` row.** For the `network` group, recovery now checks this row whether or not
-label rows are saved. There must be one, unaltered. Either it directly follows the row that
-skipped the create, and there is no create reply. Or it directly follows the round trip's two
-result rows, and the create reply, the create result and the delete result agree that the round
-trip failed but left nothing. A file whose create result failed, and that goes on without this row
-or a stop, is reported too. Files from before #2506 never have the row. They are recognized by
-their duplicate test, which was part of the create result.
+label rows are saved. A file whose round trip passed or stopped must not have it. Where it is
+present it must be there once and unaltered, in one of two places. Either it directly follows the
+row that skipped the create, and there is no create reply. Or it directly follows the round trip's
+two result rows, and the create reply, the create result and the delete result agree that the
+create failed or had no effect and that nothing is left. It must be present when the create result
+failed and rows other than a stop follow. Files from before #2506 never have it. They are
+recognized by a duplicate VLAN call, or by an unmet duplicate assertion in the create result.
 
 ## Rejected
 
@@ -90,9 +91,13 @@ their duplicate test, which was part of the create result.
   writes above.
 - C2: without a target, or with one for another system or partition, nothing is sent. With a reading
   that differs, no write is sent.
-- C3: preflight's text, the reserved results name, and recovery of clean, interrupted and damaged
-  files, including one with a network or adapter left on the approved VLAN.
+- C3: preflight names the approved VLAN and switch and denies the other changes. The runner takes
+  only the reserved results name. Recovery exits 0 for a clean file, 1 for a network left on the
+  approved VLAN, and 2 for an interrupted file and for each kind of damage listed above. No message
+  about a clean or interrupted file names a storage, label or refusal step.
 - C4: one test for each damaged form of the row: subtask, note, data, count, position, and a create
   row that contradicts it.
-- C5: both sentences are corrected.
-- C6: the existing `network` tests and release-window tests pass unchanged.
+- C5: the ST9 applied-state spec says that `hardware_matrix.py qualify` also refuses a failed or
+  skipped row that names no operation. The guide promises the `refusal tests` row only for a round
+  trip that started, and says that an earlier refusal has its own row.
+- C6: the existing `network`, runner and release-window tests pass unchanged.
