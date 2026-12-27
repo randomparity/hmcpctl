@@ -464,6 +464,61 @@ def test_a_set_target_is_checked_for_each_selection_that_runs_st2(
     assert "SENTINEL" not in output
 
 
+def test_the_network_core_verdict_names_only_the_ethernet_changes(
+    workspace, monkeypatch, capsys
+):
+    """#2541. The approved network and one adapter, and nothing the full arm adds."""
+    (workspace / ".env").write_text(_env_text(**_TARGET))
+    _credentials(monkeypatch)
+    opened = _count_target_reads(monkeypatch)
+
+    assert preflight.main(["--group", "network-core", "--skip-hardware"]) == 0
+
+    output = capsys.readouterr().out
+    assert "network-core RUNNABLE" in output
+    changes = [line for line in output.splitlines() if "will mutate" in line]
+    assert len(changes) == 4
+    assert "sys-R1" in changes[0]
+    assert "approved VLAN 3500 of virtual switch 7 (created, then deleted)" in output
+    assert "no existing network is changed" in changes[1]
+    assert "partition guest-R1, only while Not Activated: one client" in changes[2]
+    assert changes[3].endswith(
+        "no storage adapter, label, duplicate network or unknown adapter is tried"
+    )
+    assert "network target NOT checked" in output and opened == []
+
+
+@pytest.mark.parametrize("skip", [True, False])
+@pytest.mark.parametrize("name", [None, "LIVE_TEST_SYSTEM_NAME", "LIVE_TEST_LPAR_NAME"])
+def test_network_core_needs_its_own_target(workspace, monkeypatch, capsys, name, skip):
+    """#2541. Refused before the HMC is read, as the runner refuses it."""
+    changed = {**_TARGET, name: "other-R2"} if name else {}
+    (workspace / ".env").write_text(_env_text(**changed))
+    _credentials(monkeypatch)
+    opened = _count_target_reads(monkeypatch)
+
+    async def forbidden(*_args):
+        raise AssertionError("preflight read the HMC")
+
+    monkeypatch.setattr(preflight, "_probe_environment", forbidden)
+    arguments = ["--group", "network-core", *(["--skip-hardware"] if skip else [])]
+
+    assert preflight.main(arguments) == 1
+
+    output = capsys.readouterr().out
+    assert "LIVE_TEST_NETWORK_TARGET_JSON" in output and opened == []
+    assert "the runner would not start" in output
+
+
+def test_preflight_of_every_arm_needs_no_network_target(workspace, monkeypatch, capsys):
+    (workspace / ".env").write_text(_env_text())
+    _credentials(monkeypatch)
+
+    assert preflight.main(["--skip-hardware"]) == 0
+
+    assert "  network-core SKIP     network-core needs the" in capsys.readouterr().out
+
+
 def test_the_repository_verdict_names_each_change_it_makes(
     workspace, monkeypatch, capsys
 ):
