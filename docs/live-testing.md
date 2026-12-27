@@ -1043,14 +1043,14 @@ rename may change it, and only its name.
   ST9 stopped early, its last, final and current reads must also agree on what is left: the
   label on the port, or this run's group, `hmcl-<8 hex>` with or without `-r`.
 - Anything else gives exit 2. That includes a missing, extra or contradictory row, a
-  write that the live runner rejected before sending it, and a failed write that left
-  nothing behind.
+  write that the live runner rejected before sending it, a failed write that left nothing
+  behind, and a group of another kind that now holds this run's group name.
 
 When a label check gives exit 2, recovery names every port and group that ST9 may have
 changed, even if a read failed: either as a finding or in the line that ends in `ST9 may have
 changed them`. Inspect each one on the named VIOS against the private baseline. Some may turn
-out to be unchanged. A results file that lost or changed saved rows can leave a name out, or
-add a port or group that carries the label of an earlier run. For such a file, or if that line
+out to be unchanged. If a results file lost its baseline, its network rows and its warning, the
+line can hold the label of an earlier run or miss a name. For such a file, or if that line
 is missing or says the VIOS is not verified, compare by hand the private baseline, the saved
 port and group reads, the final rows and the `network round trip` warning if there is one.
 
