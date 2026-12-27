@@ -2227,7 +2227,9 @@ def test_a_complete_route_file_needs_its_exact_rows(tmp_path, monkeypatch, group
         row for row in _disk_rows(other) if row["tool"].endswith(" (run disk)")
     )
 
+    assert storage_lifecycle.route_complete(group, saved["results"], None)
     for rows in changed_disk_rows(saved, foreign):
+        assert not storage_lifecycle.route_complete(group, rows, None)
         with pytest.raises(ValueError, match="Conflicting|Inconsistent"):
             st42_history.kind(path, saved | {"results": rows})
     swapped = saved | {"results": other["results"]}
