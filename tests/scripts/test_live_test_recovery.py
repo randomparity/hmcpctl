@@ -2031,7 +2031,36 @@ def test_a_group_procedure_never_passes_over_an_unusable_row(
         assert recovery.main(["--results", str(path), *flags.get(module, [])]) == code
         captured = capsys.readouterr()
         assert ("results row 2: " in captured.err) == (code == 2)
-        assert (captured.out == "") == (code == 2) or "OBSERVED: " in captured.out
+        attested = "CLEAN: " in captured.out or "PAGING clean" in captured.out
+        assert not (code == 2 and attested)
+
+
+def test_a_paging_difference_is_reported_beside_an_unusable_row(
+    tmp_path, monkeypatch, capsys
+):
+    from live_test.arms import paging_switchover
+
+    async def drifted(*_):
+        return {"status": "drift"}
+
+    monkeypatch.setattr(paging_switchover, "recover_document", drifted)
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    path = tmp_path / "results.json"
+    for subtask, code in ((66, 1), ("66", 2)):
+        run = {"subtasks": [66], "partial": False}
+        path.write_text(json.dumps({"run": run, "results": [_row(subtask, "x")]}))
+        assert recovery.main(["--results", str(path), "--paging-switchover"]) == code
+        assert "PAGING drift" in capsys.readouterr().out
+
+
+def test_the_guest_route_names_an_unusable_row(tmp_path, capsys):
+    path = tmp_path / "results.json"
+    run = {"subtasks": [39], "partial": False}
+    path.write_text(json.dumps({"run": run, "results": [_row(39.0, "x")]}))
+    args = ["--results", str(path), "--dlpar-sha256", "f" * 64]
+    assert recovery.main(args) == 2
+    captured = capsys.readouterr()
+    assert "results row 1: the subtask" in captured.err and "ST39 held" in captured.out
 
 
 @pytest.mark.parametrize("group", ["partition-profiles", "vg-lifecycle"])
@@ -2453,9 +2482,13 @@ def test_rows_without_a_dispatch_list_are_never_clean(
     run = {"group": None, "subtasks": [], "partial": False}
     row = {"subtask": task, "tool": "x", "status": "PASS"}
     path = tmp_path / "results.json"
-    path.write_text(json.dumps({"run": run, "results": [row]}))
-    assert recovery.main(["--results", str(path)]) == 2
-    assert "CLEAN" not in capsys.readouterr().out
+    for subtasks in ([], None, [task, "x"]):
+        run["subtasks"] = subtasks
+        path.write_text(json.dumps({"run": run, "results": [row]}))
+        assert recovery.main(["--results", str(path)]) == 2
+        captured = capsys.readouterr()
+        assert "CLEAN" not in captured.out
+        assert "results row 1: run.subtasks lists nothing" in "".join(captured)
 
 
 def test_an_arm_that_records_no_dispatch_keeps_its_exit_code(tmp_path, capsys):

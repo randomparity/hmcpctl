@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -277,24 +278,6 @@ def dispatched_subtasks(document: Any) -> list[int] | None:
     if not isinstance(subtasks, list) or any(type(n) is not int for n in subtasks):
         return None
     return subtasks
-
-
-def _undispatched_rows(document: dict[str, Any], subtasks: list[int]) -> str | None:
-    """Why no check can be chosen for a file whose runner rows have no dispatch list.
-
-    The runner numbers its rows. The activation-source arm labels them with text and
-    records no dispatch, so its files are not judged here.
-    """
-    rows = document.get("results")
-    if subtasks or not any(
-        isinstance(row, dict) and type(row.get("subtask")) is int
-        for row in (rows if isinstance(rows, list) else [])
-    ):
-        return None
-    return (
-        "the file has subtask rows but its run.subtasks is empty, so nothing chose the "
-        "checks; check the system by hand for what the subtasks in its rows can leave"
-    )
 
 
 async def check_run(
@@ -534,8 +517,6 @@ def _recover_generic_document(
     unread: list[str] = [storage_error] if storage_error else []
     if problem:
         unread.append(problem)
-    if message := _undispatched_rows(document, subtasks):
-        unread.append(message)
     saved = document
     if message := lpar_power_custody_problem(document, subtasks):
         unread.append(message)
@@ -697,6 +678,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.output or args.packet_sha256 or not args.dlpar_sha256:
             parser.error("supply only --results and --dlpar-sha256 for ST39")
         try:
+            guest = json.loads(args.results.read_text(encoding="utf-8"))
+            if isinstance(guest, dict) and procedures.report_rows(guest):
+                raise ValueError("A results row is unread")
             asyncio.run(
                 running_guest.recover(
                     args.dlpar_sha256, args.results, load_settings=_guest_settings

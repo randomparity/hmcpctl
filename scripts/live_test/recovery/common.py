@@ -100,7 +100,7 @@ def row_problem(document: dict[str, Any]) -> str:
     unexplained = [
         str(n)
         for n, row in numbered.items()
-        if explained and not is_damaged(row) and row["subtask"] not in explained
+        if not is_damaged(row) and row["subtask"] not in explained
     ]
     problems = []
     if unusable:

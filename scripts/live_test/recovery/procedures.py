@@ -43,18 +43,21 @@ def _paging_recovery(path: Path) -> int:
         if len(raw) > 1024 * 1024:
             raise ValueError("Paging recovery results exceed 1 MiB")
         document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_members)
-        if isinstance(document, dict) and report_rows(document):
-            return 2
+        unread = isinstance(document, dict) and report_rows(document)
         if not runner._bootstrap_config():
             raise ValueError("Paging recovery credentials unavailable")
         result = asyncio.run(paging_switchover.recover_document(HMCConfig(), document))
     except Exception as error:  # noqa: BLE001 - uncertain evidence never confirms recovery
         print(f"paging recovery unconfirmed: {type(error).__name__}", file=sys.stderr)
         return 2
+    # An unread row leaves a match unproven, but not a difference.
+    status = result["status"]
+    if unread and status == "clean":
+        status = "unverified"
     print(
-        f"PAGING {result['status']}: read-only original-baseline comparison; historical forward result unchanged"
+        f"PAGING {status}: read-only original-baseline comparison; historical forward result unchanged"
     )
-    return {"clean": 0, "drift": 1, "unverified": 2}[result["status"]]
+    return 2 if unread else {"clean": 0, "drift": 1, "unverified": 2}[status]
 
 
 def _statistics_recovery(path: Path) -> int:
