@@ -2235,7 +2235,7 @@ witnesses are unreadable, never clean. Other unsupported dispatched subtasks pri
 |---|---|
 | 0 | every dispatched subtask is witnessed and nothing is left behind in what was checked. A `NOT CHECKED` line names what was not |
 | 1 | something is stranded. Follow the reported recovery guidance after checking ownership |
-| 2 | some state could not be read, the run dispatched subtasks the check does not witness, the file has rows but an empty dispatch list, or the file does not confirm that the run completed (`run.partial` is not `false`), even when something is also stranded — **this is not clean** |
+| 2 | some state could not be read, the run dispatched subtasks the check does not witness, the file has rows but an empty dispatch list, a row names no subtask that the runner writes or one that the dispatch list does not explain, or the file does not confirm that the run completed (`run.partial` is not `false`), even when something is also stranded — **this is not clean** |
 
 For **SR-IOV**, use the original connection and live settings. Recovery
 matches the saved HMC identity and target before reading the logical port
@@ -2315,6 +2315,11 @@ To settle such a file by hand:
    deletes and its final comparison. If they are missing, treat the run as interrupted.
 3. Look on the system for what the table above lists for the file's subtasks, and
    record what you read. Do not add the marker to the file.
+
+A `NOT READ  results row N` line counts the file's rows from 1. The row's subtask is damaged, or
+`run.subtasks` lists nothing that writes such a row. Read the row in the file, find what its tool
+changes in the table above, and check that on the system by hand. An arm with its own recovery
+procedure prints this line too.
 
 An arm with its own recovery procedure prints its own messages instead of this report; follow that
 arm's section. `partition-profile-contract` settles an interrupted run from its journal, so its file

@@ -10,7 +10,7 @@ from typing import Any
 from hmcpctl.documents.lpar_io import DRC_INDEX_PATTERN
 from hmcpctl.documents.native_records import build_attribute_record
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_caller_token
-from hmcpctl.ssh.profiles import profile_io_slot_rows_command
+from hmcpctl.ssh.profiles import parse_profile_io_slots, profile_io_slot_rows_command
 from hmcpctl.ssh.transport import HMCCLIError
 from live_test.arms.dedicated_pcie import (
     _DEFAULT_DEDICATED_PROFILE,
@@ -85,6 +85,8 @@ _BY_HAND = "check the system by hand for a fixture partition or an assigned slot
 def _selected_a_slot(row: Any) -> bool:
     return not isinstance(row, dict) or (
         row.get("subtask") in _SLOT_PHASES
+        # The bare-CEC arm skips under 35 when it stops before it selects a slot.
+        or (row.get("subtask") == 35 and row.get("status") != "SKIP")
         # The arm records only PASS or SKIP; any other status may hide a selection.
         or (
             row.get("tool") == "dedicated slot selection"
@@ -93,17 +95,37 @@ def _selected_a_slot(row: Any) -> bool:
     )
 
 
-def _malformed(markers: dict[str, str]) -> list[str]:
+def _wrong_baseline(baseline: str | None) -> bool:
+    if baseline is None:
+        return False
+    try:
+        parse_profile_io_slots(baseline)
+    except HMCCLIError:
+        return True
+    return False
+
+
+def _malformed(markers: dict[str, str], config: Any) -> list[str]:
     """The markers whose text no slot run writes, so no check could match them."""
     marker = markers.get("pcie_run_marker", "")
     fixture = markers.get("pcie_fixture_lpar", "")
     slot = markers.get("pcie_drc_index", "")
+    settings = config if isinstance(config, dict) else {}
+    # The arm strips the prefix it reads, and stops before the slot without one.
+    prefix = str(settings.get("dedicated_pcie_lpar_prefix") or "").strip()
     return [
         name
         for name, wrong in (
             ("pcie_run_marker", marker and not _RUN_MARKER.fullmatch(marker)),
-            ("pcie_fixture_lpar", fixture and not fixture.endswith(marker)),
+            (
+                "pcie_fixture_lpar",
+                fixture and marker and fixture != f"{prefix}{marker}",
+            ),
             ("pcie_drc_index", slot and not DRC_INDEX_PATTERN.fullmatch(slot)),
+            (
+                "pcie_baseline_io_slots",
+                _wrong_baseline(markers.get("pcie_baseline_io_slots")),
+            ),
         )
         if wrong
     ]
@@ -141,7 +163,7 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
     }
     if wrong := [name for name, value in markers.items() if type(value) is not str]:
         return "; ".join([*(f"{name!r} is not text" for name in wrong), _BY_HAND])
-    if wrong := _malformed(markers):
+    if wrong := _malformed(markers, document.get("config")):
         return f"{' and '.join(wrong)} is not in the form a slot run writes; {_BY_HAND}"
     if not (
         core

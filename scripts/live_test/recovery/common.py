@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 
@@ -43,27 +44,77 @@ class StateUnreadable(RuntimeError):
 #: The HMC refuses `rmsyscfg` on a partition outside this state; a survivor
 #: found in any other state needs a shutdown first (#950).
 NOT_ACTIVATED = "Not Activated"
+#: The labels `system_profile_activation_source` gives its rows.
+_SOURCE_ROW = re.compile(r"source-(calibration|negative-[0-9]+)")
+
+
+@cache
+def _known_subtasks() -> frozenset[int]:
+    """Every number the live runner puts in a row."""
+    # Imported here because the runner's arms import this module.
+    from live_test import runner, st42_history
+
+    return frozenset(runner.SUBTASKS).union(*st42_history.CHILD_ROWS.values())
 
 
 def is_damaged(row: Any) -> bool:
     """Whether a saved row cannot say which subtask wrote it."""
-    return isinstance(row, dict) and isinstance(row.get("subtask"), (list, dict))
+    subtask = row.get("subtask") if isinstance(row, dict) else None
+    return type(subtask) is not int or subtask not in _known_subtasks()
 
 
-def damaged_rows(document: dict[str, Any]) -> str:
-    """A message naming the rows whose subtask is a list or an object, if any."""
-    rows = document.get("results")
-    damaged = [
-        str(index)
-        for index, row in enumerate(rows if isinstance(rows, list) else [], start=1)
-        if is_damaged(row)
+def _is_source_row(row: Any) -> bool:
+    label = row.get("subtask") if isinstance(row, dict) else None
+    return isinstance(label, str) and bool(_SOURCE_ROW.fullmatch(label))
+
+
+def _explained(tasks: Any) -> set[int]:
+    """The row numbers that a dispatch list accounts for; none for an unreadable list."""
+    from live_test.st42_history import CHILD_ROWS
+
+    if not isinstance(tasks, list) or any(type(task) is not int for task in tasks):
+        return set()
+    return set(tasks).union(*(CHILD_ROWS.get(task, ()) for task in tasks))
+
+
+def _is_source_file(run: dict[str, Any]) -> bool:
+    """Whether the one arm that labels its rows with text, and dispatches nothing, ran."""
+    from live_test.arms.system_profile_activation_source import GROUP
+
+    return run.get("group") == GROUP and run.get("subtasks") == []
+
+
+def row_problem(document: dict[str, Any]) -> str:
+    """Name by position the rows no check can be trusted to have covered, if any.
+
+    A row is unusable when its subtask is not a number the runner writes, and
+    unexplained when the dispatch list holds nothing that writes it.
+    """
+    run, rows = document.get("run"), document.get("results")
+    run = run if isinstance(run, dict) else {}
+    numbered = dict(enumerate(rows if isinstance(rows, list) else [], start=1))
+    if _is_source_file(run):
+        numbered = {n: row for n, row in numbered.items() if not _is_source_row(row)}
+    explained = _explained(run.get("subtasks"))
+    unusable = [str(n) for n, row in numbered.items() if is_damaged(row)]
+    unexplained = [
+        str(n)
+        for n, row in numbered.items()
+        if explained and not is_damaged(row) and row["subtask"] not in explained
     ]
-    if not damaged:
-        return ""
-    return (
-        f"results row {', '.join(damaged)}: the subtask is a list or an object, so what "
-        "that step changed is unknown; check it by hand"
-    )
+    problems = []
+    if unusable:
+        problems.append(
+            f"results row {', '.join(unusable)}: the subtask is not a number that the live "
+            "runner writes, so what that step changed is unknown; check the system by hand"
+        )
+    if unexplained:
+        problems.append(
+            f"results row {', '.join(unexplained)}: run.subtasks lists nothing that writes "
+            "this row, so its check may not have run; check the system by hand for what "
+            "its subtask can leave"
+        )
+    return "; ".join(problems)
 
 
 def recorded_calls(
@@ -73,16 +124,14 @@ def recorded_calls(
 
     A row's label opens with the tool it called. A `SKIP` row is a call never
     made, or one answered with a declared expected outcome, which by declaration
-    changed nothing. Raises `ValueError` for a row that cannot say whose call it is.
+    changed nothing. `row_problem` reports the rows skipped here as damaged.
     """
-    if damage := damaged_rows(document):
-        raise ValueError(damage)
     rows = document.get("results")
     return [
         row
         for row in (rows if isinstance(rows, list) else [])
-        if isinstance(row, dict)
-        and row.get("subtask") in subtasks
+        if not is_damaged(row)
+        and row["subtask"] in subtasks
         and row.get("status") != "SKIP"
         and str(row.get("tool", "")).split(" ", 1)[0] in tools
     ]

@@ -114,6 +114,7 @@ from live_test.recovery.common import (
     Finding,
     NotChecked,
     StateUnreadable,
+    row_problem,
 )
 from live_test.recovery.memory import (
     check_creation_memory,
@@ -503,6 +504,7 @@ def _st42_verdict(document, results_path, custody_error=None):
             return _recover_generic_document(
                 document, results_path, storage_error=message
             )
+        procedures.report_rows(document)
         return 2
     except Exception as exc:  # noqa: BLE001 - unknown remote errors cannot establish restoration
         print(
@@ -519,16 +521,19 @@ def _recover_generic_document(
     document: dict[str, Any], results_path: Path, *, skip_st42=False, storage_error=None
 ) -> int:
     subtasks = dispatched_subtasks(document)
+    problem = row_problem(document)
     if subtasks is None:
-        print(
-            f"ERROR: {results_path} records no run.subtasks, so what the run "
+        _stop(
+            f"{results_path} records no run.subtasks, so what the run "
             "changed is unknown; check the system by hand",
-            file=sys.stderr,
+            [problem] if problem else [],
         )
         if storage_error:
             return _recover_pending_group(document, storage_error)
         return 2
     unread: list[str] = [storage_error] if storage_error else []
+    if problem:
+        unread.append(problem)
     if message := _undispatched_rows(document, subtasks):
         unread.append(message)
     saved = document
@@ -603,11 +608,11 @@ def _recover_generic_document(
             partition = None
     vios = vios_backup_inputs_from_document(document, subtasks)
     network_inputs = network_inputs_from_document(document, subtasks)
+    lpar_config_inputs = None
     try:
         lpar_config_inputs = lpar_config_inputs_from_document(document, subtasks)
     except ValueError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
-        return 2
+        unread.append(str(error))
     lpar_power_inputs = lpar_power_inputs_from_document(document, subtasks)
     boot_media = provision_boot_media_inputs_from_document(document, subtasks)
     reconfigure_inputs = lpar_reconfigure_inputs_from_document(document, subtasks)
@@ -647,26 +652,31 @@ def _recover_generic_document(
     return _finish_generic_recovery(document, checks, unwitnessed, unread, users=users)
 
 
+def _stop(message: str, unread: list[str]) -> int:
+    """Report why recovery stops here, with what it already could not read."""
+    print(f"ERROR: {message}", file=sys.stderr)
+    for item in unread:
+        print(f"NOT READ  {item}", file=sys.stderr)
+    return 2
+
+
 def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     findings: list[Finding] = []
     sriov_selected = sriov.applies(document, dispatched_subtasks(document) or [])
     if users or checks or sriov_selected:
         if not (connection := runner._bootstrap_config()):
-            print("ERROR: no HMC credentials; cannot check the system", file=sys.stderr)
-            return 2
+            return _stop("no HMC credentials; cannot check the system", unread)
         if sriov_selected:
             checks = (*checks, (sriov.check_sriov, (document, connection)))
         try:
             findings = asyncio.run(_run_checks(checks, users=users))
         except MutatingCallRefused as refused:
-            print(f"ERROR: refused a mutating call: {refused}", file=sys.stderr)
-            return 2
+            return _stop(f"refused a mutating call: {refused}", unread)
         except StateUnreadable as unreadable:
             findings = unreadable.findings
             unread.append(str(unreadable))
         except Exception as error:  # noqa: BLE001 - an unreadable system is not a clean one
-            print(f"ERROR: could not read the managed system: {error}", file=sys.stderr)
-            return 2
+            return _stop(f"could not read the managed system: {error}", unread)
 
     reporting.report(document, findings, unwitnessed, unread)
     if unread or unwitnessed or reporting.is_partial(document):
@@ -726,6 +736,8 @@ def main(argv: list[str] | None = None) -> int:
     if "dlpar_attempt" in document:
         parser.error("ST39 running guest recovery requires --dlpar-sha256")
     if profile_evidence.selected(args.results, document):
+        if procedures.report_rows(document):
+            return 2
         if (
             custody_error
             or st42_history.core_selection(args.results, document)
