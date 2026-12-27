@@ -18,7 +18,14 @@ from typing import Any
 import hardware_history as history
 from capability_evidence import registry, schema
 from live_test import profile_evidence
-from live_test.arms import dedicated_pcie, lpar_power, running_guest, storage, vmedia
+from live_test.arms import (
+    dedicated_pcie,
+    lpar_power,
+    network,
+    running_guest,
+    storage,
+    vmedia,
+)
 from live_test.arms import partition_profiles as profiles
 from live_test.arms import storage_lifecycle as disks
 from live_test.inventory import ROUND2_CORE
@@ -829,6 +836,123 @@ def _validate_core_media(value):
     )
 
 
+#: Every ST2 proof of the Ethernet route in order. An empty listing proves nothing, so
+#: each but the switches may be absent.
+_NETWORK_READS = (
+    ("hmc_list_virtual_switches", "network.list_switches", "switch-ids-integral"),
+    ("hmc_list_virtual_networks", "network.list_networks", "vlan-ids-in-range"),
+    ("hmc_list_network_bridges", "network.list_bridges", "bridge-entries-identified"),
+    ("hmc_list_sea_adapters", "network.list_sea", "eth-rows-parsed"),
+    ("hmc_list_fc_ports", "network.list_fc_ports", "fc-rows-parsed"),
+    (
+        "hmc_list_vios_fc_port_labels",
+        "vios_label.list_fc_ports",
+        "fc-port-rows-parsed",
+    ),
+    (
+        "hmc_list_vios_vfc_group_labels",
+        "vios_label.list_vfc_groups",
+        "group-rows-parsed",
+    ),
+    ("hmc_list_adapters", "adapter.list", "adapter-entries-identified"),
+)
+#: Every ST9 proof of the Ethernet route in order, with all the assertions it can hold.
+_NETWORK_PROOFS = (
+    (
+        "hmc_add_network_adapter",
+        "adapter.add_network",
+        "st9-client-network-adapter",
+        {"adapter-added", "pvid-matches"},
+    ),
+    (
+        "hmc_delete_adapter",
+        "adapter.delete",
+        "st9-client-network-adapter",
+        {"delete-accepted", "adapters-equal-baseline"},
+    ),
+    (
+        "hmc_create_virtual_network",
+        "network.create_network",
+        "st9-virtual-network-round-trip",
+        {"create-accepted", "network-listed"},
+    ),
+    (
+        "hmc_delete_virtual_network",
+        "network.delete_network",
+        "st9-virtual-network-round-trip",
+        {"delete-accepted", "networks-equal-baseline"},
+    ),
+)
+#: The operations of each subtask's rows. A row that sums up a check names none.
+_NETWORK_STEPS = [
+    (
+        2,
+        (
+            "network.list_switches network.list_networks network.list_bridges "
+            "network.list_sea network.list_fc_ports vios_label.list_fc_ports "
+            "vios_label.list_vfc_groups adapter.list adapter.list adapter.list "
+            "adapter.list adapter.list console.info system.get command.run lpar.get "
+            "lpar.list vios.list network.list_switches network.list_networks None"
+        ),
+    ),
+    (
+        9,
+        (
+            "command.run system.get lpar.get network.list_networks "
+            "network.list_switches vios.list adapter.list console.info lpar.list "
+            "network.list_switches network.create_network network.list_networks "
+            "network.list_switches adapter.add_network adapter.list command.run "
+            "lpar.get adapter.list adapter.delete adapter.list command.run lpar.get "
+            "adapter.add_network adapter.delete network.list_networks "
+            "network.delete_network network.list_networks network.create_network "
+            "network.delete_network network.list_networks None adapter.list None"
+        ),
+    ),
+]
+
+
+def _validate_core_network(value):
+    from live_test import runner
+
+    proofs = [
+        (network.INVENTORY_SUBTASK, tool, operation, "not-required")
+        + (network.INVENTORY_SCENARIO, {assertion})
+        for tool, operation, assertion in _NETWORK_READS
+    ] + [
+        (network.SUBTASK, tool, operation, "passed", scenario, assertions)
+        for tool, operation, scenario, assertions in _NETWORK_PROOFS
+    ]
+    expected = [
+        {
+            "operation": operation,
+            "id": runner._observation_id(task, tool),
+            "scenario": scenario,
+            "result": "passed",
+            "cleanup": cleanup,
+            "assertions": assertions,
+        }
+        for task, tool, operation, cleanup, scenario, assertions in proofs
+    ]
+    observed = [
+        {key: row[key] for key in expected[0]} | {"assertions": set(row["assertions"])}
+        for row in value["observations"]
+    ]
+    steps = [
+        (task, " ".join(str(row["operation"]) for row in rows))
+        for task, rows in itertools.groupby(
+            value["outcomes"], key=lambda row: row["subtask"]
+        )
+    ]
+    optional = expected[1 : len(_NETWORK_READS)]
+    require(
+        all(row["status"] == "PASS" for row in value["outcomes"])
+        and steps == _NETWORK_STEPS
+        and observed
+        == [row for row in expected if row in observed or row not in optional],
+        "incomplete network-core route: a required step failed or was skipped",
+    )
+
+
 def validate_matrix(document: object) -> dict[str, Any]:
     value = fields(
         document,
@@ -929,6 +1053,8 @@ def validate_matrix(document: object) -> dict[str, Any]:
         _validate_core_power(value)
     if value["group"] == vmedia.CORE_GROUP:
         _validate_core_media(value)
+    if value["group"] == network.CORE_GROUP:
+        _validate_core_network(value)
     return value
 
 
@@ -1164,10 +1290,14 @@ def qualify(
             not in (vmedia.GROUP, vmedia.REPOSITORY_GROUP, vmedia.BOOT_GROUP),
             f"{value['group']} cannot qualify a release",
         )
+        require(
+            value["group"] != network.GROUP, "full network cannot qualify a release"
+        )
         arm = {
             ROUND2_CORE: "round2",
             lpar_power.CORE_GROUP: lpar_power.GROUP,
             vmedia.CORE_GROUP: vmedia.GROUP,
+            network.CORE_GROUP: network.GROUP,
             disks.CORE_GROUP: "storage",
             dedicated_pcie.CORE_GROUP: "dedicated",
             profiles.CORE_GROUP: profiles.GROUP,
@@ -1583,6 +1713,37 @@ def _applied_clients(document):
     )
 
 
+def _check_core_network(document, projected):
+    """Check what the matrix leaves out: the approved target and the empty listings."""
+    try:
+        target = network.saved_target(document)
+        held = document["artifacts"]
+        clean = (
+            held["test_vlan_id"] == target.vlan_id
+            and held["test_vswitch_id"] == target.switch_id
+            and held["test_network_uuid"] is None
+        )
+        empty = [
+            row["tool"].split(" (")[0]
+            for row in document["results"]
+            if row["subtask"] == network.INVENTORY_SUBTASK
+            and row["tool"].endswith(" (empty)")
+            and row["data"] == []
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        # The refusal can name private values, so it is not chained.
+        raise MatrixError(
+            "network-core results do not show their approved target"
+        ) from None
+    require(clean, "network-core names another VLAN or switch, or left a test network")
+    proved = {row["operation"] for row in projected if row["id"].startswith("st2-")}
+    require(
+        empty
+        == [tool for tool, operation, _ in _NETWORK_READS if operation not in proved],
+        "network-core has a listing that is neither proved nor empty",
+    )
+
+
 def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     from live_test import runner, st42_history
 
@@ -1662,6 +1823,8 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
             or any(row.get("tool") == "hmc_list_optical_media (empty)" for row in rows),
             "vmedia-core lacks its baseline media listing",
         )
+    if run["group"] == network.CORE_GROUP:
+        _check_core_network(document, projected)
     if run["group"] == "lpar-config":
         _project_guest_recovery(results, document, observations, projected)
     outcomes = []

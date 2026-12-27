@@ -189,38 +189,95 @@ def test_timeout_is_reported_apart_from_a_gate_failure(window, monkeypatch):
         invoke(window, "--dry-run")
 
 
-def test_network_target_keeps_a_release_window_closed(window):
-    root, claims, _, _ = window
-    settings = root / ".env"
-    plain = settings.read_text()
+def _approve_network(settings, **changes) -> str:
+    """Set a target for the configured system and partition; return its whole text."""
+    lines = settings.read_text().splitlines()
+    values = dict(line.split("=", 1) for line in lines if line[:1].isalpha())
     target = {
         "hmc_uuid": "00000000-0000-4000-8000-000000000001",
-        "system_name": "private-system",
+        "system_name": values["LIVE_TEST_SYSTEM_NAME"],
         "system_uuid": "00000000-0000-4000-8000-000000000002",
-        "partition_name": "private-partition",
+        "partition_name": values["LIVE_TEST_LPAR_NAME"],
         "partition_uuid": "00000000-0000-4000-8000-000000000003",
         "switch_id": 0,
         "vlan_id": 3150,
-    }
-    setting = f"LIVE_TEST_NETWORK_TARGET_JSON='{json.dumps(target)}'\n"
+    } | changes
+    text = json.dumps(target, separators=(",", ":"))
+    setting = "LIVE_TEST_NETWORK_TARGET_JSON="
+    kept = [line for line in lines if not line.startswith(setting)]
+    settings.write_text("\n".join([*kept, f"{setting}'{text}'"]) + "\n")
+    return text
 
-    def run(arms, text):
-        plan = json.loads(claims.read_text()) | {"arms": arms}
-        claims.write_text(json.dumps(plan))
-        settings.write_text(text)
-        return invoke(window, "--dry-run")
 
-    refused = run(["round2", "network"], plain + setting)
-    assert (refused.returncode, refused.stdout) == (2, "")
-    assert "Remove LIVE_TEST_NETWORK_TARGET_JSON" in refused.stderr
-    assert "private" not in refused.stderr
-    accepted = run(["round2", "network"], plain)
-    assert accepted.returncode == 0, accepted.stderr
-    without_arm = run(["round2"], plain)
-    assert without_arm.returncode == 0, without_arm.stderr
-    with_setting = run(["round2"], plain + setting)
-    assert with_setting.returncode == 0, with_setting.stderr
-    assert json.loads(with_setting.stdout) == json.loads(without_arm.stdout)
+@pytest.fixture
+def network_window(window, monkeypatch):
+    """A window that selects only the network arm, without a target yet."""
+    root, claims, _, env = window
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.chdir(root)
+    claims.write_text(
+        json.dumps(json.loads(claims.read_text()) | {"arms": ["network"]})
+    )
+    return window
+
+
+def test_a_network_window_needs_the_approved_target(network_window):
+    root, *_ = network_window
+
+    for changes in (None, {"system_name": "private"}, {"partition_name": "private"}):
+        if changes:
+            _approve_network(root / ".env", **changes)
+        refused = invoke(network_window, "--dry-run")
+
+        assert (refused.returncode, refused.stdout) == (2, "")
+        assert "LIVE_TEST_NETWORK_TARGET_JSON" in refused.stderr
+        assert "private" not in refused.stderr
+
+
+def test_the_network_window_runs_the_core_route_on_the_authorized_target(
+    network_window, monkeypatch
+):
+    from argparse import Namespace
+
+    import run_release_window as command
+
+    root, claims, output, _ = network_window
+    text = _approve_network(root / ".env")
+    prepared = command.prepare(Namespace(plan=claims))
+    boundary = prepared["authorization"]["mutation_boundary"]["network"]
+    assert f"approved network target {text}" in boundary
+    assert "approved VLAN 3150 of virtual switch 0" in str(boundary)
+    assert "no storage adapter, label" in str(boundary)
+
+    execution = command.Execution(root, output)
+    calls = []
+
+    def run(label, arguments, *, recovery=False):
+        calls.append((arguments, recovery))
+        return label != "network-arm"
+
+    monkeypatch.setattr(execution, "run", run)
+    assert command._attempt("network", prepared, execution) is None
+    result = root / "test-results-network-core.json"
+    core = [
+        (["scripts/live_test_preflight.py", "--group", "network-core"], False),
+        (["scripts/live_network.py", "--core"], False),
+        (["scripts/live_test_recovery.py", "--results", result], True),
+    ]
+    assert calls == core
+
+    # Another target after the approval; the first is a part of the approved text.
+    for changes in ({"vlan_id": 315}, {"switch_id": 1}):
+        calls.clear()
+        _approve_network(root / ".env", **changes)
+        with pytest.raises(command.WindowError, match="fresh authorization"):
+            command._attempt("network", prepared, execution)
+        assert calls == core[:1]
+
+    result.write_text("{}")
+    with pytest.raises(command.WindowError, match="prior"):
+        command.prepare(Namespace(plan=claims))
 
 
 def _iso(settings, path) -> None:
@@ -240,6 +297,7 @@ def test_st9_release_order(window):
         settings.read_text() + "LIVE_TEST_DEDICATED_PCIE_SYSTEM_NAME=system1\n"
         "LIVE_TEST_DEDICATED_PCIE_LPAR_PREFIX=fixture\n"
     )
+    _approve_network(settings)
     _iso(settings, claims.with_name("live.iso"))
     assert invoke(window, "--dry-run").returncode == 2  # The media arm needs its ISO.
     claims.with_name("live.iso").write_bytes(b"iso")
@@ -1608,6 +1666,7 @@ def test_dlpar_release_authorization_and_drift(window, tmp_path, monkeypatch):
         settings.read_text().replace("example-lt-609-system", "sys-R1")
         + f"LIVE_TEST_DLPAR_FIXTURE={path}\n"
     )
+    _approve_network(settings)
     _iso(settings, claims.with_name("live.iso"))
     claims.with_name("live.iso").write_bytes(b"iso")
     reviewed = command.prepare(Namespace(plan=claims))
@@ -1770,7 +1829,7 @@ def test_group_proof(tmp_path, monkeypatch, fault):
         "root": tmp_path,
         "systems": [],
         "plan_path": tmp_path / "plan",
-        "authorization": {"arms": ["round2", "network"], "candidate": candidate},
+        "authorization": {"arms": ["round2", "sriov"], "candidate": candidate},
     }
     monkeypatch.setattr(
         command, "git", lambda _, *args: candidate if args[0] == "rev-parse" else ""
@@ -1788,7 +1847,7 @@ def test_group_proof(tmp_path, monkeypatch, fault):
         if label.endswith("-arm"):
             arm = command._release_group(label.removesuffix("-arm"))
             path = tmp_path / f"test-results-{arm}.json"
-            if fault == "later" and arm == "network":
+            if fault == "later" and arm == "sriov":
                 path.write_text("failed partial")
                 return False
             _write_group_report(path, arm, candidate, fault)
@@ -1800,7 +1859,7 @@ def test_group_proof(tmp_path, monkeypatch, fault):
             result.write_text("{}")
         if label == "round2-recovery" and fault == "unsafe":
             return False
-        if label == "network-recovery" and fault == "later":
+        if label == "sriov-recovery" and fault == "later":
             return False
         return label not in {f"round2-{fault}", f"baseline-0-round2-{fault}"}
 
@@ -1820,7 +1879,7 @@ def test_group_proof(tmp_path, monkeypatch, fault):
                 tmp_path / "test-results-round2-core-observations.json"
             ).read_bytes()
     if fault in ("ok", "later"):
-        arms = ["round2"] if fault == "later" else ["round2", "network"]
+        arms = ["round2"] if fault == "later" else ["round2", "sriov"]
         assert comparisons == [
             (output / "baseline-0-before.json", output / f"baseline-0-{arm}-after.json")
             for arm in arms
@@ -1829,12 +1888,12 @@ def test_group_proof(tmp_path, monkeypatch, fault):
         assert (
             events.index("baseline-0-round2-compare")
             < events.index("round2-matrix")
-            < events.index("network-preflight")
+            < events.index("sriov-preflight")
         )
     else:
-        assert "network-preflight" not in events
+        assert "sriov-preflight" not in events
     if fault == "later":
-        assert (output / "network-results.json").read_text() == "failed partial"
+        assert (output / "sriov-results.json").read_text() == "failed partial"
     if fault == "cancel":
         assert events[-1] == "round2-matrix"
     if fault == "unsafe":
