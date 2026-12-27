@@ -441,10 +441,14 @@ async def _unchecked(call, inputs: NetworkInputs) -> list[str]:
 
 async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
     """A network on the test VLAN, adapters and labels off ST9's baselines."""
+    saved = [_recorded_mapping(row) for row in inputs.mapping_reads]
+    if saved and inputs.mapping_reads[0]["tool"] != network_mappings.BASELINE:
+        saved[0] = None
     if problems := await _unchecked(call, inputs):
         problems.extend(_saved_native(inputs, {}))
         network_labels.unverified(inputs, problems)
-        raise StateUnreadable("; ".join(problems))
+        drift = [_MAPPING_DRIFT] if inputs.system_name and _drifted(saved) else []
+        raise StateUnreadable("; ".join(problems), drift)
     listing = _scsi_listing(inputs.system_name)
     scsi_replies: list[tuple[str, Any]] = []
 
@@ -466,9 +470,6 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         unreadable.append(problem)
     read: Read = {}
     owners = await _compare_adapters(call, inputs, findings, unreadable, read)
-    saved = [_recorded_mapping(row) for row in inputs.mapping_reads]
-    if saved and inputs.mapping_reads[0]["tool"] != network_mappings.BASELINE:
-        saved[0] = None
     mapping = None
     try:
         mapping = await _check_mappings(saved, findings, unreadable)
@@ -1002,6 +1003,19 @@ def _recorded_mapping(row: dict) -> dict | None:
     return network_mappings.recorded(row.get("data"))
 
 
+_MAPPING_DRIFT = Finding(
+    "vSCSI mappings off baseline",
+    "The current or recorded ST9 mapping inventory differs from its baseline.",
+    "Inspect the serving VIOS and client mappings before retrying.",
+)
+
+
+def _drifted(saved: list[dict | None]) -> bool:
+    """Whether a saved mapping inventory differs from the saved baseline."""
+    before, *later = saved or [None]
+    return before is not None and any(item not in (None, before) for item in later)
+
+
 async def _check_mappings(
     saved: list[dict | None], found: list[Finding], unreadable: list[str]
 ) -> dict | None:
@@ -1010,13 +1024,8 @@ async def _check_mappings(
     before = saved[0]
     if before is None:
         raise StateUnreadable("ST9 mapping baseline unavailable", found)
-    drift = Finding(
-        "vSCSI mappings off baseline",
-        "The current or recorded ST9 mapping inventory differs from its baseline.",
-        "Inspect the serving VIOS and client mappings before retrying.",
-    )
-    if any(item is not None and item != before for item in saved):
-        found.append(drift)
+    if _drifted(saved):
+        found.append(_MAPPING_DRIFT)
     try:
         current = await network_mappings.read(
             before["system"],
@@ -1027,8 +1036,8 @@ async def _check_mappings(
         )
     except (ValueError, KeyError, HMCError, OSError) as error:
         raise StateUnreadable("Cannot verify ST9 mapping inventory", found) from error
-    if current != before and drift not in found:
-        found.append(drift)
+    if current != before and _MAPPING_DRIFT not in found:
+        found.append(_MAPPING_DRIFT)
     if None in saved:
         unreadable.append("ST9 mapping observation failed")
     return current
