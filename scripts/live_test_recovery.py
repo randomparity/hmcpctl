@@ -586,7 +586,11 @@ def _recover_generic_document(
         )
         if not partition.applies:
             partition = None
-    vios = vios_backup_inputs_from_document(document, subtasks)
+    vios = None
+    try:
+        vios = vios_backup_inputs_from_document(document, subtasks)
+    except ValueError as error:
+        unread.append(str(error))
     network_inputs = network_inputs_from_document(document, subtasks)
     lpar_config_inputs = None
     try:
@@ -676,9 +680,14 @@ def _guest_rows_unread(path: Path) -> bool:
 
     try:
         document = read_result(path)
-    except (OSError, ValueError, RecursionError):
-        return False  # The recovery itself refuses a file it cannot read.
-    return isinstance(document, dict) and procedures.report_rows(document)
+    except (OSError, ValueError, RecursionError) as error:
+        document, reason = None, f"cannot be read ({type(error).__name__})"
+    else:
+        reason = "is not a result document"
+    if isinstance(document, dict):
+        return procedures.report_rows(document)
+    print(f"NOT READ  the results file {reason}, so no row was judged", file=sys.stderr)
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1276,6 +1276,34 @@ def test_recovery_entry_requires_explicit_digest(guest, monkeypatch):
     assert live_test_recovery.main([*args, "--dlpar-sha256", g.digest]) == 0
 
 
+@pytest.mark.parametrize("fault", ["unreadable", "not an object"])
+def test_a_failed_second_read_is_reported(guest, monkeypatch, capsys, fault):
+    import asyncio
+
+    from live_test import st42_history
+
+    g = guest
+    asyncio.run(g.preflight())
+    assert asyncio.run(g.run()) == 0
+    monkeypatch.setattr(config.LiveTestConfig, "from_env_file", lambda: g.config)
+    monkeypatch.setattr(runner, "_bootstrap_config", lambda: g.hmc)
+
+    def read(_path):
+        if fault == "unreadable":
+            raise OSError("gone")
+        return []
+
+    monkeypatch.setattr(st42_history, "read_result", read)
+    args = ["--results", str(g.results), "--dlpar-sha256", g.digest]
+
+    assert live_test_recovery.main(args) == 2
+
+    printed = capsys.readouterr()
+    assert "NOT READ  the results file" in printed.err
+    assert "recovery passed" not in printed.out
+    assert g.receipt.exists()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["guest", "malformed", "wrong-name", "wrong-id"])
 async def test_scratch_reply_cannot_alias_guest(guest, fault):
