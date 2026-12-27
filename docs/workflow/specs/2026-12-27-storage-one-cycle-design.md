@@ -26,8 +26,9 @@ of a complete run. The runner, the matrix and the ST42 history check read that t
 read, so a release run also proves that nothing changed after the last delete. The final comparison
 keeps those checks: volumes, mappings, adapters and free space against the baseline, the private
 second look at the mappings and volumes, and the client read. It uses the read-back that ends the
-attach cycle, so its rows are labelled `post-cleanup`. A difference records a
-`MANUAL RECOVERY REQUIRED` row, saves the disk name again and fails the run.
+attach cycle, so its rows are labelled `post-cleanup`. A difference in the volumes, mappings,
+adapters or free space records a `MANUAL RECOVERY REQUIRED` row, saves the disk name again and fails
+the run. A changed client fails it with the skip row that this read gives today.
 
 **`storage-attach`.** The attach cycle with its present checks, writes, rows and cleanup, after its
 own baseline. It has the same result custody as `storage-core`: the fixed file
