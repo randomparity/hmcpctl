@@ -669,12 +669,29 @@ def _target(**fields: Any) -> Callable[[dict], None]:
     return lambda doc: doc["config"].update(network_target_json=text)
 
 
+def _lose_setting(title: str) -> Callable[[dict], None]:
+    """Lose the setting and each row whose title ends in *title*."""
+
+    def lose(document):
+        del document["config"]["network_target_json"]
+        rows = document["results"]
+        kept = [row for row in rows if not row["tool"].endswith(title)]
+        assert len(kept) < len(rows)
+        document["results"] = kept
+
+    return lose
+
+
 #: Files that no longer say which system was approved.
 NO_SYSTEM: dict[str, Callable[[dict], Any]] = {
     "empty setting": lambda doc: doc["config"].update(network_target_json=""),
     "no setting": lambda doc: doc["config"].pop("network_target_json"),
     "null setting": lambda doc: doc["config"].update(network_target_json=None),
     "cut setting": lambda doc: doc["config"].update(network_target_json="{"),
+    "only the target reads": _lose_setting("network target"),
+    "only the target verdict": _lose_setting("(approved target)"),
+    "no config": lambda doc: doc.pop("config"),
+    "no partition": lambda doc: doc["config"].pop("lp3_name"),
     "malformed UUID": _target(system_uuid="x"),
     "another system": _target(system_name="other"),
 }

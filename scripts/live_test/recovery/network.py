@@ -366,6 +366,9 @@ def network_inputs_from_document(
     rest_reads = tuple(row for row in rows if _rest_observation(row))
     native_reads = tuple(row for row in rows if _native_observation(row))
     evidence = evidence or native_reads
+    system_uuid, lost_system = _approved_system(
+        config if isinstance(config, dict) else {}, rows, core=False
+    )
     if (
         network.SUBTASK not in subtasks
         or not isinstance(config, dict)
@@ -383,6 +386,8 @@ def network_inputs_from_document(
                 mapping_reads=mapping_reads,
                 rest_reads=rest_reads,
                 native_reads=native_reads,
+                system_uuid=system_uuid,
+                lost_system=lost_system,
             )
         return None
     adapters = _adapter_baselines(rows)
@@ -396,7 +401,6 @@ def network_inputs_from_document(
     vlan = artifacts.get("test_vlan_id") if created else None
     if not (mapping_reads or rest_reads or adapters or evidence or vlan is not None):
         return None
-    system_uuid, lost_system = _approved_system(config, rows, core=False)
     return NetworkInputs(
         str(config.get("system_name")),
         str(config.get("lp3_name")),
@@ -432,11 +436,16 @@ async def _unchecked(call, inputs: NetworkInputs) -> list[str]:
         kind = "mapping" if inputs.mapping_reads else "REST"
         if not (inputs.mapping_reads or inputs.rest_reads):
             kind = "label" if inputs.stages or not inputs.native_reads else "native"
-        return [*inputs.problems] or [f"Invalid ST9 {kind} result envelope"]
-    if wrong := await _wrong_system(call, inputs):
-        text = "The virtual networks and the rest of the network arm were not checked"
-        return [*inputs.problems, f"{text}: {wrong}"]
-    return []
+        problems = [*inputs.problems] or [f"Invalid ST9 {kind} result envelope"]
+        if not (inputs.system_uuid or inputs.lost_system):
+            return problems
+        wrong = inputs.lost_system or "the file lost its system or partition name"
+    else:
+        problems, wrong = [*inputs.problems], await _wrong_system(call, inputs)
+        if not wrong:
+            return []
+    text = "The virtual networks and the rest of the network arm were not checked"
+    return [*problems, f"{text}: {wrong}"]
 
 
 async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
