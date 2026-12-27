@@ -10,7 +10,7 @@ it once (#2576).
 Replace the group with `procedure-arms-pairing` and `procedure-arms-rest`, as
 [ADR 0558](../../adr/0558-split-procedure-arms.md) decides. The change touches the group list and
 selection in `scripts/run_tests.py`, the matrix in `ci.yml`, the tests that state the group list,
-and the documents that name or count the groups. The runner keeps the cut, so no caller moves and
+the documents that name or count the groups, and a supersession banner in ADRs 0309 and 0387. The runner keeps the cut, so no caller moves and
 no old path remains. Tests, the time limit, other groups, `max-parallel` and the number of workers
 stay as they are.
 
@@ -28,15 +28,17 @@ stay as they are.
 
 ## Success
 
-- Both groups run for each supported Python version, and their job times are about equal.
+- Both groups run for each supported Python version. Each hosted job ends within 1,000 seconds. In
+  the ADR's replay the two averages differ by less than 5%.
 - The five collections are disjoint and together equal the collection of `tests`.
 - An unlisted `tests/test_live*.py` file is in `procedure-arms-rest`.
+- `procedure-arms-pairing` fails and names the file when a listed file is missing.
 - Combining coverage fails when the artifact of any one of the five groups is missing.
 
 ## Validation
 
 - Group selection. Mode: focused-test. `tests/scripts/test_run_tests.py`, the two
-  `test_group_selection_partitions_*` tests and the empty-group test. Red: unknown test group.
+  `test_group_selection_partitions_*` tests, the empty-group test and a missing listed file. Red: unknown test group.
   Green: `uv run --no-sync python -m pytest --no-cov tests/scripts/test_run_tests.py -k group`.
 - Coverage inputs. Mode: focused-test. Same file and command,
   `test_group_coverage_invalid_inputs_refuse` with a missing artifact for each group.

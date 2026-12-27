@@ -3,8 +3,9 @@
 ## Status
 
 Accepted (2026-12-26) for [#2576](https://github.com/randomparity/hmcpctl/issues/2576). Supersedes
-the four-group count and the unchanged `procedure-arms` group in
-[ADR 0387](0387-rebalance-four-test-groups.md). The rest of that record stands.
+the four-group count in [ADR 0309](0309-distributed-test-groups.md) and
+[ADR 0387](0387-rebalance-four-test-groups.md), and with it the four coverage artifacts and the
+unchanged `procedure-arms` group. The rest of both records stands.
 
 ## Context
 
@@ -33,11 +34,13 @@ ADR 0387 left a fifth group to a separate record.
 
 ## Considered & rejected
 
+- **Keep one group and repeat a slow run.** verified: the first attempt of run 52017372771 hit the
+  limit with 96% of its tests done and no failure; the usual margin is about 200 seconds.
 - **A stable hash of the file name.** verified: file times from 25 JUnit artifacts (five `main`
   runs, 52006775484 to 52070713463), replayed in pytest-xdist's `loadfile` order with two workers,
   give 492 and 315 seconds on average for SHA-256 parity, and 407 and 395 for the list.
 - **All `test_live_network*` files in one group.** verified: the same replay of the five largest
-  gives 392 and 439 seconds, because pairing starts late.
+  gives 392 and 439 seconds, because the other job keeps credential files.
 - **Balance by total time alone.** verified: pairing, network arm, running guest and vmedia hold
-  half of the time, but the replay gives 544 and 406 seconds.
+  half of the time, but the replay gives 544 and 406 seconds, because pairing starts late.
 - **Raise the limit or the worker count.** judgment: outside the approved scope.
