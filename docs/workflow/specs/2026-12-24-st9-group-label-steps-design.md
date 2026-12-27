@@ -103,14 +103,15 @@ and recovery uses that baseline without comparing slots. A mismatch with a later
 reported, but the stage still counts. The current read is verified if its owners and slots are not
 disputed. The rows of any other read are not used.
 
-`N` comes from the network rows and the warning. Both carry the run's random tag. A network counts
-if its name has the form of ST9's own, on the saved test VLAN if there is one, if a listing after a
-create or before a delete shows it, and if no readable baseline listing does. One of those must be
-left. If more than one tag remains, the network rows give no `N`. If neither source gives it, `N`
-is the first label or group name of a run's form in the saved reads after the baseline. The current
-read counts only if none of those reads is left. A name that was there before the run does not
-count: one that the baseline shows, or that the final read shows if ST9's comparison row says that
-it equals the baseline.
+`N` comes from the network rows and the warning. Both carry the run's random tag. The label in the
+warning counts even if the rest of its text was altered. A network counts if its name has the form
+of ST9's own, on the saved test VLAN if there is one, if a listing after a create or before a
+delete shows it, and if no readable baseline listing does. One of those must be left. If more than
+one tag remains, the network rows give no `N`. If neither source gives it, `N` is the first label
+or group name of a run's form in the saved reads after the baseline. The current read counts only
+if none of those reads is left. A name that was there before the run does not count: one that the
+baseline shows, or that the final read shows if ST9's comparison row says that it equals the
+baseline.
 
 If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if its probe was sent
 and, after a group write, `R`. It says that the VIOS is not verified. `N` then comes only from the
@@ -122,9 +123,10 @@ network rows or the warning.
 - **Exit 2 from a label check** names every target that no finding names, in one line. It also
   names any other port or group that differs between two verified reads, middle stages included.
 
-A port name is cut after 32 characters. The names are added only when another message
-or a saved difference already gives exit 2, so they cannot change the exit code. They ask for
-inspection and suggest no repair. The messages about a failed step no longer repeat them.
+A port name is cut after 32 characters. The names are added only when another message or a saved
+difference already gives exit 2, so they cannot change the exit code. The one exception is a file
+whose label rows are all lost: its warning alone gives exit 2. They ask for inspection and suggest
+no repair. The messages about a failed step no longer repeat them.
 
 ## Damaged subtask values
 
@@ -160,8 +162,8 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
   - If the baseline, the network rows and the warning are all lost, and no comparison row says
     that the final read equals the baseline, the label of an earlier run can be taken for `N`.
     The message asks only for inspection.
-  - A name is left out if it survives only in a read that is not verified, in a warning that is
-    not the arm's own, or in another kind of row, such as the text of a refusal.
+  - A name is left out if it survives only in a read that is not verified or in another kind of
+    row, such as the text of a refusal. So is a port that survives only in an altered warning.
 - **Covered elsewhere:** interrupted runs without a surviving record (#2394).
 
 ## Threat model

@@ -4683,6 +4683,9 @@ def test_label_names_without_a_partition(label_run, monkeypatch, at, lost):
     import live_test_recovery as recovery
     from live_test.recovery import network as recovery_network
 
+    older = "0000000F-0000-4000-8000-00000000000F"
+    name = f"{network.NAME_PREFIX}vlan3200-0000beef"
+    monkeypatch.setitem(EXISTING, older, (3200, name))
     rows, _, _ = _lost_write(label_run, monkeypatch, at, "both")
     if lost:
         titles = [lost] if lost == "network round trip" else []
@@ -4720,16 +4723,19 @@ def test_label_names_no_earlier_label_without_a_warning(label_run, monkeypatch, 
     assert _changed_by_st9(recover(2)) == "ports ['fcs0']"
 
 
-@pytest.mark.parametrize("lost", ["row", "entry", "refused"])
+@pytest.mark.parametrize("lost", ["row", "entry", "refused", "refused, no group"])
 def test_label_names_no_earlier_label_without_a_baseline(label_run, monkeypatch, lost):
     """The baseline of the ports is lost. Other reads still show an earlier label."""
     monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
-    first = _EARLIER if lost == "refused" else ""
-    hmc = FakeHMC(fc_labels={"fcs0": first, "fcs1": _EARLIER}, groups={_EARLIER})
-    if lost == "refused":
+    refused = lost.startswith("refused")
+    labels = {"fcs0": _EARLIER if refused else "", "fcs1": _EARLIER}
+    # Without the group, only the final port read shows that the label is older.
+    groups = set() if lost.endswith("no group") else {_EARLIER}
+    hmc = FakeHMC(fc_labels=labels, groups=groups)
+    if refused:
         _label_fault(hmc, 1, "refused")
     rows, saved, recover = label_run(hmc)
-    recover(2 if lost == "refused" else 1, _EARLIER)
+    recover(2 if refused else 1)
     title = f"{_PORTS} (FC-port labels, baseline)"
     if lost == "entry":
         # The baseline then starts with the other port.
@@ -4742,7 +4748,19 @@ def test_label_names_no_earlier_label_without_a_baseline(label_run, monkeypatch,
     out = recover(2, "'fcs0'")
     names = _changed_by_st9(out)
     assert "'fcs1'" not in names and _EARLIER not in names
-    assert (_LABEL_NAME in names) == (lost != "refused")
+    assert (_LABEL_NAME in names) != refused
+
+
+def test_label_names_nothing_after_a_skip_with_a_warning(label_run, monkeypatch):
+    """Another change before the final read gives a run that wrote nothing a warning."""
+    hmc = FakeHMC(fc_labels={"fcs0": "keep", network.ABSENT_PORT: "spare"})
+    change = lambda: hmc.fc_labels.update(fcs0="other")  # noqa: E731
+    _at_label_read(monkeypatch, "final", change)
+    _, saved, recover = label_run(hmc)
+    assert "vFC group labels" in saved["network round trip"]["data"]
+    recover(1, "'fcs0'")
+    monkeypatch.setattr(hmc, "_" + _PORTS, lambda args: ("FAIL", None))
+    assert "may have changed" not in recover(2, "current ports")
 
 
 def test_label_port_foreign_group_after_failed_cleanup(label_run):
