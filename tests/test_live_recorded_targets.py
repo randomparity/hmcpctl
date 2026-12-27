@@ -90,7 +90,11 @@ async def test_st0_rows_do_not_depend_on_the_number_of_vioses(run):
     state, vioses, _ = run
     await st0(None, state)
     two = [(row["tool"], row["status"]) for row in state.results]
-    assert all(st42_history._core_tool(row) for row in state.results)
+    assert all(
+        st42_history._core_tool(row, group)
+        for row in state.results
+        for group in ("storage-core", "storage-attach")
+    )
     state.results.clear()
     del vioses[FIRST]
     await st0(None, state)

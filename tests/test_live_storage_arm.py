@@ -1613,7 +1613,7 @@ async def test_a_clean_run_accepts_both_refusal_forms(arm, target):
         *DIRECT_WRITES[3:],
     ]
     rows = tuple(row["tool"] for row in state.results if row["subtask"] == 40)
-    assert rows == storage_lifecycle.CORE_DISK_ROWS
+    assert rows == storage_lifecycle.TWO_CYCLE_ROWS
     assert storage_lifecycle.disk_lifecycle_complete(
         state.results, state.artifacts.storage_disk_name
     )
@@ -1909,7 +1909,7 @@ async def test_mapped_guard_needs_refusal_and_preserved_disk(arm, refused):
     assert guard["status"] == ("PASS" if refused else "FAIL")
 
 
-def core_attempt(monkeypatch, directory, candidate):
+def core_attempt(monkeypatch, directory, candidate, group="storage-core"):
     """Run the named wrapper with real disk scenarios and synthetic external calls."""
     import live_storage
     import live_test_recovery
@@ -1934,13 +1934,13 @@ def core_attempt(monkeypatch, directory, candidate):
     monkeypatch.setattr(runner, "served_schemas", AsyncMock(return_value={}))
     monkeypatch.setattr(runner.RunState, "call", hmc.call)
     monkeypatch.setattr(storage_lifecycle.network_mappings, "read_all", hmc.read_all)
-    group = AsyncMock()
-    monkeypatch.setitem(runner.SUBTASKS, 42, group)
-    result = directory / "test-results-storage-core.json"
+    scratch = AsyncMock()
+    monkeypatch.setitem(runner.SUBTASKS, 42, scratch)
+    result = directory / f"test-results-{group}.json"
 
     def run():
-        status = live_storage.main(["--core"])
-        group.assert_not_awaited()
+        status = live_storage.main([group.replace("storage", "-")])
+        scratch.assert_not_awaited()
         return status
 
     def recover():
@@ -1951,14 +1951,14 @@ def core_attempt(monkeypatch, directory, candidate):
 
 
 @pytest.mark.parametrize(
-    "fault", ["client", "cleanup", "refusal", "missing-attach", "interrupted"]
+    "fault", ["client", "cleanup", "refusal", "missing-proof", "interrupted"]
 )
 def test_core_arm_holds_incomplete_attempts(tmp_path, monkeypatch, fault):
     hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None)
     if fault == "client":
         hmc.client_reads = [("PASS", CLIENT[:-1] + "0")]
     if fault == "cleanup":
-        hmc.lose_cleanup_reply = True
+        _after_call(monkeypatch, hmc, ("hmc_delete_virtual_disk", 2), _failed)
     if fault == "refusal":
         hmc.guard_lpar = "other-lpar"
 
@@ -1966,9 +1966,9 @@ def test_core_arm_holds_incomplete_attempts(tmp_path, monkeypatch, fault):
         await storage_lifecycle.exercise_disk_lifecycle(client, state)
         if fault == "interrupted":
             raise RuntimeError("interrupted")
-        if fault == "missing-attach":
+        if fault == "missing-proof":
             state.results[:] = [
-                r for r in state.results if r["tool"] != "hmc_attach_disk_to_lpar"
+                r for r in state.results if r["tool"] != "hmc_delete_virtual_disk"
             ]
 
     monkeypatch.setitem(runner.SUBTASKS, 40, disk)
@@ -2014,8 +2014,12 @@ def test_core_storage_output_custody(tmp_path, monkeypatch):
     for group, subtask, name in (
         ("storage-core", 40, result.name),
         ("storage-core", None, "test-results-other.json"),
+        ("storage-core", None, "test-results-storage-attach.json"),
+        ("storage-attach", 40, "test-results-storage-attach.json"),
+        ("storage-attach", None, result.name),
         ("storage", None, result.name),
         ("storage", None, "test-results-storage-core-observations.json"),
+        ("storage", None, "test-results-storage-attach.json"),
     ):
         with pytest.raises(ValueError):
             runner._prepare_selection(subtask, group, name)
@@ -2027,3 +2031,226 @@ def test_core_storage_output_custody(tmp_path, monkeypatch):
     result.symlink_to(stale)
     assert run() == 1
     assert not hmc.calls
+
+
+# ---------------------------------------------------------------------------
+# One cycle per route (#2603)
+# ---------------------------------------------------------------------------
+
+ROUTE_WRITES = {
+    "storage-core": DIRECT_WRITES,
+    "storage-attach": ["hmc_attach_disk_to_lpar", *DIRECT_WRITES[3:]],
+}
+
+
+def _disk_rows(document):
+    return [row for row in document["results"] if row["subtask"] == 40]
+
+
+def changed_disk_rows(document, foreign):
+    """The document once per ST40 row left out, repeated or swapped, or with *foreign* added."""
+    rows = document["results"]
+    start = rows.index(_disk_rows(document)[0])
+    for index in range(start, len(rows)):
+        yield [*rows[:index], *rows[index + 1 :]]
+        yield [*rows[:index], rows[index], *rows[index:]]
+        yield [*rows[:index], foreign, *rows[index:]]
+        if index > start:
+            yield [*rows[: index - 1], rows[index], rows[index - 1], *rows[index + 1 :]]
+    yield [*rows, foreign]
+
+
+def two_cycle_attempt(monkeypatch, directory, candidate):
+    """Write the `storage-core` file that versions before #2603 wrote."""
+
+    async def both(client, state):
+        state.group = "storage"
+        await storage_lifecycle.exercise_disk_lifecycle(client, state)
+        state.group = "storage-core"
+
+    hmc, result, run, recover = core_attempt(monkeypatch, directory, candidate)
+    monkeypatch.setitem(runner.SUBTASKS, 40, both)
+    # Its rows are not this version's, so the run itself reports a failure.
+    assert run() == 1
+    return hmc, result, recover
+
+
+@pytest.mark.parametrize("group", ROUTE_WRITES)
+def test_each_route_runs_only_its_cycle(tmp_path, monkeypatch, group):
+    hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None, group)
+    before = hmc.snapshot()
+
+    assert run() == 0
+
+    assert hmc.snapshot() == before
+    assert _mutations(hmc) == ROUTE_WRITES[group]
+    saved = json.loads(result.read_text())
+    assert saved["run"]["group"] == group
+    assert saved["run"]["subtasks"] == [0, 3, 40]
+    assert saved["artifacts"]["storage_disk_name"] is None
+    rows = tuple(row["tool"] for row in _disk_rows(saved))
+    assert rows == storage_lifecycle.DISK_ROWS[group]
+    assert st42_history.kind(result, saved) == "other"
+    assert recover() == 0
+    assert not _mutations(hmc)
+    assert run() == 1  # Its own file blocks another run.
+    assert not _mutations(hmc)
+
+
+def _after_last_delete(monkeypatch, edit):
+    """Change the VIOS once the cycle's own checks of the last delete are over."""
+    delete = storage_lifecycle._Lifecycle.final_delete
+
+    async def edited(scenario, *args):
+        done = await delete(scenario, *args)
+        assert done
+        edit()
+        return done
+
+    monkeypatch.setattr(storage_lifecycle._Lifecycle, "final_delete", edited)
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (lambda h: h.vios_rows.add("5,sys-A-lp3,4"), "vSCSI adapters differ"),
+        (lambda h: h.lpar_rows.add("4,vios-A,5"), "vSCSI adapters differ"),
+        (_other_client, "storage mappings differ"),
+        (lambda h: _other_client(h, kind="LogicalUnit"), "storage mappings differ"),
+        (lambda h: h.volumes.update({"new-disk": 1024}), None),
+        (lambda h: setattr(h, "free_mib", h.free_mib - 1024), None),
+        (lambda h: setattr(h, "read_error", OSError("timed out")), None),
+    ],
+    ids=[
+        "VIOS adapter",
+        "client adapter",
+        "mapping",
+        "pool unit",
+        "volume",
+        "free space",
+        "failed private read",
+    ],
+)
+def test_core_fails_when_the_vios_changes_after_the_last_delete(
+    tmp_path, monkeypatch, edit, reason
+):
+    hmc, result, run, _ = core_attempt(monkeypatch, tmp_path, None)
+    _after_last_delete(monkeypatch, lambda: edit(hmc))
+
+    assert run() == 1
+
+    assert _mutations(hmc) == DIRECT_WRITES
+    saved = json.loads(result.read_text())
+    name = saved["artifacts"]["storage_disk_name"]
+    assert storage_lifecycle.is_run_disk_name(name)
+    notes = [str(r["note"]) for r in saved["results"] if r["status"] == "FAIL"]
+    assert all(note.startswith("MANUAL RECOVERY REQUIRED") for note in notes)
+    assert f"not as before after {name} was deleted" in notes[-1]
+    assert reason is None or any(reason in note for note in notes)
+    assert st42_history.kind(result, saved) == "other"
+
+
+def test_core_fails_when_the_client_changes_after_the_last_delete(
+    tmp_path, monkeypatch
+):
+    hmc, result, run, _ = core_attempt(monkeypatch, tmp_path, None)
+    _after_last_delete(
+        monkeypatch, lambda: hmc.client_reads.append(("PASS", CLIENT[:-1] + "0"))
+    )
+
+    assert run() == 1
+
+    last = json.loads(result.read_text())["results"][-1]
+    assert (last["status"], "resource_config=1" in last["note"]) == ("SKIP", True)
+
+
+def test_recovery_reports_an_adapter_that_the_release_route_leaves(
+    tmp_path, monkeypatch, capsys
+):
+    hmc, _, run, recover = core_attempt(monkeypatch, tmp_path, None)
+    hmc.detach_leaves_adapter = True
+
+    assert run() == 1
+
+    assert "vSCSI adapters differ from the baseline" in capsys.readouterr().out
+    assert recover() == 1
+    assert "5,sys-A-lp3,4" in hmc.vios_rows
+
+
+@pytest.mark.parametrize(
+    ("group", "write"),
+    [
+        (group, number)
+        for group, writes in ROUTE_WRITES.items()
+        for number in range(1, len(writes) + 1)
+    ],
+)
+def test_an_interrupted_route_is_reported(tmp_path, monkeypatch, capsys, group, write):
+    hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None, group)
+
+    async def call(_state, client, tool, **kwargs):
+        reply = await hmc.call(client, tool, **kwargs)
+        if tool in MUTATIONS and len(_mutations(hmc)) == write:
+            raise KeyboardInterrupt
+        return reply
+
+    before = hmc.snapshot()
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.RunState, "call", call)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+
+    assert _mutations(hmc) == ROUTE_WRITES[group][:write]
+    saved = json.loads(result.read_text())
+    assert saved["run"]["partial"]
+    assert saved["artifacts"]["storage_disk_name"] is not None
+    assert not storage_lifecycle.route_complete(group, saved["results"], None)
+    assert st42_history.kind(result, saved) == "other"
+    left = hmc.snapshot() != before
+    assert left is (write < len(ROUTE_WRITES[group]))
+    capsys.readouterr()
+    assert recover() == 2  # The file is partial, so it is never clean.
+    assert ("run disk left" in capsys.readouterr().out) is left
+    assert not _mutations(hmc)
+
+
+@pytest.mark.parametrize("group", ROUTE_WRITES)
+def test_a_complete_route_file_needs_its_exact_rows(tmp_path, monkeypatch, group):
+    files = {}
+    for name in ROUTE_WRITES:
+        _, path, run, _ = core_attempt(monkeypatch, tmp_path, None, name)
+        assert run() == 0
+        files[name] = path, json.loads(path.read_text())
+    path, saved = files[group]
+    ((_, other),) = [files[name] for name in ROUTE_WRITES if name != group]
+    foreign = next(
+        row for row in _disk_rows(other) if row["tool"].endswith(" (run disk)")
+    )
+
+    for rows in changed_disk_rows(saved, foreign):
+        with pytest.raises(ValueError, match="Conflicting|Inconsistent"):
+            st42_history.kind(path, saved | {"results": rows})
+    swapped = saved | {"results": other["results"]}
+    with pytest.raises(ValueError, match="Conflicting|Inconsistent"):
+        st42_history.kind(path, swapped)
+    for damage in ({"group": other["run"]["group"]}, {"group": [group]}):
+        with pytest.raises(ValueError, match="Conflicting"):
+            st42_history.kind(path, saved | {"run": saved["run"] | damage})
+
+
+def test_two_cycle_core_files_stay_readable(tmp_path, monkeypatch):
+    hmc, path, recover = two_cycle_attempt(monkeypatch, tmp_path, None)
+    saved = json.loads(path.read_text())
+    rows = saved["results"]
+    labels = tuple(row["tool"] for row in _disk_rows(saved))
+    assert labels == storage_lifecycle.TWO_CYCLE_ROWS
+
+    assert st42_history.kind(path, saved) == "other"
+    assert recover() == 0
+    assert not _mutations(hmc)
+
+    # What the check refused before #2603 stays refused.
+    first = [row["tool"] for row in rows].index("hmc_create_virtual_disk") + 1
+    for cut in (first, first + 6, len(rows) - 1):
+        with pytest.raises(ValueError, match="Inconsistent storage-core"):
+            st42_history.kind(path, saved | {"results": rows[:cut]})

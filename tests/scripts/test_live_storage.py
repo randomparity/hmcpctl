@@ -26,6 +26,19 @@ def test_dispatches_its_own_group_through_the_argument_entry_point(monkeypatch):
     assert seen == [["--group", "storage"]]
 
 
+@pytest.mark.parametrize("option", ["core", "attach"])
+def test_each_option_dispatches_its_group(monkeypatch, option):
+    seen = []
+    monkeypatch.setattr(
+        runner, "_run_from_arguments", lambda argv: seen.append(argv) or 0
+    )
+
+    assert wrapper.main([f"--{option}"]) == 0
+    assert seen == [["--group", f"storage-{option}"]]
+    with pytest.raises(SystemExit):
+        wrapper.main(["--core", "--attach"])
+
+
 def test_relays_the_runners_exit_status(monkeypatch):
     monkeypatch.setattr(runner, "_run_from_arguments", lambda _argv: 3)
 

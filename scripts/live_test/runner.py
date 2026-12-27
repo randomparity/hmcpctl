@@ -20,10 +20,12 @@ stops importing (AGENTS.md).
 Registered subtasks span 0 through 78; 26 to 36 are other arms' row ids.
 Of those, `dedicated-core` alone also dispatches 29, the release's adapter reads.
 Subtask 41 runs its release cycle in `lpar-power-core` and its provisioned one in `lpar-power`.
+Subtask 40 runs its release disk cycle in `storage-core`, the one through attach-disk in
+`storage-attach`, and both in `storage`.
 ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75, ST76, ST77 and ST78 require named groups and are excluded from default and all selections.
 Subtasks 9, 11, 37, 38, 39, 40, 41, 42, 45, 46, 71, 72, 73 and 74 SKIP outside their
-own `network` (9 also in `network-core`), `users`, `vios-backup`, `pcm`, `lpar-config`, `storage` and
-`lpar-power`, `partition-profile-contract`, `partition-profiles`,
+own `network` (9 also in `network-core`), `users`, `vios-backup`, `pcm`, `lpar-config`, `storage`
+(40 also in `storage-core` and `storage-attach`) and `lpar-power`, `partition-profile-contract`, `partition-profiles`,
 `vmedia-media-change` and `provision-boot` groups (72 also in the
 `native-ubuntu-boot-started` and `native-rocky-boot-started` groups, and 42 also
 in `vg-if-match`, 73 in `logical-workflow`, and 74 in `lpar-vscsi-client`). A bare
@@ -144,12 +146,15 @@ from live_test.arms.provisioning import (
 from live_test.arms.sriov import exercise_sriov_assignment
 from live_test.arms.storage import inventory_storage
 from live_test.arms.storage_lifecycle import (
+    ATTACH_GROUP,
     CORE_GROUP,
-    CORE_RESULT,
     CORE_TASKS,
     DISK_INCOMPLETE,
+    ROUTE_RESULTS,
+    ROUTES,
     disk_lifecycle_complete,
     exercise_disk_lifecycle,
+    route_complete,
 )
 from live_test.arms.storage_resize import exercise_vdisk_resize
 from live_test.arms.storage_volume_group import exercise_volume_group
@@ -822,7 +827,9 @@ SUBTASK_GROUPS: dict[str, list[int]] = {
     "lpar-linux-roles": [53],
     # ST40 mutates the VIOS's storage, so only its own arm dispatches it (#1348).
     "storage": [0, 3, 40, 42],
+    # One disk cycle each (#2603): the release's own, and the one through attach-disk.
     CORE_GROUP: list(CORE_TASKS),
+    ATTACH_GROUP: list(CORE_TASKS),
     # Not in "all": the arm provisions and decommissions its own partition and a
     # VIOS volume (#1346).
     "lpar-power": [41],
@@ -951,7 +958,7 @@ def _core_selection(group: str | None, tasks: list[int], results_path: str) -> b
     result = Path(results_path)
     paths = (result, evidence.observations_path(results_path))
     selections = {
-        CORE_GROUP: (CORE_RESULT, CORE_TASKS),
+        **{name: (ROUTE_RESULTS[name], CORE_TASKS) for name in ROUTES},
         ROUND2_CORE: (ROUND2_RESULT, ROUND2_TASKS),
         dedicated_pcie.CORE_GROUP: (
             dedicated_pcie.CORE_RESULT,
@@ -1611,8 +1618,8 @@ async def _execute_run(
             if r["status"] == "FAIL":
                 print(f"  ST{r['subtask']} {r['tool']}")
                 print(f"    {str(redact_failure_data(r['data']))[:200]}")
-    if group == CORE_GROUP and not disk_lifecycle_complete(
-        state.results, state.artifacts.storage_disk_name
+    if group in ROUTES and not route_complete(
+        group, state.results, state.artifacts.storage_disk_name
     ):
         print(DISK_INCOMPLETE)
         return 1
