@@ -214,7 +214,8 @@ _SSH_NOT_SENT = (
 def _proves_no_create(exc: Exception) -> bool:
     """Whether an error of a call that sends a create proves none took effect (ADR 0557)."""
     if isinstance(exc, ValueError):
-        # Both calls raise it only for a request they refuse to send.
+        # A create refuses a request with it. The REST caller handles the other
+        # source, a reply that cannot be decoded.
         return True
     if isinstance(exc, HMCCLIError):
         if exc.__cause__ is None:
@@ -705,6 +706,11 @@ async def _submit_lpar_creation(
                 )
         if evidence is not None and created_lpar:
             evidence.uuid = created_lpar["UUID"]
+    except ValueError:
+        # The UUID and the document are already checked, so this is not a refusal
+        # to send: the client could not decode the reply.
+        attempt.may_exist = True
+        raise
     except HMCError as exc:
         if not _rest_create_refused(exc):
             raise
