@@ -194,7 +194,9 @@ def test_admitted_keepalive_values_agree(tmp_path, text):
     )
     assert options.keepalive_interval == int(settings["serveraliveinterval"])
     assert options.keepalive_count_max == int(settings["serveralivecountmax"])
-    assert options.tcp_keepalive == (settings["tcpkeepalive"] == "yes")
+    # OpenSSH 10.6 prints true or false where older releases print yes or no.
+    spellings = {"yes": True, "true": True, "no": False, "false": False}
+    assert options.tcp_keepalive is spellings[settings["tcpkeepalive"]]
 
 
 def test_missing_config_admits_without_alias(tmp_path):
