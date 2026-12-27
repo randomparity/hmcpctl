@@ -2123,6 +2123,21 @@ def test_a_lost_name_is_reported_without_a_read(
     assert run_real_checks(document, seen=seen) == 2
     out = capsys.readouterr().out
     assert "NOT READ" in out and "CLEAN" not in out and seen == []
+    if subtask not in (23, 65, 75, 77):  # These first miss other parts of the file.
+        assert "system" in out.split("NOT READ", 1)[1]
+
+
+@pytest.mark.parametrize("name", ["system_name", "lp3_name"])
+def test_a_round2_or_st65_file_with_a_lost_name_is_refused(name):
+    group = recovery.runner.ROUND2_CORE
+    tasks = recovery.runner.SUBTASK_GROUPS[group]
+    config = {"system_name": _SYSTEM, "lp3_name": _LPAR} | {name: " "}
+    document = {"run": {"group": group}, "config": config}
+    with pytest.raises(ValueError, match=f"nonempty config.{name}, so"):
+        recovery.round2_inputs_from_document(document, tasks)
+    if name == "system_name":
+        with pytest.raises(ValueError, match="ST65 recovery requires .*system_name"):
+            recovery.creation_memory_inputs_from_document(document, [65])
 
 
 @pytest.mark.parametrize("subtask", [37, 39, 48, 57, 70])
@@ -3518,6 +3533,17 @@ def test_a_storage_write_after_a_skipped_create_is_not_damage():
     delete = _row(9, "hmc_delete_adapter (verified fixture delete)")
     document["results"] = [skip, document["results"][1], delete]
     assert recovery.network_inputs_from_document(document, [2, 9]).problems == ()
+    # A run with a target has a read titled "after" beside that delete.
+    document["results"].append(_row(9, "network target"))
+    document["results"].append(_row(9, "hmc_list_adapters (x, after add)"))
+    assert recovery.network_inputs_from_document(document, [2, 9]).problems == ()
+
+
+def test_an_st9_file_from_before_the_network_group_is_not_damaged():
+    document = _network_document()
+    document["run"] = {"partial": False, "group": None, "subtasks": [9]}
+    document["results"] = [_row(9, "hmc_create_virtual_network")]
+    assert recovery.network_inputs_from_document(document, [9]) is None
 
 
 @pytest.mark.asyncio

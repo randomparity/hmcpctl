@@ -2225,8 +2225,8 @@ system with that UUID and check it by hand.
 
 Recovery also exits 2, and says what it did not check, for a file that lost a system or partition
 name that a check needs. The same holds for a finished `network` file without a row of subtask 9,
-for one with a target that shows neither a write nor why ST9 stopped before one, and for one that
-shows a network write but lost its create row or test VLAN.
+for one with a target that shows neither the network create nor why ST9 stopped before it, and for
+one that shows another network write but lost its create row or test VLAN.
 
 A complete current round2 run carries a fresh producer baseline. Recovery validates
 its scope against the run, independently recaptures system/VIOS tables and compares

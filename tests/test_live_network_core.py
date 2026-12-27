@@ -758,11 +758,19 @@ def _filter(keep: Callable[[str], bool]) -> Callable[[dict], None]:
 
 
 CREATE = f"{NEW} (create)"
-_WRITES = re.compile("hmc_(create|delete|add)_")
+_WRITES = re.compile("hmc_(create|delete)_virtual_network|hmc_add_network_adapter")
 #: What a finished full file may lose, and what recovery then says.
 LOST: dict[str, tuple[Callable[[dict], Any], str]] = {
     "ST9 rows": (_filter(lambda _: False), "lost every row of subtask 9"),
-    "create row": (_filter(lambda t: t != CREATE), "lost its create row"),
+    "create row": (_filter(lambda t: t != CREATE), "network"),
+    "all but the network delete": (
+        _filter(lambda t: t == "hmc_delete_virtual_network (delete)"),
+        "network",
+    ),
+    "all but the adapter add": (
+        _filter(lambda t: t.startswith("hmc_add_network_adapter")),
+        "network",
+    ),
     "VLAN": (lambda doc: doc["artifacts"].pop("test_vlan_id"), "lost its test VLAN"),
     "artifacts": (lambda doc: doc.update(artifacts=None), "no readable artifacts"),
     "config": (
@@ -812,11 +820,14 @@ def _manual(document: dict) -> None:
     ids=["write rows", "late verdict", "late manual"],
 )
 def test_a_target_file_with_lost_writes_is_never_clean(lab, change):
+    """A kept `hmc_delete_adapter` row explains nothing, and what is left is named."""
     lab.run(group="network")
+    lab.http.networks[FOREIGN] = Row(APPROVED["vlan_id"], name=f"{RUN}0badcafe")
 
     code, printed = lab.recover(change)
 
-    assert code == 2 and "shows no write of subtask 9" in printed
+    assert code == 2 and "shows no network create" in printed
+    assert f"{RUN}0badcafe" in printed
 
 
 #: The failed read of the full run, and the code its file had before this rule.
@@ -847,7 +858,7 @@ def test_a_refused_full_run_keeps_its_exit_code(lab, stop):
 
     code, printed = lab.recover()
 
-    assert code == before and "shows no write" not in printed
+    assert code == before and "shows no network" not in printed
 
 
 MANUAL = "MANUAL RECOVERY REQUIRED: x"
@@ -873,7 +884,7 @@ def test_only_a_refused_run_explains_lost_writes(lab, tool, status, text, stops)
         row = {"subtask": 9, "tool": tool, "status": status, "note": text, "data": text}
         document["results"].append(row)
 
-    assert ("shows no write" not in lab.recover(change)[1]) is stops
+    assert ("shows no network" not in lab.recover(change)[1]) is stops
 
 
 @pytest.mark.parametrize("clause", ["group", "setting"])

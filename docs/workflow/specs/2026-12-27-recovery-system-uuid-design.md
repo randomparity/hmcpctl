@@ -12,8 +12,8 @@ only after fresh reads showed both, so a file with writes holds the verified UUI
 
 **Which files.** A file has a target if the setting is not empty, its group is `network-core`, or a
 row is titled `network target` or `… (approved target)`. Other files are read by name, as before. A
-finished `network` file needs a row of subtask 9 and, with a target, a row of a write or of a stop
-before one; otherwise recovery exits 2 ([#2595](2026-12-27-recovery-lost-names-design.md)).
+finished `network` file needs a row of subtask 9 and, with a target, the row of its network create or
+of a stop before it; otherwise recovery exits 2 ([#2595](2026-12-27-recovery-lost-names-design.md)).
 
 **Check.** For a file with a target, recovery first reads the system by the UUID. It must show that
 UUID and the run's system name, a rule shared with `network_target.check`. The networks are then

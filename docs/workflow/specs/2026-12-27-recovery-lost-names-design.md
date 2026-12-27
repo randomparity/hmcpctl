@@ -16,10 +16,10 @@ network rows (#2595).
 - `row_problem` also reports a missing `results`.
 - Network arm:
   - A finished file of group `network` exits 2 if it has no row of subtask 9. With a target it also
-    exits 2 if it has neither a row of a write nor a subtask 9 row that shows a stop before one: the
+    exits 2 if it has neither the create row nor a subtask 9 row of a stop before it: the
     partition not ready (missing VIOS shares its title but is no stop), an unreadable
-    system, partition or baseline, a refused target, or a manual recovery from before the writes. A
-    read titled "after …" voids it.
+    system, partition or baseline, a refused target, or an early manual recovery. A
+    read titled "after …" voids these, but not a skipped create.
   - A file with a row of a network create or delete or a network adapter add, but without a name,
     the create row or the test VLAN, is reported as not checked, naming what is missing.
   - A listed network whose VLAN cannot be read is reported, unless its name shows it is not the

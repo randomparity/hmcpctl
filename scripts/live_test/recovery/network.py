@@ -225,21 +225,20 @@ _NETWORK_WRITES = frozenset(
         "hmc_add_network_adapter",
     }
 )
-_WRITE = re.compile(r"hmc_(?:add|create|delete|remove|set|update)_")
+_CREATE_ROW = "hmc_create_virtual_network (create)"
 #: How the manual recoveries that ST9 can ask for before its first write end.
 _EARLY_MANUAL = ("before any mutation)", "ST9 took no slot from it)")
 
 
 def _stopped(rows: list[dict]) -> bool:
-    """Whether a row of subtask 9 shows that the arm stopped before its first write."""
+    """Whether a row of subtask 9 shows that the arm never created its network."""
 
     def stop(row: dict) -> bool:
         tool, status = row.get("tool"), row.get("status")
         if status == "SKIP":
             # A partition without one serving VIOS gets the same title, and goes on.
-            return tool == "hmc_create_virtual_network" or (
-                tool == "network preconditions"
-                and "Not Activated row" in str(row.get("note"))
+            return tool == "network preconditions" and (
+                "Not Activated row" in str(row.get("note"))
             )
         return status == "FAIL" and (
             tool in (_SYSTEM, _CLIENT, "network target")
@@ -249,6 +248,11 @@ def _stopped(rows: list[dict]) -> bool:
             )
         )
 
+    if any(
+        (row.get("tool"), row.get("status")) == ("hmc_create_virtual_network", "SKIP")
+        for row in rows
+    ):
+        return True  # The other steps follow, with reads titled "after".
     late = any(re.search(r"[( ]after ", str(row.get("tool"))) for row in rows)
     return not late and any(map(stop, rows))
 
@@ -263,11 +267,9 @@ def _lost_rows(run: Any, rows: list, target: bool) -> list[str]:
     elif (
         target
         and not _stopped(own)
-        and not any(
-            r.get("status") != "SKIP" and _WRITE.match(str(r.get("tool"))) for r in own
-        )
+        and all(row.get("tool") != _CREATE_ROW for row in own)
     ):
-        lost = "The file shows no write of subtask 9, nor why it stopped before one"
+        lost = "The file shows no network create, nor why ST9 stopped before it"
     else:
         return []
     return [f"{lost}, so what it left was not fully checked: check by hand"]
@@ -437,7 +439,9 @@ def network_inputs_from_document(
     )
     problems = _lost_rows(run, rows, bool(system_uuid or lost_system))
     adapters = _adapter_baselines(rows)
-    wrote = recorded_calls(document, {network.SUBTASK}, _NETWORK_WRITES)
+    full = field(run, "group") == network.GROUP
+    # Before that group existed, ST9 gave its rows other titles.
+    wrote = full and recorded_calls(document, {network.SUBTASK}, _NETWORK_WRITES)
     ran = network.SUBTASK in subtasks
     lost = _lost_names(document)
     if not isinstance(artifacts, dict):
@@ -445,7 +449,7 @@ def network_inputs_from_document(
     if not ran:
         lost.append("subtask 9 in run.subtasks")
     if lost:
-        own = ran and (adapters or wrote or field(run, "group") == network.GROUP)
+        own = ran and (adapters or full)
         if mapping_reads or rest_reads or evidence or problems or own:
             return NetworkInputs(
                 "",
@@ -467,12 +471,12 @@ def network_inputs_from_document(
     created = any(
         isinstance(row, dict)
         and row.get("subtask") == network.SUBTASK
-        and row.get("tool") == "hmc_create_virtual_network (create)"
+        and row.get("tool") == _CREATE_ROW
         for row in rows
     )
     saved = artifacts.get("test_vlan_id")
     vlan = saved if type(saved) is int and (created or wrote or problems) else None
-    if wrote and not (created and vlan is not None):
+    if wrote and not problems and not (created and vlan is not None):
         what = "test VLAN" if created else "create row"
         problems.append(
             f"ST9 wrote, but the file lost its {what}, so the run's network may not "
