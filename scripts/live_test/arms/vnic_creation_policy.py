@@ -2260,13 +2260,12 @@ def _fixture_prepared(hmc, packet, original):
         original, p, "prepare", "PREPARED"
     ):
         raise ValueError("fixture original preparation is incomplete")
-    if any(
+    if not same_resource(p["system_uuid"], packet["system_uuid"]) or any(
         p[k] != packet[k]
         for k in (
             "expected_commit",
             "configured_profile",
             "hmc_identity",
-            "system_uuid",
             "fixture_name",
             "caller_token",
         )
@@ -2352,15 +2351,17 @@ async def _fixture_inputs(hmc, packet, *, source_baselines=None):
         captured = original["retained"]["target"]
         expected = {
             "expected_commit": packet["expected_commit"],
-            "system_uuid": packet["system_uuid"],
-            "lpar_uuid": captured["uuid"],
             "expected_lpar_id": int(captured["id"]),
             "owner_token": packet["caller_token"],
             "expected_lpar_state": "not activated",
             "configured_profile": packet["configured_profile"],
             "hmc_identity": packet["hmc_identity"],
         }
-        if any(source_packet[k] != value for k, value in expected.items()):
+        if (
+            not same_resource(source_packet["system_uuid"], packet["system_uuid"])
+            or not same_resource(source_packet["lpar_uuid"], captured["uuid"])
+            or any(source_packet[k] != value for k, value in expected.items())
+        ):
             raise ValueError("fixture source evidence targets a different context")
         current = (
             await _source_snapshot(hmc, source_packet)
