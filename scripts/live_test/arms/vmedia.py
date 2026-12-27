@@ -487,8 +487,8 @@ def _keep_what_is_left(
             "only copied the record proves nothing when it is CLEAN: recovery looks only for "
             "what the subtasks of that file make. Check by hand when the first file is gone, "
             f"or for a missing VIOS or a scratch volume group.{_by_hand(what, recorded)} "
-            "When nothing is left, move aside each file that names it, also test-results-vmedia.json and "
-            "test-results-round2.json, then rerun"
+            "When nothing is left, move aside each file that names it, also "
+            "test-results-vmedia.json and test-results-round2.json, then rerun"
         )
 
 
