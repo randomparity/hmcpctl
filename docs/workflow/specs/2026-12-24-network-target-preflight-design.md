@@ -52,7 +52,7 @@ Preflight checks the target when the setting is present and the selection runs S
   HMC, and the template refusals and verdicts it exists for still apply.
 - **Configuration or credentials that fail** still exit 1, before any read.
 - The network arm's text names the approved VLAN and switch in place of the range. A release
-  window prints the same table, but it refuses to start with this setting (#2395).
+  window prints the same table, and its network arm needs this setting (#2542).
 
 Without the setting, neither preflight nor ST2 makes a new call or prints or records a new line.
 

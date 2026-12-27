@@ -74,8 +74,8 @@ round trip's records no longer fail with a refusal test, so a run in which only 
 add positive history for the round trip. The test's own failed row stays in the matrix, and the
 release window's check refuses it. A separate `hardware_matrix.py qualify` refuses a failed or
 skipped row for an operation its plan requires, and one that names no operation. The duplicate
-test's row names `network.create_network`, which no plan requires, so `qualify` can now accept a
-run in which only that test failed. That is accepted here. #2395 owns the release route.
+test's row names `network.create_network`, which no plan requires. Since #2542 `qualify` refuses
+every matrix of the full `network` group, so such a run does not qualify a release either.
 
 ## Recovery
 

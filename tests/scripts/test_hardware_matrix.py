@@ -12,7 +12,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from live_connection import offline_hmc_config
 from lpar.test_processor_move import boundary  # noqa: F401 — offline REST fixture
+from test_live_network_core import hmc, lab, script_run  # noqa: F401 — offline HMC
+from test_live_network_target import APPROVED
 
 ROOT = Path(__file__).parents[2]
 REFERENCE = "https://github.com/randomparity/hmcpctl/issues/2264#issuecomment-123"
@@ -1104,7 +1107,7 @@ def _write_recorded_state(root, sha, state, group):
         ),
     ],
 )
-async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
+async def test_st9_missing_slot_keeps_its_skip_and_never_qualifies(
     monkeypatch, candidate, mock_hmc, adapter_type, servers, operation, case
 ):
     from unittest.mock import AsyncMock
@@ -1238,11 +1241,8 @@ async def test_st9_missing_slot_qualifies_only_on_readable_inventory(
         {"operation": operation, "subtask": 9, "status": status} for status in expected
     ]
     selected = dict(plan(sha), arms=["lpar-netboot", "network"])
-    if operation is None:
-        with pytest.raises(matrix.MatrixError, match="required or unattributed"):
-            matrix.qualify(selected, [document(sha), value], root)
-    else:
-        assert matrix.qualify(selected, [document(sha), value], root)
+    with pytest.raises(matrix.MatrixError, match="full network"):
+        matrix.qualify(selected, [document(sha), value], root)
 
 
 @pytest.mark.parametrize("ambiguous", [False, True])
@@ -1836,7 +1836,10 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     monkeypatch,
     candidate,
     boundary,  # noqa: F811 — pytest fixture
+    lab,  # noqa: F811 — pytest fixture
 ):
+    import asyncio
+
     matrix = _matrix(monkeypatch)
     from live_test import runner
     from live_test.observation import Assertion
@@ -1868,6 +1871,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         )
         if group in {
             "round2",
+            "network",
             "dedicated",
             "lpar-power",
             "vmedia",
@@ -1893,6 +1897,9 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
             cleanup="passed",
             data={"private": "unfiltered"},
         )
+    network = await asyncio.to_thread(
+        script_run, lab, monkeypatch, "--core", candidate=root
+    )
     states["dedicated"], _ = await collect_core_inventory()
     states["lpar-power"] = await power_run(monkeypatch)
     states["vmedia"] = await _record_release_media(monkeypatch, root.parent)
@@ -1928,6 +1935,8 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         else matrix.generate_matrix(
             guest.results
             if group == "lpar-config"
+            else network
+            if group == "network"
             else _write_recorded_state(root, sha, state, state.group),
             root,
         )
@@ -1949,6 +1958,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     assert "unfiltered" not in json.dumps(coverage)
 
     for arm, group, reason in (
+        ("network", "network", "full network"),
         ("dedicated", "dedicated", "full dedicated"),
         ("lpar-power", "lpar-power", "full lpar-power"),
         ("vmedia", "vmedia", "vmedia cannot"),
@@ -2174,6 +2184,68 @@ async def test_core_power_matrix_is_exact(monkeypatch, candidate):
     _refuse_every_change(matrix, value)
 
 
+def test_core_network_matrix_is_exact(monkeypatch, candidate, lab):  # noqa: F811
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+    path = script_run(lab, monkeypatch, "--core", candidate=root)
+    saved = path.read_text()
+    value = matrix.generate_matrix(path, root)
+    # The mocked HMC has no bridge, shared adapter, Fibre Channel port or label.
+    assert (len(value["outcomes"]), len(value["observations"])) == (54, 7)
+    private = [value for value in APPROVED.values() if isinstance(value, str)]
+    assert not any(name in json.dumps(value) for name in private)
+    _refuse_every_change(matrix, value)
+
+    def refuse(change, reason):
+        document = json.loads(saved)
+        change(document)
+        path.write_text(json.dumps(document))
+        with pytest.raises(matrix.MatrixError, match=reason) as refused:
+            matrix.generate_matrix(path, root)
+        assert not any(name in str(refused.value) for name in private)
+
+    def retarget(**changes):
+        text = json.dumps(APPROVED | changes)
+        return lambda doc: doc["config"].update(network_target_json=text)
+
+    def hold(**changes):
+        return lambda doc: doc["artifacts"].update(changes)
+
+    def relabel(tool, /, **changes):
+        def change(document):
+            row = next(r for r in document["results"] if r["tool"].startswith(tool))
+            row.update(changes)
+
+        return change
+
+    target = "do not show their approved target"
+    for key in ("hmc_uuid", "system_uuid", "partition_uuid"):
+        refuse(retarget(**{key: "99999999-9999-4999-8999-999999999999"}), target)
+    for key in ("system_name", "partition_name"):
+        refuse(retarget(**{key: "other"}), target)
+    refuse(retarget(switch_id=7), target)
+    refuse(lambda doc: doc["config"].update(network_target_json=""), target)
+    refuse(lambda doc: doc.pop("artifacts"), target)
+    refuse(relabel("hmc_get_console_info", data=None), target)
+    refuse(relabel("hmc_get_console_info", tool="hmc_get_console_info"), target)
+    refuse(retarget(vlan_id=3151), "another VLAN")
+    refuse(hold(test_vlan_id=3151), "another VLAN")
+    refuse(hold(test_vswitch_id=0), "another VLAN")
+    refuse(hold(test_network_uuid="left"), "left a test network")
+    empty = "hmc_list_sea_adapters"
+    refuse(relabel(empty, tool=empty), "neither proved nor empty")
+    refuse(relabel(empty, data=["row"]), "neither proved nor empty")
+
+    path.write_text(saved)
+    sidecar = path.with_name("test-results-network-core-observations.json")
+    sidecar.unlink()
+    with pytest.raises(matrix.MatrixError):
+        matrix.generate_matrix(path, root)
+    path.unlink()
+    with pytest.raises((matrix.MatrixError, OSError)):
+        matrix.generate_matrix(path, root)
+
+
 @pytest.mark.asyncio
 async def test_core_media_matrix_is_exact(monkeypatch, candidate):
     from test_live_vmedia_arm import _make_arm, _run
@@ -2216,6 +2288,13 @@ async def test_core_media_matrix_is_exact(monkeypatch, candidate):
         matrix.generate_matrix(write(state), root)
 
 
+_LISTINGS_THAT_CAN_BE_EMPTY = {
+    "st19-hmc-list-optical-media",
+    "st2-hmc-list-virtual-networks",
+    "st2-hmc-list-adapters",
+}
+
+
 def _refuse_every_change(matrix, value, variable=()):
     altered = []
     for index, row in enumerate(value["outcomes"]):
@@ -2240,7 +2319,7 @@ def _refuse_every_change(matrix, value, variable=()):
             other = copy.deepcopy(value)
             other["observations"][index][field] = change
             altered.append(other)
-        if row["id"] == "st19-hmc-list-optical-media":
+        if row["id"] in _LISTINGS_THAT_CAN_BE_EMPTY:
             continue  # Only the row labels tell whether it may be absent.
         other = copy.deepcopy(value)
         del other["observations"][index]
@@ -2323,7 +2402,7 @@ async def _reject_disk_order(matrix, root, path, recover, value):
     path.write_text(original)
 
 
-async def _reject_duplicate_fields(matrix, root, path, recover, hmc):
+async def _reject_duplicate_fields(matrix, root, path, recover, hmc):  # noqa: F811
     import asyncio
 
     import live_test_evidence
@@ -2752,7 +2831,7 @@ def release_plan(monkeypatch, candidate):
     return root, dict(plan(sha), arms=arms, requirements=requirements)
 
 
-def _group_report(root, selected, failures=0, group="network"):
+def _group_report(root, selected, failures=0, group="sriov"):
     import asyncio
     from dataclasses import asdict
 
@@ -2816,7 +2895,7 @@ def test_group_requirements(monkeypatch, release_plan):
     assert hasattr(matrix, "check_group")
     root, selected = release_plan
     result = matrix.generate_matrix(_group_report(root, selected), root)
-    matrix.check_group(selected, "network", result, root)
+    matrix.check_group(selected, "sriov", result, root)
     for key, replacement in (
         ("group", "round2"),
         ("partial", True),
@@ -2828,7 +2907,7 @@ def test_group_requirements(monkeypatch, release_plan):
         ),
     ):
         with pytest.raises(matrix.MatrixError):
-            matrix.check_group(selected, "network", result | {key: replacement}, root)
+            matrix.check_group(selected, "sriov", result | {key: replacement}, root)
     for key, replacement in (
         ("assertions", ["other"]),
         ("assertions", [*selected["requirements"][0]["assertions"], "extra-claim"]),
@@ -2838,11 +2917,11 @@ def test_group_requirements(monkeypatch, release_plan):
         altered = copy.deepcopy(selected)
         altered["requirements"][0][key] = replacement
         with pytest.raises(matrix.MatrixError):
-            matrix.check_group(altered, "network", result, root)
+            matrix.check_group(altered, "sriov", result, root)
     with pytest.raises(matrix.MatrixError):
         matrix.check_group(
             selected | {"requirements": selected["requirements"][:-1]},
-            "network",
+            "sriov",
             result,
             root,
         )
@@ -2909,7 +2988,15 @@ def _vios_snapshot(output, baseline):
 
 
 def _group_attempt(
-    root, selected, monkeypatch, *, failures=0, swap=False, group="network"
+    root,
+    selected,
+    monkeypatch,
+    *,
+    failures=0,
+    swap=False,
+    group="sriov",
+    result=None,
+    entries=("target",),
 ):
     import tempfile
 
@@ -2919,13 +3006,13 @@ def _group_attempt(
 
     output = Path(tempfile.mkdtemp(dir=root.parent))
     execution = window.Execution(root, output)
-    result = _group_report(root, selected, failures, group)
+    result = result or _group_report(root, selected, failures, group)
     doc = json.loads(result.read_bytes())
     auth = {
         "candidate": selected["candidate"],
         "verification_plan": selected,
         "arms": [a for a in window.ARMS if a in selected["arms"]],
-        "mutation_boundary": {a: ["target"] for a in selected["arms"]},
+        "mutation_boundary": {a: list(entries) for a in selected["arms"]},
         "authorized": False,
         "vios_access": False,
     }
@@ -3016,29 +3103,29 @@ def test_group_eligibility(release_plan, monkeypatch):
     current, attempt = _group_attempt(root, selected, monkeypatch)
 
     def assess(record=attempt, plan=current):
-        return window.assess_group(root, "network", plan, [record])
+        return window.assess_group(root, "sriov", plan, [record])
 
     assert assess().eligible
     assert not assess(replace(attempt, grant_sha256="0" * 64)).eligible
     assert not assess(replace(attempt, after=attempt.before)).eligible
     assert not assess(
-        replace(attempt, original=attempt.window / "network-results.json")
+        replace(attempt, original=attempt.window / "sriov-results.json")
     ).eligible
-    for key in current["readings"]["network"]["values"]:
+    for key in current["readings"]["sriov"]["values"]:
         altered = copy.deepcopy(current)
-        altered["readings"]["network"]["values"][key] = "b" * 64
+        altered["readings"]["sriov"]["values"][key] = "b" * 64
         verdict = assess(plan=altered)
         assert not verdict.eligible
         if key in {"applied", "resources"}:
             assert "reconcile" in verdict.reasons
     for name in (
-        "network-results.json",
-        "network-observations.json",
-        "network-recovery.log",
+        "sriov-results.json",
+        "sriov-observations.json",
+        "sriov-recovery.log",
         "baseline-0-before.json",
-        "baseline-0-network-after.json",
+        "baseline-0-sriov-after.json",
         "inputs.json",
-        "network-matrix.json",
+        "sriov-matrix.json",
     ):
         path = attempt.window / name
         saved = path.read_bytes()
@@ -3054,13 +3141,71 @@ def test_group_eligibility(release_plan, monkeypatch):
         drift["snapshots"][0]["tables"][table][0][field] = "other"
         assert not assess(plan=drift).eligible
     altered = copy.deepcopy(current)
-    altered["authorization"]["mutation_boundary"]["network"] = ["other"]
+    altered["authorization"]["mutation_boundary"]["sriov"] = ["other"]
     assert not assess(plan=altered).eligible
     (root / "dirty").touch()
     assert not assess().eligible
     git(root, "add", "dirty")
     git(root, "commit", "-qm", "Change candidate")
     assert not assess().eligible
+
+
+def test_a_network_attempt_needs_the_authorized_target(
+    release_plan,
+    monkeypatch,
+    lab,  # noqa: F811
+    capsys,
+):
+    import run_release_window as window
+
+    root, selected = release_plan
+    monkeypatch.chdir(root)
+    target = APPROVED | {"vlan_id": 350}
+    result = script_run(lab, monkeypatch, "--core", target=target, candidate=root)
+    document = json.loads(result.read_text())
+    document["hmc"]["host"] = "hmc.example.test"  # As in the baseline snapshots.
+    result.write_text(json.dumps(document))
+    entry = window._network_approval(document["config"])
+    assert entry.endswith('"vlan_id":350}')
+
+    def attempt(text):
+        # The window's own reading of the settings, which the run need not share.
+        target = text.removeprefix("approved network target ")
+        settings = window.live_config.LiveTestConfig(
+            system_name=APPROVED["system_name"],
+            lp3_name=APPROVED["partition_name"],
+            network_target_json=target,
+        )
+        monkeypatch.setattr(
+            window.live_config.LiveTestConfig, "from_env_file", lambda: settings
+        )
+        monkeypatch.setattr(window, "HMCConfig", offline_hmc_config)
+        return _group_attempt(
+            root,
+            selected,
+            monkeypatch,
+            group="network",
+            result=result,
+            entries=("HMC", text),
+        )
+
+    current, approved = attempt(entry)
+    assert window.assess_group(root, "network", current, [approved]).eligible
+    capsys.readouterr()
+
+    # Approved for VLAN 3500, of which the run's own is only the start.
+    longer = entry.replace("}", "0}")
+    _, other = attempt(longer)
+    printed = capsys.readouterr().err
+    assert "LIVE_TEST_NETWORK_TARGET_JSON" in printed
+    assert APPROVED["system_name"] not in printed
+    record = json.loads((other.window / "network-attempt.json").read_text())
+    assert record["recovered"] and not record["proof_complete"]
+
+    # An attempt whose window did not compare the target is refused by the replay.
+    monkeypatch.setattr(window, "_confirm_target", lambda *_: True)
+    plan, skipped = attempt(longer)
+    assert "reconcile" in window.assess_group(root, "network", plan, [skipped]).reasons
 
 
 def test_group_history(release_plan, monkeypatch):
@@ -3073,7 +3218,7 @@ def test_group_history(release_plan, monkeypatch):
     current, good = _group_attempt(root, selected, monkeypatch)
 
     def assess(*history):
-        return window.assess_group(root, "network", current, history)
+        return window.assess_group(root, "sriov", current, history)
 
     assert not assess().eligible
     assert "reconcile" in assess(good, good).reasons
@@ -3093,7 +3238,7 @@ def test_group_history(release_plan, monkeypatch):
     verdict = assess(mixed, good)
     assert not verdict.eligible
     assert {"unavailable", "product"} <= verdict.attempts[0]
-    (mixed.window / "network-matrix.json").rename(mixed.window / "lost")
+    (mixed.window / "sriov-matrix.json").rename(mixed.window / "lost")
     assert {"reconcile", "unavailable", "product"} <= assess(mixed).reasons
     _, later = _group_attempt(root, selected, monkeypatch)
     assert {"reconcile", "unavailable", "product"} <= assess(mixed, later).reasons
@@ -3106,7 +3251,7 @@ def test_group_phases(release_plan, monkeypatch):
 
     root, selected = release_plan
     current, attempt = _group_attempt(root, selected, monkeypatch)
-    path = attempt.window / "network-attempt.json"
+    path = attempt.window / "sriov-attempt.json"
     record = json.loads(path.read_bytes())
     for field, value in (
         ("recovered", False),
@@ -3118,7 +3263,7 @@ def test_group_phases(release_plan, monkeypatch):
         changed = replace(
             attempt, attempt_sha256=window.profile_evidence.file_digest(path)
         )
-        assert not window.assess_group(root, "network", current, [changed]).eligible
+        assert not window.assess_group(root, "sriov", current, [changed]).eligible
     for key, value in (
         ("exit_code", False),
         ("passed", False),
@@ -3134,7 +3279,7 @@ def test_group_phases(release_plan, monkeypatch):
         )
         assert (
             "reconcile"
-            in window.assess_group(root, "network", current, [changed]).reasons
+            in window.assess_group(root, "sriov", current, [changed]).reasons
         )
 
 
@@ -3144,10 +3289,10 @@ def test_shared_history(release_plan, monkeypatch):
     import run_release_window as window
 
     root, selected = release_plan
-    plan, network = _group_attempt(root, selected, monkeypatch)
+    plan, sriov = _group_attempt(root, selected, monkeypatch)
     other, dedicated = _group_attempt(root, selected, monkeypatch, group="dedicated")
     plan["readings"].update(other["readings"])
-    for target, sibling in ((network, dedicated), (dedicated, network)):
+    for target, sibling in ((sriov, dedicated), (dedicated, sriov)):
 
         def assess(readings, sibling=sibling, target=target):
             return window.assess_group(
@@ -3172,12 +3317,12 @@ def test_sibling_projection(release_plan, monkeypatch):
     import run_release_window as window
 
     root, selected = release_plan
-    plan, network = _group_attempt(root, selected, monkeypatch)
+    plan, sriov = _group_attempt(root, selected, monkeypatch)
     other, dedicated = _group_attempt(root, selected, monkeypatch, group="dedicated")
     plan["readings"].update(other["readings"])
     # Independently captured files may still disagree, even when each pin is intact.
     saved = dedicated.window / "dedicated-matrix.json"
-    saved.write_bytes((network.window / "network-matrix.json").read_bytes())
+    saved.write_bytes((sriov.window / "sriov-matrix.json").read_bytes())
     path = dedicated.window / "dedicated-attempt.json"
     receipt = json.loads(path.read_bytes())
     receipt["files"][saved.name] = window.profile_evidence.file_digest(saved)
@@ -3185,8 +3330,8 @@ def test_sibling_projection(release_plan, monkeypatch):
     changed = replace(
         dedicated, attempt_sha256=window.profile_evidence.file_digest(path)
     )
-    for arm in ("network", "dedicated"):
-        verdict = window.assess_group(root, arm, plan, [network, changed])
+    for arm in ("sriov", "dedicated"):
+        verdict = window.assess_group(root, arm, plan, [sriov, changed])
         assert "reconcile" in verdict.reasons
         assert "reconcile" in verdict.attempts[1]
 
@@ -3195,11 +3340,11 @@ def test_profile_baseline_refusal(release_plan, monkeypatch, capsys):
     import run_release_window as window
 
     root, selected = release_plan
-    plan, network = _group_attempt(root, selected, monkeypatch)
+    plan, sriov = _group_attempt(root, selected, monkeypatch)
     plan["snapshots"][0]["tables"]["profiles"] = [
         {"lpar_name": "test", "name": "test", "io_slots": "PRIVATE-MALFORMED-SLOT"}
     ]
-    verdict = window.assess_group(root, "network", plan, [network, network])
+    verdict = window.assess_group(root, "sriov", plan, [sriov, sriov])
     assert len(verdict.attempts) == 2
     assert all("reconcile" in reasons for reasons in verdict.attempts)
     assert "PRIVATE-MALFORMED-SLOT" not in str(capsys.readouterr())
@@ -3218,7 +3363,7 @@ def test_original_loop_keeps_verified_failures(release_plan, monkeypatch, capsys
     mixed.original.symlink_to(mixed.original)
     # Exercise the pathlib reader even on Darwin's descriptor-based host.
     monkeypatch.setattr(window.evidence, "sys", SimpleNamespace(platform="linux"))
-    verdict = window.assess_group(root, "network", plan, [mixed, later])
+    verdict = window.assess_group(root, "sriov", plan, [mixed, later])
     expected = {"reconcile", "unavailable", "product"}
     assert verdict.attempts == (expected, set())
     assert verdict.reasons == expected
@@ -3237,13 +3382,13 @@ def test_original_loop_rejects_unverified_failures(release_plan, monkeypatch, ca
     mixed.original.symlink_to(mixed.original)
 
     def assess(attempt):
-        return window.assess_group(root, "network", plan, [attempt]).reasons
+        return window.assess_group(root, "sriov", plan, [attempt]).reasons
 
     wrong = mixed.window / "PRIVATE-LOOP"
     wrong.symlink_to(wrong)
     assert assess(replace(mixed, original=wrong)) == {"reconcile"}
     assert assess(replace(mixed, attempt_sha256="0" * 64)) == {"reconcile"}
-    saved = mixed.window / "network-results.json"
+    saved = mixed.window / "sriov-results.json"
     saved.write_bytes(saved.read_bytes() + b" ")
     assert assess(mixed) == {"reconcile"}
     assert "PRIVATE-LOOP" not in str(capsys.readouterr())

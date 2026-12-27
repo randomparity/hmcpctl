@@ -36,6 +36,7 @@ from live_test import config as live_config
 from live_test.arms import (
     dedicated_pcie,
     lpar_power,
+    network,
     partition_profiles,
     product_netboot,
     running_guest,
@@ -145,9 +146,19 @@ def require_observation_configuration() -> None:
         )
 
 
+def _network_approval(settings: Mapping[str, Any]) -> str:
+    """The authorization entry for the approved target in these live settings."""
+    target = network.core_target(
+        settings["network_target_json"], settings["system_name"], settings["lp3_name"]
+    )
+    return f"approved network target {target.model_dump_json()}"
+
+
 def _release_binding(
     arm: str, config: live_config.LiveTestConfig, hmc: HMCConfig, candidate: str
 ) -> tuple[Path, str, str | None]:
+    if arm == network.GROUP:
+        return Path(network.CORE_RESULT), _network_approval(vars(config)), None
     trust, source = _tls.trust_source(hmc)
     fallback = hmc.port == 443 and "port" not in hmc.model_fields_set
     connection = (
@@ -226,6 +237,7 @@ def _release_group(arm: str) -> str:
         "dedicated": dedicated_pcie.CORE_GROUP,
         lpar_power.GROUP: lpar_power.CORE_GROUP,
         vmedia.GROUP: vmedia.CORE_GROUP,
+        network.GROUP: network.CORE_GROUP,
         partition_profiles.GROUP: partition_profiles.CORE_GROUP,
     }.get(arm, arm)
 
@@ -280,12 +292,12 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             raise WindowError("configure the normal runner HMC environment first")
         require_observation_configuration()
         config = live_config.LiveTestConfig.from_env_file()
-        if "network" in selected and config.network_target_json:
-            # `main` prints only this type's text. #2395 will use the target instead.
-            raise live_config.LiveInputError(
-                f"Remove {network_target.SETTING} from .env: a release window does not "
-                "use the approved network target yet"
-            )
+        if network.GROUP in selected:
+            try:
+                _network_approval(vars(config))
+            except ValueError as error:
+                # `main` prints only this type's text, which names the setting.
+                raise live_config.LiveInputError(str(error)) from error
         hmc = HMCConfig()
         verdicts = [
             preflight._lpar_config_verdict(config, guest=True)
@@ -312,6 +324,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         "lpar-netboot",
         "lpar-config",
         "storage",
+        network.GROUP,
     } & selected:
         _, binding, _ = _release_binding(arm, config, hmc, candidate)
         if arm in {"storage", partition_profiles.GROUP}:
@@ -599,7 +612,13 @@ def _command(
     if arm in {"round2", "dedicated", lpar_power.GROUP, vmedia.GROUP}:
         result = f"test-results-{_release_group(arm)}.json"
         return plan["root"] / result, [*arguments, "--core"], None
-    if arm not in {"partition-profiles", "lpar-netboot", "lpar-config", "storage"}:
+    if arm not in {
+        "partition-profiles",
+        "lpar-netboot",
+        "lpar-config",
+        "storage",
+        network.GROUP,
+    }:
         return plan["root"] / f"test-results-{arm}.json", arguments, None
     authorization = plan["authorization"]
     if git(plan["root"], "rev-parse", "HEAD") != authorization["candidate"] or git(
@@ -614,7 +633,7 @@ def _command(
     )
     if binding not in authorization["mutation_boundary"][arm]:
         raise WindowError("arm configuration changed, obtain fresh authorization")
-    if arm in {"storage", partition_profiles.GROUP}:
+    if arm in {"storage", partition_profiles.GROUP, network.GROUP}:
         arguments.append("--core")
     else:
         arguments.extend(["--results-file", result])
@@ -696,6 +715,31 @@ def _compare_and_export(
         ["scripts/hardware_matrix.py", "matrix", result, "--output", matrix],
         recovery=True,
     )
+
+
+def _on_approved_target(document: Any, authorization: dict[str, Any]) -> bool:
+    """Whether a network run used the target that the operator authorized."""
+    try:
+        approval = _network_approval(document["config"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return approval in authorization["mutation_boundary"][network.GROUP]
+
+
+def _confirm_target(result: Path, authorization: dict[str, Any]) -> bool:
+    """Tell the operator when a network run's file does not show the authorized target."""
+    try:
+        document = read_json(result, 16 * 1024 * 1024)
+    except (OSError, ValueError):
+        document = None
+    if _on_approved_target(document, authorization):
+        return True
+    print(
+        f"The network results do not show the authorized {network_target.SETTING}. Do "
+        "not use this attempt's evidence; find out which target the arm changed",
+        file=sys.stderr,
+    )
+    return False
 
 
 def _finish(
@@ -834,18 +878,27 @@ def _attempt(
             )
         finally:
             saved = _retain(arm, result, execution.output) if execution.safe else {}
+        # Also after a failed recovery, when that target may still hold the run's objects.
+        approved = (
+            arm != network.GROUP
+            or result not in saved
+            or _confirm_target(result, plan["authorization"])
+        )
         if (
             record["recovered"]
             and result in saved
             and (arm != "lpar-netboot" or record["inactive"])
         ):
-            record["proof_complete"] = _finish(
-                arm,
-                result,
-                execution,
-                captures,
-                saved,
-                candidate=plan["authorization"]["candidate"],
+            record["proof_complete"] = (
+                _finish(
+                    arm,
+                    result,
+                    execution,
+                    captures,
+                    saved,
+                    candidate=plan["authorization"]["candidate"],
+                )
+                and approved
             )
         if (
             record["arm_passed"]
@@ -1051,6 +1104,7 @@ def _verify_authorization(attempt, plan, document):
         and hardware_matrix.digest(auth)
         == hardware_matrix.digest(plan["authorization"])
         and inputs["systems"] == plan["systems"]
+        and (attempt.arm != network.GROUP or _on_approved_target(document, auth))
     )
     return frozen
 

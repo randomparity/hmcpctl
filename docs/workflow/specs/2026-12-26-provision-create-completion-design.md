@@ -19,6 +19,7 @@ partition can appear after the journal says that it was not created.
 | REST create | HTTP 4xx, or 500 whose message starts with `REST0126` | refused |
 | REST create | the connection was never opened (`httpx.ConnectError`, `ConnectTimeout`) | no |
 | REST create | any other `HMCTransportError`; any other HTTP status; a success reply without a partition | unknown |
+| REST create | `ValueError`: a reply of any status that cannot be decoded | unknown |
 | After a refused REST create, before `mksyscfg` | `ValueError` from local checks | refused, then nothing |
 | `mksyscfg` | `ValueError` from local checks; `HMCCLIError` without a cause from the record builder | no |
 | `mksyscfg` | exit status 1 to 127 without a signal | refused |
@@ -35,9 +36,16 @@ physical-I/O path also replaces the CLI error with a plain `HMCError`.
 `creation/core.py` sends the create, so it keeps the evidence. `CreateAttempt.may_exist` starts
 true, because an attempt that says nothing proves nothing. `_create_and_stamp_lpar` clears it on
 entry. `CreateAttempt.sending()` wraps the REST and the `mksyscfg` send: it sets the field, and
-clears it again only for an error that the table marks "refused" or "no". In
-both wrapped calls, a `ValueError` can only come before the send: the client and the transport
-turn later ones into `HMCError`. The record builder refuses a value, such as a name with a comma,
+clears it again only for an error that the table marks "refused" or "no".
+
+A `ValueError` from the `mksyscfg` call can only come before the send: the transport turns later
+ones into `HMCCLIError`. The REST call is different (#2577). The client decodes the reply after
+the send, and an unusable charset raises `UnicodeError` or a plain `ValueError`. The system UUID
+and the document are checked before that call, so no refusal to send is known to raise a
+`ValueError` from it. The REST caller therefore sets `may_exist` for each `ValueError`; if one did
+come before the send, the create would end unknown, which is the safe result.
+
+The record builder refuses a value, such as a name with a comma,
 with an `HMCCLIError` that has no cause. The native errors that hide their cause after a send are
 all `CreateSubmissionError`, so they stay unknown. `create_lpar_via_cli` passes on `remote_nonzero_completed`, which
 it drops today. A shell reports a command killed by a signal as 128 or more, so that is unknown.
@@ -65,7 +73,8 @@ other callers do not change.
 3. **Accepted:**
    - A refusal or an unsent create that the table does not list, such as a 500 with another code,
      a failed SSH key exchange or a host name whose several addresses all refuse, ends
-     `uncertain`. Its cost is one check by the operator.
+     `uncertain`. Its cost is one check by the operator. An HTTP 4xx whose body cannot be decoded
+     ends the same way, because the decoding error hides the status.
    - `resume` still settles an open create `not_applied` when no partition is listed, and creates
      again. Excluded by the operator; the message tells the operator to look first.
    - `REST0126` wraps the error of a console command that ended, and one storage write had changed
