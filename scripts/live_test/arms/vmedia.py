@@ -112,6 +112,7 @@ _MOVE_ASIDE = (
     "test-results-round2.json"
 )
 _TARGET_ROW = "vmedia targets"
+_PARTITION = "test partition"
 
 
 class _Refused(Exception):
@@ -437,6 +438,17 @@ async def _intended_vios(
     return holders[0]
 
 
+def _by_hand(what: str, recorded: str | None) -> str:
+    """The check that recovery cannot do: it looks the test partition up by its name."""
+    if what != _PARTITION or not recorded:
+        return ""
+    return (
+        " Recovery looks the partition up by its name. When that name now belongs to "
+        f"another one, check the {what} with UUID {recorded} by hand, whatever recovery "
+        "reports: its state, its pending boot order and its media."
+    )
+
+
 def _require_recorded(
     state: RunState, recorded: str | None, found: str, what: str
 ) -> None:
@@ -457,8 +469,8 @@ def _require_recorded(
     raise _Refused(
         f"this run or the saved results it restored recorded {what} "
         f"{recorded or '(missing)'}, but the configured one is {found}. Run "
-        "scripts/live_test_recovery.py on the earlier run's file or its copy. "
-        f"{advice} {_MOVE_ASIDE}, then rerun"
+        "scripts/live_test_recovery.py on the earlier run's file or its copy."
+        f"{_by_hand(what, recorded)} {advice} {_MOVE_ASIDE}, then rerun"
     )
 
 
@@ -474,8 +486,8 @@ def _keep_what_is_left(
             "scripts/live_test_recovery.py on the file of the run that made it. A file that "
             "only copied the record proves nothing when it is CLEAN: recovery looks only for "
             "what the subtasks of that file make. Check by hand when the first file is gone, "
-            "or for a missing VIOS or a scratch volume group. When nothing is left, move "
-            "aside each file that names it, also test-results-vmedia.json and "
+            f"or for a missing VIOS or a scratch volume group.{_by_hand(what, recorded)} "
+            "When nothing is left, move aside each file that names it, also test-results-vmedia.json and "
             "test-results-round2.json, then rerun"
         )
 
@@ -513,7 +525,7 @@ def record_partition(state: RunState, found: str | None) -> None:
     left = ["a saved boot order"] if artifacts.vmedia_orig_boot_order else []
     if artifacts.vmedia_powered_on:
         left.append("a power-on that was not undone")
-    _keep_what_is_left(left, artifacts.lp3_uuid, found, "test partition", "")
+    _keep_what_is_left(left, artifacts.lp3_uuid, found, _PARTITION, "")
     artifacts.lp3_uuid = found
 
 
@@ -532,7 +544,7 @@ async def _confirm_partition(client: Client, state: RunState, subtask: int) -> N
         raise _Refused(
             f"the test partition {config.lp3_name!r} could not be read on the system"
         )
-    _require_recorded(state, state.artifacts.lp3_uuid, found, "test partition")
+    _require_recorded(state, state.artifacts.lp3_uuid, found, _PARTITION)
     state.artifacts.lp3_uuid = found
 
 
@@ -687,17 +699,25 @@ async def _create_repository(
 
 async def _repository_reads(
     client: Client, state: RunState, subtask: int, row: str, vg: str, *, present: bool
-) -> bool:
-    """Whether a read of *vg* passed and shows the repository *present*, or gone."""
+) -> bool | None:
+    """Whether a read of *vg* shows the repository *present*, or gone; None if it failed."""
     st, data = await state.call(
         client,
         "hmc_get_media_repository",
         vios_name_or_uuid=state.artifacts.vios_uuid,
         vg_uuid=vg,
     )
-    if st != "PASS" or bool(data) is present:
+    if st != "PASS":
+        # Only a delete leaves the mark set before a read that expects no repository.
+        after_delete = not present and state.artifacts.vmedia_repo_pending is not None
+        why = "the read after the delete failed"
+        state.record(
+            subtask, row, st, data, _pending_note(state, why) if after_delete else ""
+        )
+        return None
+    if bool(data) is present:
         state.record(subtask, row, st, data)
-        return st == "PASS"
+        return True
     found = "still has a" if data else "has no"
     state.record(subtask, row, "FAIL", data, f"the volume group {found} repository")
     return False
@@ -868,6 +888,8 @@ _ST17_ROWS = (
     _READ_GONE,
     _RESTORE,
 ) = _ST17_ROWS
+#: Only after a first delete that did not pass, so a run without one has no such row.
+_READ_MAIN = "hmc_get_media_repository (main)"
 
 
 def _before_delete(state: RunState, vg: str) -> None:
@@ -881,9 +903,11 @@ def _before_delete(state: RunState, vg: str) -> None:
         state.checkpoint()
 
 
-def _after_delete(state: RunState, *, gone: bool) -> None:
-    state.artifacts.vmedia_repo_created = not gone
-    state.artifacts.vmedia_repo_pending = None
+def _after_delete(state: RunState, *, gone: bool | None) -> None:
+    """Settle the claim when the end of the delete is known; None leaves the mark."""
+    if gone is not None:
+        state.artifacts.vmedia_repo_created = not gone
+        state.artifacts.vmedia_repo_pending = None
 
 
 async def _cycle_repository(client: Client, state: RunState, vg: str) -> str | None:
@@ -894,10 +918,12 @@ async def _cycle_repository(client: Client, state: RunState, vg: str) -> str | N
     st, data = await state.call(
         client, "hmc_delete_media_repository", vios_name_or_uuid=vios, vg_uuid=vg
     )
-    _after_delete(state, gone=st == "PASS")
     state.record(17, _DELETE_MAIN, st, data)
     if st != "PASS":
+        gone = await _repository_reads(client, state, 17, _READ_MAIN, vg, present=False)
+        _after_delete(state, gone=gone)
         return "the main repository was not deleted"
+    _after_delete(state, gone=True)
     size = config.vmedia_short_repository_size_mib
     if not await _create_repository(client, state, 17, _CREATE_SMALL, vg, size):
         return "the small repository was not created"
@@ -911,11 +937,10 @@ async def _cycle_repository(client: Client, state: RunState, vg: str) -> str | N
         client, "hmc_delete_media_repository", vios_name_or_uuid=vios, vg_uuid=vg
     )
     state.record(17, _DELETE_SMALL, st, data)
-    if st != "PASS":
-        _after_delete(state, gone=False)
-        return "the small repository was not deleted"
     gone = await _repository_reads(client, state, 17, _READ_GONE, vg, present=False)
     _after_delete(state, gone=gone)
+    if st != "PASS":
+        return "the small repository was not deleted"
     if not gone:
         return "the small repository may still be there"
     size = config.vmedia_repository_size_mib

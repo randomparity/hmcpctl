@@ -1428,6 +1428,9 @@ async def test_a_stale_restored_identity_stops_every_write(
 
     assert _mutations(hmc) == []
     assert value is None or "test-results-round2.json" in str(state.results)
+    by_hand = f"check the test partition with UUID {value} by hand"
+    named = by_hand in str(state.results)
+    assert named is (key == "lp3_uuid" and value is not None)
     # Recovery can confirm a file without a partition UUID, but not one without a VIOS.
     assert key == "vios_uuid" or "always exits 2" not in str(state.results)
     # The record stays: recovery needs it to find what the earlier run left.
@@ -2125,7 +2128,7 @@ async def test_one_wrong_discovery_read_does_not_claim_the_operators_repository(
         (DELETE, 1, [CREATE], True),
         (CREATE, 2, [CREATE, DELETE], False),
         (DELETE, 2, [CREATE, DELETE, CREATE], True),
-        ("hmc_get_media_repository", 6, [CREATE, DELETE, CREATE, DELETE], True),
+        ("hmc_get_media_repository", 6, [CREATE, DELETE, CREATE, DELETE], False),
         (CREATE, 3, [CREATE, DELETE, CREATE, DELETE], False),
     ],
 )
@@ -2145,7 +2148,8 @@ async def test_st17_stops_at_the_first_failed_write(
     assert artifacts.vmedia_vg_uuid == (CONFIGURED_VG if claimed else None)
     assert artifacts.vmedia_repo_pending == (None if claimed else CONFIGURED_VG)
     rows = [r["tool"] for r in state.results if r["subtask"] == 17]
-    assert sorted(rows) == sorted(vmedia._ST17_ROWS)
+    read_back = [vmedia._READ_MAIN] if (tool, number) == (DELETE, 1) else []
+    assert sorted(rows) == sorted([*vmedia._ST17_ROWS, *read_back])
 
     await _run(state, 18, 20, 22)
 
@@ -2280,6 +2284,66 @@ def test_a_stopped_delete_never_leads_to_the_delete_of_a_later_repository(
         report = _recovered(hmc, monkeypatch, results, capsys)[1]
         assert "media repository unconfirmed" in report
         assert "delete-media-repo" not in report
+        _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
+        assert hmc.repository_vg == CONFIGURED_VG
+
+
+@pytest.mark.parametrize(
+    ("number", "reply", "done", "read", "end"),
+    [
+        *((number, UNREADABLE, False, None, "claimed") for number in (1, 2, 3)),
+        *((number, UNREADABLE, True, None, "gone") for number in (1, 2, 3)),
+        *((number, UNREADABLE, False, UNREADABLE, "unknown") for number in (1, 2, 3)),
+        *((number, UNREADABLE, True, UNREADABLE, "unknown") for number in (1, 2, 3)),
+        # ST17 does not read after a first delete that passed.
+        *((number, ("PASS", {}), True, UNREADABLE, "unknown") for number in (2, 3)),
+    ],
+)
+def test_only_a_listing_settles_a_delete_that_gave_no_clear_success(
+    arm, monkeypatch, tmp_path, capsys, number, reply, done, read, end
+):
+    """#2570. The *number*th delete of ST17 and ST22, and the read after it."""
+    state, hmc = arm
+    _without_repository(hmc)
+    deletes, answers = 0, []
+
+    async def call(_state, client, name, **kwargs):
+        nonlocal deletes
+        if name == READ and answers:
+            return answers.pop() or await hmc.call(client, name, **kwargs)
+        deletes += name == DELETE
+        if name != DELETE or deletes != number:
+            return await hmc.call(client, name, **kwargs)
+        answers.append(read)
+        if done:
+            await hmc.call(client, name, **kwargs)
+        return reply
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+    status, results = _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY)
+    assert status == 1 and not answers
+    record = json.loads(results.read_text())["artifacts"]
+    assert record["vmedia_repo_pending"] == (
+        CONFIGURED_VG if end == "unknown" else None
+    )
+    if end == "claimed":
+        if number == 3:
+            assert record["vmedia_repo_created"]
+            _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
+        assert hmc.repository_vg is None and deletes == max(number, 2) + (number > 1)
+        return
+
+    assert not record["vmedia_repo_created"]
+    assert ("the read after the delete failed" in results.read_text()) is (
+        end == "unknown"
+    )
+    hmc.repository_vg = CONFIGURED_VG  # Its own, or one that someone made later.
+    for _ in range(2):
+        code, report = _recovered(hmc, monkeypatch, results, capsys)
+        assert "delete-media-repo" not in report
+        if end == "unknown":
+            assert code and "CLEAN" not in report
+            assert "a delete that was interrupted or gave no clear result" in report
         _saved_run(state, hmc, monkeypatch, tmp_path, REPOSITORY, 22)
         assert hmc.repository_vg == CONFIGURED_VG
 

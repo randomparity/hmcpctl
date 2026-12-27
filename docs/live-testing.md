@@ -372,8 +372,8 @@ former `vmedia` arm, and require exit 0, with these exceptions:
   rerun of the older arm can remove every trace of a create that failed or was interrupted.
 - `media repository left` means that the file claims a create that passed and shows no delete after
   it. A file cannot show a delete made by hand or with another copy of it. A file saved before #2560
-  cannot show one that was interrupted either, and a later file cannot show one whose confirming
-  read failed. So find out who made the repository before you run the printed `delete-media` and
+  cannot show one that was interrupted either, and one saved before #2570 cannot show one whose
+  end was unclear. So find out who made the repository before you run the printed `delete-media` and
   `delete-media-repo` commands, or subtask 22 on the file.
 
 Also check `test-results-vmedia.json` and `test-results-round2.json` when they exist, even when they
@@ -1117,7 +1117,8 @@ The former `vmedia` group and the bare `scripts/live_vmedia.py` command are gone
   group of that VIOS. If a target is missing, unreadable, ambiguous or not the one a saved
   file recorded, a `vmedia targets` FAIL row says why and subtasks 17–20 write nothing. For
   a different recorded target, run recovery on the earlier run's file, or its copy if a
-  rerun replaced it; when it is clean, move aside the files the row names. Recovery always
+  rerun replaced it; when it is clean, move aside the files the row names. For a test partition,
+  first do the check by hand that the next item gives. Recovery always
   exits 2 for a file that names no VIOS. If that file names media, look for them on every
   VIOS by hand; if a first run was refused, nothing was written.
 - **Recorded targets.** Subtasks 0 and 1 record the VIOS by the same rule in every arm, and read
@@ -1128,6 +1129,10 @@ The former `vmedia` group and the bare `scripts/live_vmedia.py` command are gone
   none, also after a failed read, the run stops with exit 1 before any change and writes no
   results file. Its message names what is left and where. Run recovery on the file of the run
   that made it: a CLEAN result for a file that only copied the record proves nothing.
+  Recovery looks the test partition up by its name. When that name now belongs to another partition,
+  check the one with the recorded UUID by hand, whatever recovery reports: its state
+  (`hmcpctl lpars state <UUID>`), its pending boot order
+  (`hmcpctl lpars read-boot-order <system> <UUID>`) and media of the run that are mapped to it.
 - **Repository.** Subtask 16 reads every volume group for the repository. When
   none holds one, it creates one in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and
   subtasks 17 and 22 delete it again. It reads that group once more right before the create, and
@@ -1209,7 +1214,9 @@ that restores another run's file never writes that file's boot order. It prints 
 A file saved before #2560 can hold an order that its run copied from another file.
 
 **A repository that may be the run's.** A create that failed, lost its reply or was interrupted
-may still have made a repository, and an interrupted delete may have left one. The run then claims
+may still have made a repository, and a delete that was interrupted may have left one. So may one
+that did not pass or whose confirming read failed. After such a delete only a read that shows the
+repository gives the run its claim back, and a read that shows none settles it. Otherwise the run claims
 nothing, deletes nothing and records the volume group. Its `MANUAL RECOVERY REQUIRED` row and
 recovery's `media repository unconfirmed` name that group and the command that lists its media. The same happens when a run restores an
 earlier file that claims a repository, because subtask 16 did not create it in this run. An older
@@ -1218,7 +1225,9 @@ file's claim is treated in this way too, so subtask 22 no longer deletes on it. 
 1. List the media with `hmcpctl storage list-optical-media <VIOS> --vg <group> --system <system>`,
    and find out who made the repository. In the copy of the file, a create row that passed with no
    passed delete row after it means that the run made one and may have stopped while it deleted
-   it. One that is there now can still be a later one. If no run made it, keep it and go to step 3.
+   it, or could not read what a failed delete left. After a passed delete row, one that is there now
+   was most likely made later, and without such a row it can still be a later one. If no run made
+   it, keep it and go to step 3.
 2. If a run made it, delete each medium of the run with
    `hmcpctl storage delete-media <VIOS> --vg <group> --name <medium> --system <system>`, and then the
    repository with `hmcpctl storage delete-media-repo <VIOS> --vg <group> --system <system>`.
