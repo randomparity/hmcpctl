@@ -1194,6 +1194,21 @@ async def test_saved_record_matches_uuids_in_any_letter_case(live_boundary):
     assert arm.configured(document["baseline"], respelled) == expected
 
 
+def test_expected_change_comes_from_the_bound_adapter(live_boundary):
+    rows = []
+    for index, identity in enumerate((OTHER, UUID.upper(), OTHER.replace("b", "c"))):
+        row = copy.deepcopy(live_boundary.rows[0])
+        row["UUID"] = identity
+        row["Resource"]["VirtualSlotNumber"] = str(4 + index)
+        row["Resource"]["TaggedVLANIDs"] = str(201 + index)
+        rows.append(row)
+    packet = {**live_boundary.packet, "case": "vlan-add"}
+    expected, _ = arm.configured({"adapters": rows}, packet)
+    assert expected["addl_vlan_ids"] == [101, 202]
+    with pytest.raises(KeyError):
+        arm.configured({"adapters": [rows[0], rows[2]]}, packet)
+
+
 @pytest.mark.asyncio
 async def test_saved_changes_naming_one_adapter_twice_are_refused(live_boundary):
     run_path, _, _ = await healthy(live_boundary)
