@@ -6,7 +6,7 @@ Issue #2598. ADR 0469 owns UUID comparison; no new ADR.
 
 `_cleanup_probe_partition` in `dedicated_pcie.py` checks this run's marker on the partition with
 the probe's name, but deletes by the UUID saved from the create. It never checks that both mean
-one partition. If the HMC had returned another partition's UUID, that partition would be deleted.
+one partition. If the HMC had returned another partition's UUID, that partition could be deleted.
 
 ## Scope
 
@@ -41,8 +41,8 @@ The main cleanup does not change. The bare-CEC test shares only that and creates
 ## Success
 
 1. A saved UUID that matches in another letter case: slot removed, probe deleted.
-2. A live UUID that is different, malformed, missing or unreadable, with one saved: no slot removal
-   and no delete is sent for the probe, and the row above is written.
+2. Marker matched, UUID saved, and the live one different, malformed, missing or unreadable: no slot
+   removal and no delete is sent for the probe, and the row above is written.
 3. No saved UUID: the probe is deleted by name after the marker check.
 4. The guide stays true.
 
