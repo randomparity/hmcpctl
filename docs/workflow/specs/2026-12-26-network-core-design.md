@@ -38,8 +38,8 @@ reads no labels and no native adapter listing, unless the file holds rows of tho
 
 Exit 2 follows, with the checks still run where the file allows, when the file
 
-- has a group and subtasks that do not belong together. A `run` block with subtasks 2 and 9 and
-  a missing or other group than `network` counts as this route;
+- has a group and subtasks that do not belong together. A `run` block with exactly subtasks 2 and
+  9 and a missing or other group than `network` counts as this route;
 - does not say whether the run completed, or finished without rows of both subtasks;
 - has a row that does not name its subtask or step, or a row of a step the route leaves out;
 - has no readable target for its own system and partition. Then only the adapter baseline is compared;
@@ -72,8 +72,6 @@ recognized by a duplicate VLAN call, or by an unmet duplicate assertion in the c
     approved VLAN does not depend on them.
   - A file edited by hand to a consistent other group is read as that group.
   - Recovery finds a leftover label of an earlier full run only from that run's own file.
-  - Recovery exits 2 after a refusal if a saved system, partition or VIOS row failed, as for
-    `network`.
 - **Covered elsewhere:** release dispatch and evidence (#2542), interrupted runs (#2394), finding the
   system by UUID in recovery (#2545), hardware runs (#2279).
 
@@ -93,8 +91,9 @@ recognized by a duplicate VLAN call, or by an unmet duplicate assertion in the c
   that differs, no write is sent.
 - C3: preflight names the approved VLAN and switch and denies the other changes. The runner takes
   only the reserved results name. Recovery exits 0 for a clean file, 1 for a network left on the
-  approved VLAN, and 2 for an interrupted file and for each kind of damage listed above. No message
-  about a clean or interrupted file names a storage, label or refusal step.
+  approved VLAN or with the run prefix for it, and 2 for an interrupted file and for each kind of
+  damage listed above. No message about a clean or interrupted file names a storage, label or
+  refusal step.
 - C4: one test for each damaged form of the row: subtask, note, data, count, position, and a create
   row that contradicts it.
 - C5: the ST9 applied-state spec says that `hardware_matrix.py qualify` also refuses a failed or
