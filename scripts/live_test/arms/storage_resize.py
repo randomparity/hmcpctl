@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.storage.resources import partition_size_mib
 
@@ -363,7 +364,7 @@ async def exercise_vdisk_resize(client: Client, state: RunState) -> None:
     if state.artifacts.storage_disk_name is not None:
         resize.skip("the scratch disk is unresolved; the repository is not grown")
         return
-    if not resize.vg:
+    if not is_uuid(resize.vg):
         resize.skip(
             "the configured volume group was not resolved; repository not grown"
         )

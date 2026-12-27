@@ -439,8 +439,8 @@ async def test_the_disk_is_deleted_when_only_the_groups_letter_case_changes(
 
 
 @pytest.mark.asyncio
-async def test_a_group_without_a_uuid_creates_no_disk(monkeypatch):
-    state, hmc = _state(monkeypatch)
+async def test_a_group_without_a_uuid_changes_nothing(monkeypatch):
+    state, hmc = _state(monkeypatch, repository_resize_gib=11)
     hmc.vg_uuid = "vg-R1"
 
     await _run(state)
