@@ -24,6 +24,7 @@ from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
 from live_test.observation import CLEANUP, Assertion, CallFailure, plain_data  # noqa: E402
 from live_test.recovery import pcie as pcie_recovery  # noqa: E402
+from live_test.redaction import redact_failure_text  # noqa: E402
 from live_test.runner import RunState  # noqa: E402
 
 #: The arm's own settings. Everything else on `LiveTestConfig` keeps its
@@ -1044,8 +1045,11 @@ async def test_probe_cleanup_requires_the_saved_uuid_in_any_letter_case(
     assert [r[2] for r in rows] == ([] if matched else ["FAIL", "FAIL"])
     name = f"live-{holder['marker']}-createtime"
     for row in rows:
+        # The results file keeps the redacted row, which cuts the command's `//0`.
+        stored = redact_failure_text(row[3])
         for text in ("MANUAL RECOVERY REQUIRED", name, _DRC, _PROBE_UUID, read):
-            assert text in row[3]
+            assert text in stored
+        assert "two slashes and 0" in stored
 
 
 def _fixture_absent_after_delete(responses: dict[str, Any]) -> None:

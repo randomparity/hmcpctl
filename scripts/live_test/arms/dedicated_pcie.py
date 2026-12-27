@@ -1713,7 +1713,8 @@ async def _cleanup_probe_partition(
             f"unreadable), not as the saved {probe.lpar_uuid!r}. No slot was removed "
             "and it was NOT deleted. Check which partition each UUID names. Once "
             f"{probe.lpar_name!r} is confirmed as this run's probe: if its profile lists "
-            f"slot {fixture.drc_index!r}, run {removal}, then delete it.",
+            f"slot {fixture.drc_index!r}, run {removal} (the slot index is followed by "
+            "two slashes and 0), then delete it.",
         )
         return False
 
