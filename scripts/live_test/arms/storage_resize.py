@@ -20,11 +20,12 @@ from typing import TYPE_CHECKING
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.storage.resources import partition_size_mib
 
 from ..observation import Assertion
-from ..results import field
+from ..results import field, same_resource
 from .storage import vios_command
 from .storage_lifecycle import (
     LISTING_NAME,
@@ -181,7 +182,7 @@ class _Resize(_Scenario):
             )
             return
         extended = await self.extend(free)
-        if self.vg != vg:
+        if not same_resource(self.vg, vg):
             self.record_extend(*extended, restored=False)
             self.manual(
                 f"{self.name} was created in volume group {vg} on VIOS {self.vios}, but "
@@ -363,7 +364,7 @@ async def exercise_vdisk_resize(client: Client, state: RunState) -> None:
     if state.artifacts.storage_disk_name is not None:
         resize.skip("the scratch disk is unresolved; the repository is not grown")
         return
-    if not resize.vg:
+    if not is_uuid(resize.vg):
         resize.skip(
             "the configured volume group was not resolved; repository not grown"
         )

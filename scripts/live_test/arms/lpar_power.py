@@ -296,7 +296,7 @@ async def _complete_mapping_proof(
                 )
             )
         )
-        if (decoded.lpar_uuid or "").casefold() != (run.p_uuid or "").casefold():
+        if not same_resource(decoded.lpar_uuid, run.p_uuid):
             foreign.append(json.dumps(item, sort_keys=True, separators=(",", ":")))
     return frozenset(projected), tuple(sorted(foreign))
 
@@ -1145,7 +1145,7 @@ async def _saved_profile_active(
 
 def _mapped(mappings: frozenset[tuple[str, ...]] | None, run: Run) -> bool:
     return any(
-        backing == run.volume and client_uuid.lower() == (run.p_uuid or "").lower()
+        backing == run.volume and same_resource(client_uuid, run.p_uuid)
         for _, client_uuid, _, backing in mappings or ()
     )
 
@@ -1196,7 +1196,8 @@ async def _record_vios_rmc(client: Client, state: RunState, run: Run) -> None:
     )
 
 
-def _dry_run_mapping_ids(data: object) -> frozenset[tuple[str, str]] | None:
+def _dry_run_mapping_ids(data: object, vios_uuid: str) -> frozenset[str] | None:
+    """The mappings the dry run would detach, only when all are on the run's VIOS."""
     steps = result_field(data, "steps")
     if not isinstance(steps, (list, tuple)):
         return None
@@ -1218,11 +1219,11 @@ def _dry_run_mapping_ids(data: object) -> frozenset[tuple[str, str]] | None:
         if not isinstance(item, Mapping):
             return None
         vios, identity = item.get("vios_uuid"), item.get("mapping_id")
-        if not isinstance(vios, str) or not vios:
+        if not same_resource(vios, vios_uuid):
             return None
         if not isinstance(identity, str) or not identity:
             return None
-        identities.append((vios.casefold(), identity))
+        identities.append(identity)
     return frozenset(identities) if len(set(identities)) == len(identities) else None
 
 
@@ -1332,6 +1333,7 @@ async def _client_adapters(client: Client, state: RunState, run: Run) -> Any:
 
 
 async def _decommission_cases(client: Client, state: RunState, run: Run) -> None:
+    assert run.vios is not None
     run.decommission_failed = True
     op = "lpar.decommission"
     lpar = run.p_uuid or ""
@@ -1349,11 +1351,11 @@ async def _decommission_cases(client: Client, state: RunState, run: Run) -> None
     run.data[op] = data
     expected = (
         frozenset(
-            (run.vios.uuid.casefold(), identity)
+            identity
             for identity, client_uuid, _, _ in before_proof[0]
-            if client_uuid.casefold() == lpar.casefold()
+            if same_resource(client_uuid, lpar)
         )
-        if before_proof is not None and run.vios is not None
+        if before_proof is not None
         else None
     )
     inventoried = (
@@ -1361,7 +1363,7 @@ async def _decommission_cases(client: Client, state: RunState, run: Run) -> None
         and _dry_run_inventoried(data, run, before[1])
         and expected is not None
         and bool(expected)
-        and _dry_run_mapping_ids(data) == expected
+        and _dry_run_mapping_ids(data, run.vios.uuid) == expected
     )
     run.hold(op, "dry-run-inventoried", inventoried)
     after = (
@@ -1389,7 +1391,7 @@ async def _decommission_cases(client: Client, state: RunState, run: Run) -> None
     volumes = await _volumes(client, state, run)
     left = proof[0] if proof is not None else None
     mapping_absent = left is not None and not any(
-        client_uuid.casefold() == lpar.casefold() or backing == run.volume
+        same_resource(client_uuid, lpar) or backing == run.volume
         for _, client_uuid, _, backing in left
     )
     foreign_unchanged = (

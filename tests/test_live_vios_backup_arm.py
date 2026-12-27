@@ -64,6 +64,8 @@ class FakeVios:
 
     partitions: str = f"{LPAR},aixlinux,Not Activated\n{VIOS},vioserver,Running\n"
     vioses: tuple[str, ...] = (VIOS,)
+    vios_uuid: str = VIOS_UUID
+    client_after_restore: str = LPAR_UUID
     mapped: bool = True
     backups: list[str] = field(default_factory=list)
     backup_fails: bool = False
@@ -93,7 +95,8 @@ class FakeVios:
         found = [OPTICAL, DISK] if shown else [OPTICAL]
         if self.reorder and self.restored:
             found = list(reversed(found))
-        return list(found)
+        client = self.client_after_restore if self.restored else LPAR_UUID
+        return [{**row, "lpar_uuid": client} for row in found]
 
     def answer(self, tool: str, kwargs: dict[str, Any]) -> tuple[str, Any]:
         cmd = kwargs.get("cmd", "")
@@ -102,7 +105,7 @@ class FakeVios:
             return "PASS", {
                 "entries": [
                     {
-                        "UUID": VIOS_UUID if name == VIOS else name,
+                        "UUID": self.vios_uuid if name == VIOS else name,
                         "Resource": {"PartitionName": name},
                     }
                     for name in self.vioses
@@ -248,6 +251,7 @@ async def test_other_groups_skip_without_any_call(monkeypatch):
         {"partitions": f"{LPAR},aixlinux,Running\n{VIOS},vioserver,Running\n"},
         {"partitions": f"{LPAR},aixlinux,Not Activated\nother,aixlinux,Running\n"},
         {"vioses": (VIOS, "vios-B")},
+        {"vios_uuid": "-" * 36},
         {"mapped": False},
     ],
     ids=[
@@ -256,6 +260,7 @@ async def test_other_groups_skip_without_any_call(monkeypatch):
         "activated",
         "second-client",
         "two-vioses",
+        "malformed-vios-uuid",
         "no-disk-mapping",
     ],
 )
@@ -292,6 +297,32 @@ async def test_round_trip_promotes_all_three_operations(monkeypatch):
     assert state.artifacts.vios_backup_mapping == "vhost0/lp3-disk"
     assert state.artifacts.vios_backup_vios_uuid == VIOS_UUID
     assert state.artifacts.vios_backup_name.startswith("hmcpctl-live-st37-")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client", "same"), [(LPAR_UUID.lower(), True), (VIOS_UUID, False), (None, False)]
+)
+async def test_the_restored_mappings_match_in_any_letter_case(
+    monkeypatch, client, same
+):
+    vios = FakeVios(client_after_restore=client)
+
+    state = await _run(monkeypatch, vios)
+
+    restore = _observations(state)["vios.restore"]
+    assert ("baseline-restored" in restore["assertions"]) == same
+    assert (vios.backups == []) == same
+
+
+def test_mapping_keys_ignore_letter_case_only_in_the_uuid():
+    keys = vios_backup._mapping_keys
+    respelled = {**DISK, "lpar_uuid": LPAR_UUID.lower()}
+    assert keys([DISK]) == keys([respelled])
+    assert keys([DISK]) != keys([{**DISK, "backing_name": "LP3-VD1"}])
+    assert keys([{**DISK, "lpar_uuid": "ABC"}]) != keys([{**DISK, "lpar_uuid": "abc"}])
+    assert keys([DISK, DISK]) == keys([DISK])
+    assert keys([DISK, respelled]) is None
 
 
 @pytest.mark.asyncio
