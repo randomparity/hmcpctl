@@ -17,12 +17,14 @@ only to a link whose path after `/rest/api/uom` consists of resource types, each
 or more UUIDs. A last type without a UUID is allowed. Host, query and fragment stay as they
 are. Any other link is returned unchanged, so a link with a malformed UUID compares as text.
 `RESOURCE_UUID_FIELDS` names the elements known to hold a resource UUID: `AtomID` and
-`PartitionUUID`. Their text is folded only if the whole text is a UUID.
+`PartitionUUID`. Their text is folded only if the whole text is a UUID. The partition profile
+comparison also folds it after a `urn:uuid:` prefix, which must be the same on both sides.
 
 **Partition profiles.** `require_fresh_profile` parses both saved replies again for this
-comparison. It folds `href` attributes, those two elements and the Atom `id`, with or without
-its `urn:uuid:` prefix, in these two trees. Then it calls `compare_profiles` as before. The
-trees are dropped afterwards.
+comparison and calls `compare_profiles`, which folds `href` attributes, those two elements and
+the Atom `id`. The text of the elements may have a `urn:uuid:` prefix. Since #2558,
+`compare_profiles` does this for each caller, on copies of the trees
+([design](2026-12-27-profile-readback-uuid-case-design.md)).
 
 **System profiles.** `_evidence` builds the copies that `_stable`, `_facts` and `_fact_key`
 compare. It now applies the rule at every depth, instead of to three named links. It still
@@ -43,8 +45,8 @@ partition whose `PartitionUUID` is malformed or differs from its entry.
 | `_refresh`, `_metadata`, `activate_system_profile`: `_record_key` | key | unchanged |
 | `_new_witness`, `_contrary`, `_coherent_resources`, `_member_observations` | names, states, quantities; UUIDs by key | unchanged |
 
-`compare_profiles` itself does not change. Its other callers, in
-`operations/lpar/profiles/core.py`, return the differences to the user with the HMC's text.
+The other callers of `compare_profiles`, in `operations/lpar/profiles/core.py`, return the
+differences to the user with the HMC's text. #2558 made them ignore case too.
 
 ### Failure model
 
@@ -63,12 +65,8 @@ partition whose `PartitionUUID` is malformed or differs from its entry.
     only in case are still refused by the inventory checks.
   - The `system-profiles` live test saves the output of `_stable` in its private results. That
     output already held keys, and its comparison already ignores case.
-  - After a write or a copy, `core.py` compares whole profiles or the `AtomID` as text. A
-    difference that is only letter case can still be reported as drift after an update or a
-    default change, and can stop a force-save after its recovery copy was made. The issue
-    names only the check for a changed profile. No issue owns this; it is reported as a
-    follow-up.
-- Covered elsewhere: the live tests' comparisons (#2381, #2382, #2383) and hardware runs (#2279).
+- Covered elsewhere: the checks after a write or a copy in `core.py` (#2558), the live tests'
+  comparisons (#2381, #2382, #2383) and hardware runs (#2279).
 
 ## Success
 
