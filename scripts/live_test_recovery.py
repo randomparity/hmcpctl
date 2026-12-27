@@ -114,6 +114,7 @@ from live_test.recovery.common import (
     Finding,
     NotChecked,
     StateUnreadable,
+    row_problem,
 )
 from live_test.recovery.memory import (
     check_creation_memory,
@@ -276,24 +277,6 @@ def dispatched_subtasks(document: Any) -> list[int] | None:
     if not isinstance(subtasks, list) or any(type(n) is not int for n in subtasks):
         return None
     return subtasks
-
-
-def _undispatched_rows(document: dict[str, Any], subtasks: list[int]) -> str | None:
-    """Why no check can be chosen for a file whose runner rows have no dispatch list.
-
-    The runner numbers its rows. The activation-source arm labels them with text and
-    records no dispatch, so its files are not judged here.
-    """
-    rows = document.get("results")
-    if subtasks or not any(
-        isinstance(row, dict) and type(row.get("subtask")) is int
-        for row in (rows if isinstance(rows, list) else [])
-    ):
-        return None
-    return (
-        "the file has subtask rows but its run.subtasks is empty, so nothing chose the "
-        "checks; check the system by hand for what the subtasks in its rows can leave"
-    )
 
 
 async def check_run(
@@ -503,6 +486,7 @@ def _st42_verdict(document, results_path, custody_error=None):
             return _recover_generic_document(
                 document, results_path, storage_error=message
             )
+        procedures.report_rows(document)
         return 2
     except Exception as exc:  # noqa: BLE001 - unknown remote errors cannot establish restoration
         print(
@@ -519,18 +503,19 @@ def _recover_generic_document(
     document: dict[str, Any], results_path: Path, *, skip_st42=False, storage_error=None
 ) -> int:
     subtasks = dispatched_subtasks(document)
+    problem = row_problem(document)
     if subtasks is None:
-        print(
-            f"ERROR: {results_path} records no run.subtasks, so what the run "
+        _stop(
+            f"{results_path} records no run.subtasks, so what the run "
             "changed is unknown; check the system by hand",
-            file=sys.stderr,
+            [problem] if problem else [],
         )
         if storage_error:
             return _recover_pending_group(document, storage_error)
         return 2
     unread: list[str] = [storage_error] if storage_error else []
-    if message := _undispatched_rows(document, subtasks):
-        unread.append(message)
+    if problem:
+        unread.append(problem)
     saved = document
     if message := lpar_power_custody_problem(document, subtasks):
         unread.append(message)
@@ -603,11 +588,11 @@ def _recover_generic_document(
             partition = None
     vios = vios_backup_inputs_from_document(document, subtasks)
     network_inputs = network_inputs_from_document(document, subtasks)
+    lpar_config_inputs = None
     try:
         lpar_config_inputs = lpar_config_inputs_from_document(document, subtasks)
     except ValueError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
-        return 2
+        unread.append(str(error))
     lpar_power_inputs = lpar_power_inputs_from_document(document, subtasks)
     boot_media = provision_boot_media_inputs_from_document(document, subtasks)
     reconfigure_inputs = lpar_reconfigure_inputs_from_document(document, subtasks)
@@ -647,26 +632,31 @@ def _recover_generic_document(
     return _finish_generic_recovery(document, checks, unwitnessed, unread, users=users)
 
 
+def _stop(message: str, unread: list[str]) -> int:
+    """Report why recovery stops here, with what it already could not read."""
+    print(f"ERROR: {message}", file=sys.stderr)
+    for item in unread:
+        print(f"NOT READ  {item}", file=sys.stderr)
+    return 2
+
+
 def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     findings: list[Finding] = []
     sriov_selected = sriov.applies(document, dispatched_subtasks(document) or [])
     if users or checks or sriov_selected:
         if not (connection := runner._bootstrap_config()):
-            print("ERROR: no HMC credentials; cannot check the system", file=sys.stderr)
-            return 2
+            return _stop("no HMC credentials; cannot check the system", unread)
         if sriov_selected:
             checks = (*checks, (sriov.check_sriov, (document, connection)))
         try:
             findings = asyncio.run(_run_checks(checks, users=users))
         except MutatingCallRefused as refused:
-            print(f"ERROR: refused a mutating call: {refused}", file=sys.stderr)
-            return 2
+            return _stop(f"refused a mutating call: {refused}", unread)
         except StateUnreadable as unreadable:
             findings = unreadable.findings
             unread.append(str(unreadable))
         except Exception as error:  # noqa: BLE001 - an unreadable system is not a clean one
-            print(f"ERROR: could not read the managed system: {error}", file=sys.stderr)
-            return 2
+            return _stop(f"could not read the managed system: {error}", unread)
 
     reporting.report(document, findings, unwitnessed, unread)
     if unread or unwitnessed or reporting.is_partial(document):
@@ -678,6 +668,17 @@ def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
 def _guest_settings():
     with live_config.startup_inputs():
         return live_config.LiveTestConfig.from_env_file(), runner._bootstrap_config()
+
+
+def _guest_rows_unread(path: Path) -> bool:
+    """Name the unusable rows of a guest file, after recovery reserved the attempt."""
+    from live_test.st42_history import read_result
+
+    try:
+        document = read_result(path)
+    except (OSError, ValueError, RecursionError):
+        return False  # The recovery itself refuses a file it cannot read.
+    return isinstance(document, dict) and procedures.report_rows(document)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -696,6 +697,9 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"ST39 held ({type(error).__name__}). Preserve the journal and reconcile manually."
             )
+            _guest_rows_unread(args.results)
+            return 2
+        if _guest_rows_unread(args.results):
             return 2
         print("ST39 independent guest and scratch recovery passed")
         return 0
@@ -726,6 +730,8 @@ def main(argv: list[str] | None = None) -> int:
     if "dlpar_attempt" in document:
         parser.error("ST39 running guest recovery requires --dlpar-sha256")
     if profile_evidence.selected(args.results, document):
+        if procedures.report_rows(document):
+            return 2
         if (
             custody_error
             or st42_history.core_selection(args.results, document)

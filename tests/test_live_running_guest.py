@@ -1305,9 +1305,9 @@ async def test_scratch_disagreement_never_creates(guest):
 
 
 @pytest.mark.parametrize(
-    "failure", ["credentials", "settings", "fixture", "preflight", "results"]
+    "failure", ["credentials", "settings", "fixture", "preflight", "results", "row"]
 )
-def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
+def test_recovery_startup_failure_is_permanent(guest, monkeypatch, capsys, failure):
     import asyncio
 
     g = guest
@@ -1326,7 +1326,15 @@ def test_recovery_startup_failure_is_permanent(guest, monkeypatch, failure):
     )
     if failure in ("fixture", "preflight", "results"):
         g.path.with_name(f"{failure}.json").chmod(0o400)
+    whole = g.results.read_text()
+    if failure == "row":
+        damaged = json.loads(whole)
+        damaged["results"][0]["subtask"] = "39"
+        g.results.write_text(json.dumps(damaged))
     assert live_test_recovery.main(args) == 2
+    assert ("results row 1: " in capsys.readouterr().err) == (failure == "row")
+    if failure == "row":
+        g.results.write_text(whole)
     assert json.loads(g.receipt.read_text()) == {"held": True}
     if failure in ("fixture", "preflight", "results"):
         g.path.with_name(f"{failure}.json").chmod(0o600)

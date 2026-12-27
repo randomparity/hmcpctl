@@ -33,7 +33,7 @@ from live_test.arms.vmedia import (
 )
 from live_test.recovery.common import Finding, StateUnreadable
 
-from .common import NOT_ACTIVATED, damaged_rows, is_damaged, recorded_calls
+from .common import NOT_ACTIVATED, is_damaged, recorded_calls
 from .pcie import without_damaged_rows
 
 #: The vMedia arm's subtasks and its media-change capture (#1284),
@@ -186,24 +186,6 @@ class LparResidueInputs:
             or self.powered_on
             or self.boot_written
         )
-
-
-def _damage_only(damage: str) -> LparResidueInputs:
-    return LparResidueInputs(
-        system_name="",
-        lpar_name="",
-        vios_uuid=None,
-        vios_partition_id=None,
-        vg_uuid=None,
-        iso_names=frozenset(),
-        vmedia_ran=False,
-        provisioned=False,
-        repository_owned=False,
-        powered_on=False,
-        boot_written=False,
-        boot_baseline=None,
-        damage=damage,
-    )
 
 
 def _boot_baseline(document: dict[str, Any], saved: list[str]) -> str | None:
@@ -402,10 +384,7 @@ def _lost_rows(document: dict[str, Any]) -> bool:
     """Whether *document* holds a row that does not say which step it records."""
     rows = document.get("results")
     return not isinstance(rows, list) or not all(
-        isinstance(row, dict)
-        and type(row.get("subtask")) is int
-        and isinstance(row.get("tool"), str)
-        for row in rows
+        not is_damaged(row) and isinstance(row.get("tool"), str) for row in rows
     )
 
 
@@ -441,19 +420,16 @@ def lpar_inputs_from_document(
     if not isinstance(document, dict):
         return None
     lost = _lost_rows(saved or document)
-    damage = damaged_rows(document)
-    if damage:
-        readable = [row for row in document["results"] if not is_damaged(row)]
-        document = document | {"results": readable}
+    if isinstance(rows := document.get("results"), list):
+        document = document | {"results": [row for row in rows if not is_damaged(row)]}
     config = document.get("config")
     artifacts = document.get("artifacts")
     if not isinstance(config, dict) or not isinstance(artifacts, dict):
-        # Nothing names a partition to read, but the damage must still be reported.
-        return _damage_only(damage) if damage else None
+        return None
+    damage = ""
     changes = artifacts.get("vmedia_change_names")
     if changes is not None and not isinstance(changes, list):
-        damage = f"{damage}; " if damage else ""
-        damage += (
+        damage = (
             "artifacts.vmedia_change_names is not a list; look for run media by hand"
         )
         changes = []

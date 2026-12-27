@@ -390,12 +390,12 @@ Python >=3.11, existing dependencies, offline tests only. Reuse
 - Accepted failure classes
   - A case change between preparing the baseline digest and the first write
     refuses the run. Nothing exists yet to clean up.
-  - Since #2546, the check for a changed profile in
-    `src/hmcpctl/operations/lpar/profiles/core.py` ignores the case of UUIDs. After an
-    update, a default change or a recovery copy, the tools there still compare whole
-    profile XML as text. If the case of a UUID in it changes between those reads, the call
-    reports a difference or stops. Subtask 46 then stops and can keep its scratch or
-    recovery profile, as today. No issue owns this.
+  - Since #2546 and #2558, the partition profile tools in
+    `src/hmcpctl/operations/lpar/profiles/core.py` ignore the case of UUIDs in `AtomID`,
+    `PartitionUUID`, the Atom `id` and links made only of resource types and UUIDs, before
+    and after a write or a copy. A UUID in another field or link compares as text. If its case changes
+    between those reads, the call reports a difference or stops. Subtask 46 then stops and
+    can keep its scratch or recovery profile, as today. No issue owns this.
   - `lpar_boot_start.py` reads the system and the boot target by the packet's
     spelling, and subtask 45 reads the system by it. The source arm uses its packet's
     system and partition UUIDs, and subtask 77 its fixture's. Whether an HMC accepts another case in a path is not tested here. If it

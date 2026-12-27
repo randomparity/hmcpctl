@@ -23,6 +23,7 @@ from live_test.arms import dedicated_pcie  # noqa: E402
 from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
 from live_test.observation import CLEANUP, Assertion, CallFailure, plain_data  # noqa: E402
+from live_test.recovery import pcie as pcie_recovery  # noqa: E402
 from live_test.runner import RunState  # noqa: E402
 
 #: The arm's own settings. Everything else on `LiveTestConfig` keeps its
@@ -3111,7 +3112,10 @@ def _recover(
     path = tmp_path / "saved.json"
     document = {
         "run": {"group": group, "subtasks": subtasks, "partial": partial},
-        "config": {"dedicated_pcie_system_name": "sys-one"},
+        "config": {
+            "dedicated_pcie_system_name": "sys-one",
+            "dedicated_pcie_lpar_prefix": "live-",
+        },
         "artifacts": artifacts,
         "results": rows,
     }
@@ -3184,8 +3188,17 @@ def test_a_core_inventory_run_recovers_clean_without_the_hmc(
                 ("pcie_fixture_lpar", "live-pcie-dead"),
                 ("pcie_drc_index", _DRC[:-1]),
                 ("pcie_drc_index", f" {_DRC}"),
+                ("pcie_fixture_lpar", "pcie-deadbeef"),
+                ("pcie_fixture_lpar", "x\npcie-deadbeef"),
+                ("pcie_baseline_io_slots", ""),
+                ("pcie_baseline_io_slots", "junk"),
             )
         ),
+        # A bare-CEC step that is not a skip comes after the slot was selected.
+        ("bare-cec", [25], [_CREATED | {"subtask": 35}], _UNMARKED),
+        ("bare-cec", [], [_CREATED | {"subtask": 35}], _UNMARKED),
+        # The runner cannot write this one: the list leaves out the row's subtask.
+        (None, [2], [_STOPPED], _UNMARKED),
         # A name from the file cannot print a line of its own.
         ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_x\nCLEAN  all": 1}),
         # A selection whose status is unknown may have selected a slot.
@@ -3221,17 +3234,43 @@ def test_a_damaged_slot_file_is_never_clean(
         assert "fixture partition" not in output
 
 
+def test_a_slot_fixture_must_carry_the_configured_prefix() -> None:
+    def problem(prefix: object) -> str | None:
+        document = {
+            "run": {"group": "dedicated"},
+            "config": {
+                "dedicated_pcie_system_name": "sys-one",
+                "dedicated_pcie_lpar_prefix": prefix,
+            },
+            "artifacts": _MARKED,
+            "results": [_SELECTED],
+        }
+        return pcie_recovery.custody_problem(document, [24])
+
+    # The arm strips the prefix that it reads.
+    assert [problem(prefix) for prefix in ("live-", " live- ")] == [None] * 2
+    for prefix in ("other-", "", None):
+        assert "pcie_fixture_lpar" in (problem(prefix) or "")
+
+
 @pytest.mark.parametrize(
     ("group", "subtasks", "rows", "artifacts", "status"),
     [
         # A run that stopped before it selected a slot, and one before its baseline.
         ("dedicated", [24], [_INVENTORY_ROW, _STOPPED], _UNMARKED, 0),
         ("bare-cec", [25], [_STOPPED], _UNMARKED, 0),
+        ("bare-cec", [25], [_STOPPED | {"subtask": 35}], _UNMARKED, 0),
+        (
+            "dedicated",
+            [24],
+            [_SELECTED],
+            _MARKED | {"pcie_baseline_io_slots": _ASSIGNED},
+            1,
+        ),
         ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_baseline_io_slots": None}, 1),
         # Another arm's file is not judged here, whatever its group holds.
         ([], [2], [{"subtask": 2, "tool": [], "status": "PASS"}], _UNMARKED, 0),
         (None, [2], [{"subtask": 2, "tool": "x", "status": "PASS"}], _UNMARKED, 0),
-        (None, [2], [_STOPPED], _UNMARKED, 0),
         ("dedicated", [24], [_SELECTED | {"status": "SKIP"}], _UNMARKED, 0),
         # A damaged dispatch entry leaves the whole dispatch unknown.
         ("dedicated", [24, []], [_STOPPED], _UNMARKED, 2),

@@ -15,6 +15,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -40,6 +41,7 @@ from live_test.config import hmc_identity  # noqa: E402
 from live_test.observation import CallFailure  # noqa: E402
 from live_test.recovery import backup as backup_recovery  # noqa: E402
 from live_test.recovery import baseline as baseline_recovery  # noqa: E402
+from live_test.recovery import common as common_recovery  # noqa: E402
 from live_test.recovery import memory as memory_recovery  # noqa: E402
 from live_test.recovery import partition as partition_recovery  # noqa: E402
 from live_test.recovery import pcie as pcie_recovery  # noqa: E402
@@ -1941,6 +1943,194 @@ def test_a_damaged_row_beside_an_unarmed_skip_is_reported(
     assert "NOT READ" in capsys.readouterr().out
 
 
+#: Subtasks that no runner writes; 60 was never used as a number.
+_UNUSABLE = ("20", None, True, 20.0, 60, 999, [20])
+
+
+@pytest.mark.parametrize("subtask", _UNUSABLE)
+def test_an_unusable_subtask_is_named_by_its_position(run_real_checks, capsys, subtask):
+    rows = [
+        _row(39, "hmc_create_lpar (scratch)"),
+        _row(39, "hmc_delete_lpar (scratch)"),
+    ]
+    listing = {"hmc_run_command": "lpar-A,Running\n"}
+    assert run_real_checks(_lpar_document([39], rows), listing) == 0
+    assert "CLEAN" in capsys.readouterr().out
+    rows[1] = rows[1] | {"subtask": subtask}
+    assert run_real_checks(_lpar_document([39], rows), listing) == 2
+    out = capsys.readouterr().out
+    assert "NOT READ  results row 2: the subtask" in out and "CLEAN" not in out
+
+
+@pytest.mark.parametrize("stop", [None, RuntimeError("down")])
+def test_a_check_that_cannot_run_still_names_the_unusable_row(
+    tmp_path, monkeypatch, capsys, stop
+):
+    def bootstrap():
+        return stop
+
+    async def checks(*_, **__):
+        raise stop
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", bootstrap)
+    monkeypatch.setattr(recovery, "_run_checks", checks)
+    document = _users_document(test_user_name="x")
+    document["results"].append(_row("11", "hmc_create_user"))
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(document))
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "results row 2: the subtask" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("subtask", [59, 76])
+def test_a_file_without_config_still_names_its_unusable_row(
+    run_real_checks, capsys, subtask
+):
+    document = {
+        "run": {"group": None, "subtasks": [subtask], "partial": False},
+        "results": [_row(subtask, "x"), _row(str(subtask), "x")],
+    }
+    assert run_real_checks(document) == 2
+    out = capsys.readouterr().out
+    assert f"ST{subtask} recovery requires a readable" in out
+    assert "results row 2: the subtask" in out
+
+
+@pytest.mark.parametrize(
+    ("group", "module"),
+    [
+        ("partition-profile-contract", "profile_contract_run"),
+        ("system-profiles", "system_profiles"),
+        ("lpar-memory-move", "memory_move"),
+        ("lpar-accelerator-qos", "accelerator_qos"),
+        ("lpar-processor-move", "processor_move"),
+        ("lpar-paging-switchover", "paging_switchover"),
+        ("lpar-memory-statistics", "memory_statistics"),
+    ],
+)
+def test_a_group_procedure_never_passes_over_an_unusable_row(
+    tmp_path, monkeypatch, capsys, group, module
+):
+    arm = import_module(f"live_test.arms.{module}")
+    task = recovery.runner.SUBTASK_GROUPS[group][0]
+
+    recovered = AsyncMock(return_value={"status": "clean"})
+    monkeypatch.setattr(arm, "recover_document", recovered)
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    path = tmp_path / "results.json"
+    flags = {
+        "paging_switchover": ["--paging-switchover"],
+        "memory_statistics": ["--memory-statistics"],
+    }
+    run = {"group": group, "subtasks": [task], "partial": False}
+    for extra, code in ((task, 0), (str(task), 2), (999, 2), (11, 2)):
+        rows = [_row(task, "x"), _row(extra, "x")]
+        path.write_text(json.dumps({"run": run, "results": rows}))
+        assert recovery.main(["--results", str(path), *flags.get(module, [])]) == code
+        captured = capsys.readouterr()
+        assert ("results row 2: " in captured.err) == (code == 2)
+        attested = "CLEAN: " in captured.out or "PAGING clean" in captured.out
+        assert not (code == 2 and attested)
+    # The profile contract reserves its one attempt in there; statistics reserves none.
+    assert recovered.await_count == (1 if module == "memory_statistics" else 4)
+
+
+def test_a_paging_difference_is_reported_beside_an_unusable_row(
+    tmp_path, monkeypatch, capsys
+):
+    from live_test.arms import paging_switchover
+
+    async def drifted(*_):
+        return {"status": "drift"}
+
+    monkeypatch.setattr(paging_switchover, "recover_document", drifted)
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    path = tmp_path / "results.json"
+    for subtask, code in ((66, 1), ("66", 2)):
+        run = {"subtasks": [66], "partial": False}
+        path.write_text(json.dumps({"run": run, "results": [_row(subtask, "x")]}))
+        assert recovery.main(["--results", str(path), "--paging-switchover"]) == code
+        assert "PAGING drift" in capsys.readouterr().out
+
+
+def test_the_guest_route_names_an_unusable_row(tmp_path, capsys):
+    path = tmp_path / "results.json"
+    run = {"subtasks": [39], "partial": False}
+    path.write_text(json.dumps({"run": run, "results": [_row(39.0, "x")]}))
+    args = ["--results", str(path), "--dlpar-sha256", "f" * 64]
+    assert recovery.main(args) == 2
+    captured = capsys.readouterr()
+    assert "results row 1: the subtask" in captured.err and "ST39 held" in captured.out
+
+
+@pytest.mark.parametrize("group", ["partition-profiles", "vg-lifecycle"])
+def test_the_st46_and_st42_routes_name_an_unusable_row(
+    tmp_path, monkeypatch, capsys, group
+):
+    from live_test import profile_evidence
+
+    monkeypatch.setattr(profile_evidence, "recover", lambda *_: 0)
+    tasks = recovery.runner.SUBTASK_GROUPS[group]
+    path = tmp_path / "results.json"
+    run = {"group": group, "subtasks": tasks, "partial": False}
+    path.write_text(json.dumps({"run": run, "results": [_row("x", "x")]}))
+    path.chmod(0o600)
+    assert recovery.main(["--results", str(path)]) == 2
+    captured = capsys.readouterr()
+    assert "results row 1: the subtask" in captured.out + captured.err
+    assert "CLEAN" not in captured.out
+
+
+def test_an_unusable_row_leaves_the_st46_attempt_held(tmp_path, capsys):
+    from live_test import profile_evidence as profiles
+
+    path = tmp_path / profiles.arm.CORE_RESULT
+    run = {"group": profiles.arm.CORE_GROUP, "subtasks": [46], "partial": False}
+    path.write_text(json.dumps({"run": run, "results": [_row("46", "x")]}))
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "results row 1: the subtask" in capsys.readouterr().err
+    assert json.loads((tmp_path / profiles.RECEIPT).read_text()) == {"held": True}
+    path.write_text(json.dumps({"run": run, "results": [_row(46, "x")]}))
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "ERROR: cannot read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rows", [None, {}, "x"])
+def test_unusable_results_are_never_clean(run_real_checks, capsys, rows):
+    document = _lpar_document([39]) | {"results": rows}
+    assert run_real_checks(document, {"hmc_run_command": "lpar-A,Running\n"}) == 2
+    out = capsys.readouterr().out
+    assert "results is not a list" in out and "CLEAN" not in out
+
+
+def test_a_row_outside_the_dispatch_list_is_named(run_real_checks, capsys):
+    """The list lost subtask 11, so nothing looked for its user."""
+    document = _users_document() | {"results": [_row(2, "x"), _row(11, "x")]}
+    replies = {"hmc_get_console_info": _CONSOLE, "hmc_list_users": _users()}
+    document["run"]["subtasks"] = [2, 11]
+    assert run_real_checks(document, replies) == 0
+    document["run"]["subtasks"] = [2]
+    capsys.readouterr()
+    assert run_real_checks(document, replies) == 2
+    out = capsys.readouterr().out
+    assert "results row 2: run.subtasks lists nothing" in out and "CLEAN" not in out
+
+
+def test_a_child_row_number_keeps_the_exit_code(run_real_checks, capsys):
+    from live_test import st42_history
+
+    # What the arms write through functions they share with another arm.
+    for task, shared in {25: {29, 30, 34, 35}, 72: {41}, 73: {41}, 59: {5901}}.items():
+        assert shared <= set(st42_history.CHILD_ROWS[task])
+    for task, children in st42_history.CHILD_ROWS.items():
+        rows = [_row(number, "x") for number in (task, *children)]
+        document = {"run": {"subtasks": [task]}, "results": rows}
+        assert common_recovery.row_problem(document) == ""
+    document = _lpar_document([59], [_row(59, "x"), _row(5901, "x")])
+    assert run_real_checks(document, {"hmc_run_command": "lpar-A,Running\n"}) == 0
+    assert "CLEAN" in capsys.readouterr().out
+
+
 def test_a_pre_632_round2_document_still_runs_its_partition_checks(
     tmp_path, monkeypatch, capsys
 ):
@@ -2314,9 +2504,13 @@ def test_rows_without_a_dispatch_list_are_never_clean(
     run = {"group": None, "subtasks": [], "partial": False}
     row = {"subtask": task, "tool": "x", "status": "PASS"}
     path = tmp_path / "results.json"
-    path.write_text(json.dumps({"run": run, "results": [row]}))
-    assert recovery.main(["--results", str(path)]) == 2
-    assert "CLEAN" not in capsys.readouterr().out
+    for subtasks in ([], None, [task, "x"]):
+        run["subtasks"] = subtasks
+        path.write_text(json.dumps({"run": run, "results": [row]}))
+        assert recovery.main(["--results", str(path)]) == 2
+        captured = capsys.readouterr()
+        assert "CLEAN" not in captured.out
+        assert "results row 1: run.subtasks lists nothing" in "".join(captured)
 
 
 def test_an_arm_that_records_no_dispatch_keeps_its_exit_code(tmp_path, capsys):
@@ -2334,6 +2528,11 @@ def test_an_arm_that_records_no_dispatch_keeps_its_exit_code(tmp_path, capsys):
     path.write_text(json.dumps(document))
     assert recovery.main(["--results", str(path)]) == 0
     assert "NOT READ" not in capsys.readouterr().out
+    # Only this arm's own labels stand for its rows.
+    document["results"][-1]["subtask"] = "20"
+    path.write_text(json.dumps(document))
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "results row 1: the subtask" in capsys.readouterr().out
 
 
 def test_every_runner_selection_records_a_dispatch_list():
@@ -2381,6 +2580,7 @@ def test_an_unlisted_group_leaves_the_volumes_unchecked(
             partition,
             run=run | {"partial": False},
             config={"system_name": _SYSTEM, "vdisk_volume_group_name": config},
+            results=[_row(run["subtasks"][0], "x")],
         )
         == code
     )
@@ -2640,7 +2840,7 @@ def test_a_repository_that_may_be_the_runs_is_never_offered_for_deletion(
         "artifacts": _media_artifacts(
             **_SPLIT_RECORD | {"vmedia_repo_pending": "vg-uuid-2"}
         ),
-        "results": [_row(16, "hmc_create_media_repository", "FAIL")],
+        "results": [_row(subtasks[0], "hmc_create_media_repository", "FAIL")],
     }
     assert _recover_media_file(tmp_path, monkeypatch, **sections) == 1
     out = capsys.readouterr().out
@@ -2770,7 +2970,7 @@ def test_a_damaged_record_outside_the_media_groups_is_never_clean(
             monkeypatch,
             run={"subtasks": subtasks, "group": None, "partial": False},
             artifacts=artifacts,
-            results=[_FOUND],
+            results=[_FOUND | {"subtask": subtasks[0]}],
         )
         return code, capsys.readouterr().out
 

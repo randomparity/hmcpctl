@@ -704,6 +704,32 @@ def test_every_dispatcher_child_row_is_admitted_by_history():
         assert _recorded_subtasks(module) <= admitted, module.__name__
 
 
+@pytest.mark.parametrize(
+    ("task", "written"), [(25, {25, 29, 30, 34, 35}), (72, {72, 41}), (73, {73, 41})]
+)
+def test_history_admits_only_the_rows_a_shared_function_writes(tmp_path, task, written):
+    def rows(number):
+        return [{"subtask": number, "tool": "x", "status": "PASS"}]
+
+    admitted = {n for n in range(80) if st42_history._identified_rows(rows(n), [task])}
+    assert admitted == written
+    # The report still settles nothing: no run dispatches this task with ST42 alone.
+    for number in written:
+        document = {
+            "run": {
+                "subtasks": [task, 42],
+                "partial": False,
+                "tested_commit": "a" * 40,
+            },
+            "hmc": {"host": "h", "user": "u", "port": 443, "verify_ssl": True},
+            "config": {},
+            "artifacts": {},
+            "results": rows(number),
+        }
+        with pytest.raises(ValueError, match="lacks proven"):
+            st42_history.kind(tmp_path / "results.json", document)
+
+
 def test_registered_worktree_with_inaccessible_history_identifies_result(
     monkeypatch, tmp_path
 ):

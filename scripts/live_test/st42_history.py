@@ -30,10 +30,14 @@ MAX_RESULT = 64 * 1024 * 1024
 CHILD_ROWS = {
     23: range(24, 29),
     24: (*range(29, 35), 36),
-    25: (35,),
+    # The bare-CEC arm shares the dedicated arm's selection, creation and cleanup.
+    25: (29, 30, 34, 35),
     39: (47, 48),
     59: (5901,),
     65: (6501, 6502),
+    # These two share the lpar-power arm's abandon, teardown and comparison.
+    72: (41,),
+    73: (41,),
 }
 
 
