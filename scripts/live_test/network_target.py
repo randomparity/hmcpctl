@@ -164,6 +164,14 @@ def _trunked(
     return found
 
 
+def check_system(name: str, system: str, data: object) -> None:
+    """Raise Refused unless a fresh `hmc_get_system` reply shows this name and UUID."""
+    with _reading("system"):
+        fields = resource(_mapping(data))
+        _expect("name", _text(fields.get("SystemName")), name)
+        _expect_uuid(network_rest.system_identity(data, name), system)
+
+
 def check_switch(target: Target, listing: object, verified: str) -> None:
     """Raise Refused unless the approved switch ID still names the verified switch."""
     with _reading("switch listing"):
@@ -199,10 +207,7 @@ def check(target: Target, seen: Readings) -> str:
     name, system = target.system_name, target.system_uuid
     with _reading("HMC console"):
         _expect_uuid(_mapping(seen.console).get("UUID"), target.hmc_uuid)
-    with _reading("system"):
-        fields = resource(_mapping(seen.system))
-        _expect("name", _text(fields.get("SystemName")), name)
-        _expect_uuid(network_rest.system_identity(seen.system, name), system)
+    check_system(name, system, seen.system)
     client = target.partition_name
     with _reading("partition state"):
         number = _inactive_row(seen.rows, client)

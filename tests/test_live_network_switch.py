@@ -144,10 +144,10 @@ class HTTP:
         name = "<ManagementConsoleName>hmc</ManagementConsoleName>"
         return [_entry("ManagementConsole", HMC_ID, name)]
 
-    @staticmethod
-    def _system() -> list[str]:
-        name = f"<SystemName>{SYSTEM}</SystemName>"
-        return [_entry("ManagedSystem", SYSTEM_ID, name)]
+    def _system(self) -> list[str]:
+        (name,) = [name for name, key in self.systems.items() if key == SYSTEM_ID]
+        fields = f"<SystemName>{name}</SystemName>"
+        return [_entry("ManagedSystem", SYSTEM_ID, fields)]
 
     def _partitions(self) -> list[str]:
         other = FOREIGN if self.partition == LPAR_ID else LPAR_ID

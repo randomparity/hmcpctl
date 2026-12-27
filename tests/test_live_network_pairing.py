@@ -448,7 +448,9 @@ def test_recovery_cut_leftover(st9, recover, shown):
     hmc = _hmc()
     slot = f"{VIOS},1,40,server,3,98\n"
     assigned = _free_slot(st9) + slot + hmc.scsi
-    hmc.scsi = assigned + OPEN_SLOTS if shown else OPEN_SLOTS + assigned
+    # Slot 40 of another partition does not show the VIOS's own slot 40.
+    other = "other,4,40,server,any,any\n"
+    hmc.scsi = assigned + OPEN_SLOTS if shown else other + OPEN_SLOTS + assigned
     http = hmc.http
     hmc.http = lambda kind: (*http(kind)[:2], lambda _: httpx.Response(504))
     state = asyncio.run(st9(hmc))
