@@ -23,7 +23,7 @@ network rows (#2595).
     what is missing and replaces "Invalid ST9 … result envelope".
   - A listed network whose VLAN cannot be read is reported, unless its name shows that it is not
     the run's.
-- ST39 guest route: a failed second read is reported and exits 2. The attempt is already reserved.
+- ST39 guest route: a failed second read is reported and exits 2. The attempt stays reserved.
 - Corrected: the designs of #2522 and #2545, and the guide.
 
 ### Failure model
@@ -55,4 +55,4 @@ All are `focused-test`. R: `tests/scripts/test_live_test_recovery.py`; N:
 | second guest read | `tests/test_live_running_guest.py -k second_read`; exit 0 |
 | lost network rows, refused runs, target clauses | N `-k "lost or refused or clause"`; exit 0 |
 | unreadable network entry | R `-k unreadable_network`; no error |
-| guide | `tests/test_live_testing_doc.py`; a wrong path or flag |
+| guide | `tests/test_live_testing_doc.py`; wrong path or flag |
