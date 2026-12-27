@@ -21,9 +21,9 @@ are. Any other link is returned unchanged, so a link with a malformed UUID compa
 comparison also folds it after a `urn:uuid:` prefix, which must be the same on both sides.
 
 **Partition profiles.** `require_fresh_profile` parses both saved replies again for this
-comparison and calls `compare_profiles`, which folds `href` attributes, those two elements and
-the Atom `id`. The text of the elements may have a `urn:uuid:` prefix. Since #2558,
-`compare_profiles` does this for each caller, on copies of the trees
+comparison and calls `compare_profiles`. The comparison folds `href` attributes, those two
+elements and the Atom `id`. The text of the elements may have a `urn:uuid:` prefix. Since #2558,
+`compare_profiles` does the folding, on copies of the trees, for callers that ask for it
 ([design](2026-12-27-profile-readback-uuid-case-design.md)).
 
 **System profiles.** `_evidence` builds the copies that `_stable`, `_facts` and `_fact_key`

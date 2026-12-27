@@ -9,13 +9,15 @@ freshness check before a write.
 
 ## Scope
 
-`compare_profiles` has four product callers: the freshness check, which already ignores case,
-and the three places above. `_fold_uuid_case` therefore moves from `client_profiles.py` to
-`documents/partition_profile.py`, unchanged, and `compare_profiles` applies it to copies of
-both trees. The copies decide which elements differ. The reported `before` and `after` come from
-the original trees, so they show the HMC's own text, and case-only elements use none of the
-space for reported differences. `require_fresh_profile` no longer folds by itself. ADR 0469
-still owns the UUID key.
+`_fold_uuid_case` moves from `client_profiles.py` to `documents/partition_profile.py`, unchanged.
+`compare_profiles` gets the keyword `ignore_uuid_case`, off by default. The freshness check, which
+no longer folds by itself, and the three places above pass it. The live test of subtask 46 also
+calls `compare_profiles` and keeps its behavior. ADR 0469 still owns the UUID key.
+
+With the keyword, `compare_profiles` first reads both trees as before, which applies the element
+and depth limits. Then it folds copies, and these decide which elements differ. The reported
+`before` and `after` come from the original trees, and case-only
+elements use none of the space for reported differences.
 
 `_same_identity` compares `AtomID` by `resource_uuid_key`. Each profile read already refuses an
 `AtomID` that is not a UUID or is not the profile's own, so no new error can occur.
@@ -25,11 +27,10 @@ still owns the UUID key.
 - Actors and deployments: authorized CLI, MCP and Python callers against one HMC.
 - Invariants and assets: saved profiles. A failed write must not be reported as verified, and
   a force-save must not follow a recovery copy that differs. Two spellings of one UUID name one
-  resource, so ignoring case hides neither. Requests and records keep the HMC's spelling.
+  resource, so ignoring case hides neither.
 - Accepted failure classes
   - A UUID outside `AtomID`, `PartitionUUID`, the Atom `id` and links made of resource types and
     UUIDs compares as text, as in the freshness check.
-  - Comparing copies doubles the work, within the existing element and depth limits.
 - Covered elsewhere: the live tests' comparisons (#2383) and hardware runs (#2279). System
   profiles are not changed; no issue owns them.
 
@@ -40,7 +41,7 @@ still owns the UUID key.
    identity after an update and an overwrite.
 2. Another, missing or malformed UUID, and any other difference, gives the present result.
 3. Reported differences contain the original text on both sides.
-4. Requests, the ETag rule and the freshness check do not change.
+4. Requests, the ETag rule, the freshness check and other callers do not change.
 5. The two specs of 2026-12-25 on activation and freshness describe this behavior.
 
 ## Validation
@@ -51,6 +52,6 @@ still owns the UUID key.
   on both, with the text of the differences and more than 100 case-only elements. The variants
   fail before the change.
 - Criterion 4, `focused-test`: the freshness tests in `tests/unit/test_client_profiles.py` pass
-  unedited; removing the fold makes them fail.
+  unedited, and `compare_profiles` without the keyword still reports letter case.
 - Green command: `uv run --no-sync pytest --no-cov` on these three files.
 - Criterion 5, `task-test-not-applicable`: prose that no program reads.
