@@ -2,6 +2,8 @@
 
 ## Status
 
+> **Superseded by [0558](0558-split-procedure-arms.md)** (2026-12-26), number of groups and coverage artifacts only.
+
 Accepted (2026-11-17). Supersedes ADR 0309's application-directory-only group cut;
 its remaining coverage/artifact contracts and ADR 0383's concurrent scheduling remain.
 

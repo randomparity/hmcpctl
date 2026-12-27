@@ -50,10 +50,11 @@ Verification requires waitable child exit statuses. If a launcher ignores
 Serial execution cannot recover exit statuses discarded by that signal policy;
 the test runner refuses to start verification in this environment.
 
-CI distributes each supported Python version across four groups:
-`domain-and-unit`, `application` (CLI/MCP), `procedure-arms` (offline), and
-`tooling`. Files and test identities stay in place, and shared fixtures still
-require the application dependencies. For a focused local run:
+CI distributes each supported Python version across five groups:
+`domain-and-unit`, `application` (CLI/MCP), `procedure-arms-pairing` and
+`procedure-arms-rest` (offline), and `tooling`. Files and test identities stay in
+place, and shared fixtures still require the application dependencies. For a focused
+local run:
 
 ```bash
 just test-group application
@@ -62,7 +63,7 @@ just test-group application
 A group retains branch data in `.coverage`, JUnit results in
 `dist/test-results.xml`, and phase timings. Its success reports **combined
 coverage pending**. The per-version CI verification check requires successful
-producers and all four matching artifacts before enforcing the unchanged 90.5%
+producers and all five matching artifacts before enforcing the unchanged 90.5%
 coverage floor, running smoke/build checks and retaining a wheel. Failed,
 skipped, cancelled or malformed inputs cannot produce a green verification.
 `just test` and `just verify` remain complete standalone local commands.

@@ -1827,7 +1827,8 @@ def verification_route(tmp_path: Path):
                     for group in (
                         "domain-and-unit",
                         "application",
-                        "procedure-arms",
+                        "procedure-arms-pairing",
+                        "procedure-arms-rest",
                         "tooling",
                     )
                 )
@@ -1872,7 +1873,7 @@ def test_verification_routes_execute_gates_once(verification_route, route: str) 
         [
             *STATIC_GATES,
             *RUNTIME_GATES,
-            *(["test-group"] * 4 if route == "hosted" else []),
+            *(["test-group"] * 5 if route == "hosted" else []),
         ]
     )
     assert trace.index("build") < trace.index("verify-artifacts")
@@ -1925,7 +1926,7 @@ def test_hosted_verification_ignores_multiline_preparation(verification_route) -
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert sorted(trace) == sorted(
-        [*STATIC_GATES, *RUNTIME_GATES, *(["test-group"] * 4)]
+        [*STATIC_GATES, *RUNTIME_GATES, *(["test-group"] * 5)]
     )
     assert trace.index("scenario-gap") < trace.index("test")
     assert trace.index("build") < trace.index("verify-artifacts")
@@ -1971,7 +1972,7 @@ def test_hosted_verification_preserves_workflow_order(verification_route) -> Non
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert sorted(trace) == sorted(
-        [*STATIC_GATES, *RUNTIME_GATES, *(["test-group"] * 4)]
+        [*STATIC_GATES, *RUNTIME_GATES, *(["test-group"] * 5)]
     )
     assert trace.index("cli-groups") < trace.index("lint")
     assert trace.index("build") < trace.index("verify-artifacts")
@@ -1998,7 +1999,13 @@ def test_distributed_test_groups_keep_complete_native_producers() -> None:
         "architecture": ["amd64"],
         "runner": ["ubuntu-24.04"],
         "python-version": SUPPORTED_PYTHONS,
-        "group": ["domain-and-unit", "application", "procedure-arms", "tooling"],
+        "group": [
+            "domain-and-unit",
+            "application",
+            "procedure-arms-pairing",
+            "procedure-arms-rest",
+            "tooling",
+        ],
     }
     assert "TEST_GROUP: ${{ matrix.group }}" in groups
     assert "TEST_PYTHON: ${{ matrix.python-version }}" in final
