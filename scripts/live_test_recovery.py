@@ -278,6 +278,24 @@ def dispatched_subtasks(document: Any) -> list[int] | None:
     return subtasks
 
 
+def _undispatched_rows(document: dict[str, Any], subtasks: list[int]) -> str | None:
+    """Why no check can be chosen for a file whose runner rows have no dispatch list.
+
+    The runner numbers its rows. The activation-source arm labels them with text and
+    records no dispatch, so its files are not judged here.
+    """
+    rows = document.get("results")
+    if subtasks or not any(
+        isinstance(row, dict) and type(row.get("subtask")) is int
+        for row in (rows if isinstance(rows, list) else [])
+    ):
+        return None
+    return (
+        "the file has subtask rows but its run.subtasks is empty, so nothing chose the "
+        "checks; check the system by hand for what the subtasks in its rows can leave"
+    )
+
+
 async def check_run(
     call,
     checks: tuple[tuple[Callable[..., Awaitable[list[Finding]]], object], ...],
@@ -511,6 +529,8 @@ def _recover_generic_document(
             return _recover_pending_group(document, storage_error)
         return 2
     unread: list[str] = [storage_error] if storage_error else []
+    if message := _undispatched_rows(document, subtasks):
+        unread.append(message)
     saved = document
     if message := lpar_power_custody_problem(document, subtasks):
         unread.append(message)

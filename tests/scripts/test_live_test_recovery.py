@@ -2298,6 +2298,43 @@ def test_a_power_file_must_name_its_system_and_group(
         assert f"it has no readable {' or '.join(missing)}" in out
 
 
+@pytest.mark.parametrize("task", sorted(recovery.runner.SUBTASKS))
+def test_rows_without_a_dispatch_list_are_never_clean(
+    tmp_path, monkeypatch, capsys, task
+):
+    """The list selects every check, so without it the rows of any arm go unread."""
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: None)
+    run = {"group": None, "subtasks": [], "partial": False}
+    row = {"subtask": task, "tool": "x", "status": "PASS"}
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"run": run, "results": [row]}))
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "CLEAN" not in capsys.readouterr().out
+
+
+def test_an_arm_that_records_no_dispatch_keeps_its_exit_code(tmp_path, capsys):
+    """A complete activation-source file has labelled rows and an empty list."""
+    from live_test.arms import system_profile_activation_source as source
+
+    document = {
+        "run": {"group": source.GROUP, "subtasks": [], "partial": False},
+        "calibration": {"consistent": True},
+        "jobs": [{"id": "1", "status": "FAILED"}],
+    }
+    document["results"] = source._result_rows(document)
+    assert document["results"]
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(document))
+    assert recovery.main(["--results", str(path)]) == 0
+    assert "NOT READ" not in capsys.readouterr().out
+
+
+def test_every_runner_selection_records_a_dispatch_list():
+    runner = recovery.runner
+    for group in (None, *runner.SUBTASK_GROUPS):
+        assert runner._selected_tasks(None, group)
+
+
 def test_a_power_file_must_dispatch_the_subtask_of_its_group(
     tmp_path, monkeypatch, capsys
 ):

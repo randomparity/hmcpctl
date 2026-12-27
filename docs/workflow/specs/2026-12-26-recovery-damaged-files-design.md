@@ -7,11 +7,12 @@ did not look for (#2516).
 
 ## Scope
 
-The present checks grow.
-
-- `pcie.custody_problem`: a `pcie_*` artifact that is neither text nor null is damage in any file, and
-  is never used as a name or slot. A recorded marker or a row that only a slot run writes makes
-  the file a slot file, whatever its group and dispatch list say. The damaged-row message names no arm.
+- `pcie.custody_problem`: a `pcie_*` artifact that is neither text nor null, or a marker in a form no
+  slot run writes, is damage in any file. A recorded marker or a row that only a slot run writes
+  makes the file a slot file, whatever its group and dispatch list say. The damaged-row message
+  names no arm.
+- A file with numbered rows but an empty dispatch list exits 2. Activation-source
+  files hold only labelled rows, so they keep their exit code.
 - `partition.lpar_power_custody_problem` also covers 72 and 73 and their groups. Each needs
   a system name and a volume group name.
 - `reporting.is_partial`: a missing marker counts as unconfirmed completion, in recovery and in the
@@ -22,20 +23,19 @@ The present checks grow.
   `NotChecked` note. The report prints `NOT CHECKED` and limits the `CLEAN` line to what was checked.
   The exit code does not change.
 - Commands that PCIe recovery prints quote each value for one shell. The shared builder makes the
-  `-i` record; a value it refuses gets no command. Safe names print as before.
-- `docs/live-testing.md` states the new exits, the check by hand for older files, and that a
-  `NOT CHECKED` line leaves volumes unproven.
+  `-i` record; a value it refuses gets no command.
+- `docs/live-testing.md` states the new exits and the check by hand.
 
 ### Failure model
 
 1. **Actors and deployments:** a local operator who runs recovery on a saved file and pastes the
-   printed commands into a POSIX shell. Names in the file and from the HMC are untrusted text.
+   printed commands into a POSIX shell. Names in the file and from the HMC are untrusted.
 2. **Invariants and assets:** no `CLEAN` for the damage listed here; no needless exit 2 that holds a
-   release window; no pasted value that the shell splits or runs.
+   release window; no value in a PCIe command that the shell splits or runs.
 3. **Accepted:** a file edited to look undamaged; nothing signs it.
 4. **Covered elsewhere:** wrong scalar subtasks and damaged rows in other procedures (#2522);
    interrupted runs (#2394); release routing (#2395). Unowned: a missing system name in
-   other files, reported as a follow-up.
+   other files.
 
 ## Success
 

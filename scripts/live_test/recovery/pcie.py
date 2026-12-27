@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 from dataclasses import dataclass
 from typing import Any
 
+from hmcpctl.documents.lpar_io import DRC_INDEX_PATTERN
 from hmcpctl.documents.native_records import build_attribute_record
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_caller_token
 from hmcpctl.ssh.profiles import profile_io_slot_rows_command
@@ -75,14 +77,36 @@ def inputs_from_document(document: Any) -> RecoveryInputs | None:
 
 #: Rows the slot arms write only after they selected a slot.
 _SLOT_PHASES = (30, 31, 32, 33, 34, 36)
+#: `dedicated_pcie._new_run_marker`; the fixture's name ends in it.
+_RUN_MARKER = re.compile(r"pcie-[0-9a-f]{8}")
 _BY_HAND = "check the system by hand for a fixture partition or an assigned slot"
 
 
 def _selected_a_slot(row: Any) -> bool:
     return not isinstance(row, dict) or (
         row.get("subtask") in _SLOT_PHASES
-        or (row.get("tool"), row.get("status")) == ("dedicated slot selection", "PASS")
+        # The arm records only PASS or SKIP; any other status may hide a selection.
+        or (
+            row.get("tool") == "dedicated slot selection"
+            and row.get("status") != "SKIP"
+        )
     )
+
+
+def _malformed(markers: dict[str, str]) -> list[str]:
+    """The markers whose text no slot run writes, so no check could match them."""
+    marker = markers.get("pcie_run_marker", "")
+    fixture = markers.get("pcie_fixture_lpar", "")
+    slot = markers.get("pcie_drc_index", "")
+    return [
+        name
+        for name, wrong in (
+            ("pcie_run_marker", marker and not _RUN_MARKER.fullmatch(marker)),
+            ("pcie_fixture_lpar", fixture and not fixture.endswith(marker)),
+            ("pcie_drc_index", slot and not DRC_INDEX_PATTERN.fullmatch(slot)),
+        )
+        if wrong
+    ]
 
 
 def _damaged(row: Any) -> bool:
@@ -116,7 +140,9 @@ def custody_problem(document: dict[str, Any], subtasks: list[int]) -> str | None
         if name.startswith("pcie_") and value is not None
     }
     if wrong := [name for name, value in markers.items() if type(value) is not str]:
-        return "; ".join([*(f"{name} is not text" for name in wrong), _BY_HAND])
+        return "; ".join([*(f"{name!r} is not text" for name in wrong), _BY_HAND])
+    if wrong := _malformed(markers):
+        return f"{' and '.join(wrong)} is not in the form a slot run writes; {_BY_HAND}"
     if not (
         core
         or {24, 25} & set(subtasks)
