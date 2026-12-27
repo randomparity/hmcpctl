@@ -42,7 +42,8 @@ False`. For such a `not_applied` answer the engine leaves the effect as it is an
 `ctx.effect` write it once. Until then the effect counts as uncertain, so a failed precondition
 pauses the operation instead of ending it `failed`. When that write raises `EffectNotApplied`, the
 engine settles the effect `uncertain`, not `not_applied`: the answer is about the second create and
-proves nothing about the first. The run then pauses, and the next `resume` asks again.
+proves nothing about the first. The run then pauses with a message that says so, and the next
+`resume` asks again.
 
 The confirmation reaches only the classifier factory. It never enters `OperationRequest.arguments`,
 so the recorded request, its digest and the comparison with recorded values do not change, and no

@@ -233,8 +233,9 @@ def lpars_provision(
     for the worker. With --install, coordinate writers to the disk's VolumeGroup for the
     entire operation. Deferred stops with the partition powered off; --continuation boot
     starts it. When a create's outcome is unknown and no partition is listed, resume stops
-    until you check the HMC and pass --confirm-partition-absent. Boot success means firmware handed control to the boot image. Guest
-    installation is unverified. An incomplete or failed run exits 1.
+    until you check the HMC and pass --confirm-partition-absent. Boot success means firmware
+    handed control to the boot image. Guest installation is unverified. An incomplete or
+    failed run exits 1.
     """
     try:
         store.validate_request_id(request_id)

@@ -555,7 +555,7 @@ def test_a_run_only_verdict_keeps_the_effect_open_unless_the_write_lands(stop):
         if stop == "before the write":
             raise engine.OperationFailed("a precondition failed")
         if stop == "written twice":
-            with pytest.raises(engine.EffectNotApplied):
+            with pytest.raises(engine.OperationFailed, match="earlier step0"):
                 await ctx.effect("step0", "test.k0", "lpar:x", write)
         await ctx.effect("step0", "test.k0", "lpar:x", write)
 

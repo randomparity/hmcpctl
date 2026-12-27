@@ -275,7 +275,8 @@ hmcpctl lpars provision --request-id install-1 --continuation resume \
 
 The resume looks once more and creates the partition only when it finds none; a partition it
 finds is handled as without the flag. The confirmation counts for that one call and is not
-recorded, so a later resume that finds an unknown create again needs it again. Other
+recorded. If that create is refused or its answer is lost, the first one is still unknown, and
+the next resume needs a new confirmation. Other
 continuations and new operations refuse it.
 
 The CLI waits for the worker,

@@ -936,9 +936,15 @@ class OperationContext:
                 _check_identity(pause.identity) if pause.identity else None,
             )
             raise
-        except EffectNotApplied:
-            # A refused repeat proves nothing about the write it repeats.
-            self._settle(key, "uncertain" if repeat else "not_applied", None)
+        except EffectNotApplied as exc:
+            if repeat:
+                # A refused repeat proves nothing about the write it repeats.
+                self._settle(key, "uncertain", None)
+                raise OperationFailed(
+                    f"the outcome of the earlier {key} is still unknown; resume to check "
+                    f"again, or abandon. The repeat did not apply: {exc}"
+                ) from exc
+            self._settle(key, "not_applied", None)
             raise
         except BaseException:
             self._settle(key, "uncertain", None)

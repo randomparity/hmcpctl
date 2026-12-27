@@ -243,7 +243,8 @@ call changes nothing and returns `needs_attention`. Check on the HMC that the ma
 no such partition and that no create is still running, then resume with
 `confirm_partition_absent=true`. The call looks again and creates only when it finds none. The
 confirmation counts for that call only, is not recorded, and is refused without
-`continuation=resume`. A client that resumes unattended must not set it by itself.
+`continuation=resume`. If that create is refused or its answer is lost, the next resume needs a
+new confirmation. A client that resumes unattended must not set it by itself.
 
 `hmc_reconfigure_lpar` (`destructive`) changes one LPAR's processors, memory, partition name,
 boot order, virtual disks or network adapters, or detaches its installer media, as a durable

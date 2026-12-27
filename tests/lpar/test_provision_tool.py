@@ -2716,6 +2716,8 @@ def test_a_confirmation_counts_for_one_resume(monkeypatch, mock_hmc, stop):
     assert (stopped.state, stopped.outcome) == ("paused", "needs_attention")
     assert _create_status(stopped) == [("create", "uncertain")]
     assert create.call_count == sent
+    if stop == "refused":
+        assert "outcome of the earlier create is still unknown" in stopped.warnings[0]
 
     assert "confirm_partition_absent" in _resume().warnings[0]
     assert create.call_count == sent
