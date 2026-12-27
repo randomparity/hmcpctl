@@ -1345,16 +1345,17 @@ async def test_a_malformed_fixture_uuid_is_refused_before_the_assignment(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["structured", "text"])
 @pytest.mark.parametrize("own", [True, False], ids=["own", "foreign"])
 async def test_a_malformed_probe_uuid_stops_the_arm(
-    monkeypatch: pytest.MonkeyPatch, own: bool
+    monkeypatch: pytest.MonkeyPatch, own: bool, source: str
 ) -> None:
     """The probe is removed on its marker, and no fixture asks for the slot."""
     holder: dict[str, str] = {}
     described = None if own else _FOREIGN
     responses = _happy_responses(holder, probe_exists=True, probe_description=described)
     _probe_create_succeeds(responses)
-    _create_returns(responses, "structured", "abcdef00", probe=True)
+    _create_returns(responses, source, "abcdef00", probe=True)
     state = await _run_arm(
         monkeypatch, responses, holder, statuses={"hmc_create_lpar": "PASS"}
     )

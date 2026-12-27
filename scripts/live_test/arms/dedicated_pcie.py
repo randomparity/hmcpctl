@@ -1080,7 +1080,7 @@ def _refuse_malformed_uuid(state: RunState, lpar_name: str, value: object) -> bo
         "created partition's UUID is malformed",
         "FAIL",
         f"the HMC gave partition {lpar_name!r} the UUID {value!r}, which is not a "
-        "UUID; the arm stops before it assigns a slot, and cleanup removes the "
+        "UUID; the arm sends no further slot assignment, and cleanup removes the "
         "partition only if it carries this run's marker",
     )
     return True
@@ -1225,10 +1225,7 @@ async def _probe_create_time_assignment(
     )
     if st == "PASS":
         fixture.probe_created = True
-        if isinstance(data, dict) and isinstance(data.get("lpar"), dict):
-            fixture.probe_lpar_uuid = data["lpar"].get("UUID") or data["lpar"].get(
-                "uuid"
-            )
+        fixture.probe_lpar_uuid, _ = _fixture_creation_identity(data, None)
         malformed = _refuse_malformed_uuid(
             state, fixture.probe_lpar_name, fixture.probe_lpar_uuid
         )
