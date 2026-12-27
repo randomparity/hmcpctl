@@ -59,8 +59,12 @@ def read_result(path):
         raw = stream.read(MAX_RESULT + 1)
     if len(raw) > MAX_RESULT:
         raise ValueError(f"ST42 report grew beyond its limit at {path}")
-    core = (disks.CORE_RESULT, evidence.observations_path(disks.CORE_RESULT).name)
-    if path.name.casefold() in core:
+    routes = [
+        name
+        for result in disks.ROUTE_RESULTS.values()
+        for name in (result, evidence.observations_path(result).name)
+    ]
+    if path.name.casefold() in routes:
         from capability_evidence import schema
 
         try:
@@ -68,7 +72,7 @@ def read_result(path):
         except schema.InventoryError as error:
             # Keep the parsed inputs solely for the independent read-only probes.
             raise CustodyError(
-                "Duplicate fields in storage-core evidence", json.loads(raw)
+                "Duplicate fields in the evidence of a storage route", json.loads(raw)
             ) from error
     else:
         document = json.loads(raw)
@@ -130,6 +134,11 @@ def _provenance(run, hmc):
     )
 
 
+# The ST40 rows of a complete route. Before #2603 `storage-core` ran both cycles.
+_COMPLETE_ROWS = {
+    disks.CORE_GROUP: (disks.DISK_ROWS[disks.CORE_GROUP], disks.TWO_CYCLE_ROWS),
+    disks.ATTACH_GROUP: (disks.DISK_ROWS[disks.ATTACH_GROUP],),
+}
 _STORAGE_ROW = {"subtask", "tool", "status", "result", "timestamp", "note", "data"}
 
 
@@ -349,13 +358,14 @@ def _identified_rows(rows, tasks):
 
 
 def core_selection(path, document):
-    """Recognize the release-only route by either end of the path/group binding."""
+    """Recognize a one-cycle route by either end of the path/group binding."""
     run = document.get("run")
+    # Tuples and lists: a damaged group can be a value that has no hash.
     return (
-        path.name.casefold() == disks.CORE_RESULT
-        or document.get("group") == disks.CORE_GROUP
+        path.name.casefold() in disks.ROUTE_RESULTS.values()
+        or document.get("group") in disks.ROUTES
         or isinstance(run, dict)
-        and run.get("group") == disks.CORE_GROUP
+        and run.get("group") in disks.ROUTES
     )
 
 
@@ -368,7 +378,7 @@ def _check_core_sidecar(path, document):
 
     observed = read_result(sidecar)
     if not isinstance(observed, list):
-        raise TypeError("Expected storage-core observations")
+        raise TypeError("Expected the observations of a storage route")
     run = document["run"]
     _project_run_observations(
         document["results"], observed, run, source_time(run.get("finished"))
@@ -398,15 +408,16 @@ def validate_core_storage(path, document):
     run = document.get("run")
     artifacts = document.get("artifacts")
     rows = document.get("results")
+    group = run.get("group") if isinstance(run, dict) else None
     if not (
-        path.name == disks.CORE_RESULT
+        group in disks.ROUTES
+        and path.name == disks.ROUTE_RESULTS[group]
         and _private_core_files(path)
         and conventional(path) is None
         and set(document) == {"run", "config", "hmc", "artifacts", "results"}
         and isinstance(document["config"], dict)
         and isinstance(document["hmc"], dict)
         and isinstance(run, dict)
-        and run.get("group") == disks.CORE_GROUP
         and run.get("subtasks") == list(disks.CORE_TASKS)
         and all(type(n) is int for n in run["subtasks"])
         and type(run.get("partial")) is bool
@@ -417,45 +428,50 @@ def validate_core_storage(path, document):
         and _no_group_activity(artifacts)
         and isinstance(rows, list)
         and _identified_rows(rows, disks.CORE_TASKS)
-        and all(_ordinary_storage_row(r) and _core_tool(r) for r in rows)
+        and all(_ordinary_storage_row(r) and _core_tool(r, group) for r in rows)
     ):
         raise ValueError(
-            "Conflicting storage-core report, preserve the original results"
+            "Conflicting storage route report, preserve the original results"
         )
     if not run["partial"] and all(row["status"] == "PASS" for row in rows):
         labels = tuple(r["tool"] for r in rows if r["subtask"] == disks.SUBTASK)
-        if labels != disks.CORE_DISK_ROWS:
-            raise ValueError("Inconsistent storage-core disk cycles")
-    group = artifacts.get("vdisk_vg_name")
-    if group is None:
+        if labels not in _COMPLETE_ROWS[group]:
+            raise ValueError(f"Inconsistent {group} disk cycle")
+    volume_group = artifacts.get("vdisk_vg_name")
+    if volume_group is None:
         # Recovery can inspect an interruption before the volume group resolved.
         if artifacts["storage_disk_name"] is not None or any(
             row["tool"].partition(" ")[0] in disks.VERIFIED_TOOLS for row in rows
         ):
-            raise ValueError("Missing resolved storage-core volume group")
+            raise ValueError(f"Missing resolved {group} volume group")
     elif not (
-        isinstance(group, str)
-        and disks.LISTING_NAME.fullmatch(group)
-        and group == document["config"].get("vdisk_volume_group_name")
+        isinstance(volume_group, str)
+        and disks.LISTING_NAME.fullmatch(volume_group)
+        and volume_group == document["config"].get("vdisk_volume_group_name")
     ):
-        raise ValueError("Configured and resolved storage-core volume groups disagree")
+        raise ValueError(f"Configured and resolved {group} volume groups disagree")
     order = tuple(n for n, _ in groupby(row["subtask"] for row in rows))
     if (
         order != disks.CORE_TASKS[: len(order)]
         or not run["partial"]
         and order != disks.CORE_TASKS
     ):
-        raise ValueError("Inconsistent storage-core result order")
+        raise ValueError(f"Inconsistent {group} result order")
 
 
-def _core_tool(row):
+def _core_tool(row, group):
     task, tool = row["subtask"], row["tool"]
     if row["status"] != "PASS" and (task, tool) in {
         (3, "select configured volume group"),
         (disks.SUBTASK, "storage lifecycle"),
     }:
         return True
-    return tool.partition(" ")[0] in disks.CORE_TOOLS[task]
+    allowed = (
+        disks.READ_TOOLS[task]
+        if task != disks.SUBTASK
+        else set().union(*map(disks.row_tools, _COMPLETE_ROWS[group]))
+    )
+    return tool.partition(" ")[0] in allowed
 
 
 def kind(path, document):

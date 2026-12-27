@@ -16,8 +16,15 @@ a different one. Results go to `test-results-storage.json`.
 **This mutates a managed system.** Run `scripts/live_test_preflight.py
 --group storage` first to see what it will touch.
 
-The release window uses --core after preflight --group storage-core.
-Only ST0, ST3 and ST40 run, with results in test-results-storage-core.json.
+Two options run ST0, ST3 and one disk cycle of ST40, without ST42. Each has its
+own preflight group and results file:
+
+    --core    storage-core, the release window's check: create, map, a delete
+              refused while mapped, detach, delete, and a last comparison with
+              the baseline. Results: test-results-storage-core.json.
+    --attach  storage-attach: the cycle through attach-disk, then detach and
+              delete. It cannot qualify a release.
+              Results: test-results-storage-attach.json.
 """
 
 from __future__ import annotations
@@ -29,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_test import runner
-from live_test.arms.storage_lifecycle import CORE_GROUP
+from live_test.arms.storage_lifecycle import ATTACH_GROUP, CORE_GROUP
 
 GROUP = "storage"
 
@@ -47,11 +54,24 @@ def main(argv: list[str] | None = None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    parser.add_argument(
-        "--core", action="store_true", help="run only ST0, ST3 and ST40"
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument(
+        "--core",
+        dest="group",
+        action="store_const",
+        const=CORE_GROUP,
+        default=GROUP,
+        help="run only the release's disk cycle, with ST0 and ST3",
+    )
+    route.add_argument(
+        "--attach",
+        dest="group",
+        action="store_const",
+        const=ATTACH_GROUP,
+        help="run only the disk cycle through attach-disk, with ST0 and ST3",
     )
     args = parser.parse_args(argv)
-    return runner._run_from_arguments(["--group", CORE_GROUP if args.core else GROUP])
+    return runner._run_from_arguments(["--group", args.group])
 
 
 if __name__ == "__main__":
