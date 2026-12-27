@@ -14,6 +14,7 @@ from live_test import (
     network_native,
     network_pairing,
     network_rest,
+    network_target,
 )
 from live_test.arms import network
 from live_test.observation import CallFailure
@@ -43,6 +44,10 @@ class NetworkInputs:
     core: bool = False
     #: Why this file does not show what an Ethernet-only run did.
     problems: tuple[str, ...] = ()
+    #: The approved system's UUID; empty for a run without a target.
+    system_uuid: str = ""
+    #: Why the file of a run with a target does not say which system that was.
+    lost_system: str = ""
 
 
 _SYSTEM = "hmc_get_system"
@@ -264,6 +269,27 @@ def _core_problems(run: dict, subtasks: list[int], rows: list, wrote: bool):
         yield "ST9 wrote without a saved client-adapter baseline"
 
 
+def _approved_system(config: dict, rows: list, core: bool) -> tuple[str, str]:
+    """The `system_uuid` and `lost_system` of a file, both empty without a target."""
+    text = config.get("network_target_json", "")
+    titles = [str(field(row, "tool")) for row in rows]
+    if not (
+        core
+        or text != ""
+        or any(t == "network target" or t.endswith("(approved target)") for t in titles)
+    ):
+        return "", ""
+    try:
+        target = network_target.configured(text) if isinstance(text, str) else None
+    except ValueError as error:
+        return "", str(error)
+    if target is None:
+        return "", f"the file lost {network_target.SETTING}"
+    if target.system_name != config.get("system_name"):
+        return "", f"{network_target.SETTING} names another system than the run"
+    return target.system_uuid, ""
+
+
 def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
     """The approved VLAN and adapter baseline, and any row of a step left out.
 
@@ -288,6 +314,8 @@ def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
         problems.append(f"{text}: check both")
     mappings = (network_mappings.BASELINE, network_mappings.AFTER)
     rest_reads = tuple(row for row in rows if _rest_observation(row))
+    core = document["run"].get("group") == network.CORE_GROUP
+    system_uuid, lost_system = _approved_system(config, rows, core)
     return NetworkInputs(
         str(system) if _named_scope(config) else "",
         str(lpar),
@@ -301,6 +329,8 @@ def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
         tuple(row for row in rows if _native_observation(row)),
         core=True,
         problems=tuple(problems),
+        system_uuid=system_uuid,
+        lost_system=lost_system,
     )
 
 
@@ -366,6 +396,7 @@ def network_inputs_from_document(
     vlan = artifacts.get("test_vlan_id") if created else None
     if not (mapping_reads or rest_reads or adapters or evidence or vlan is not None):
         return None
+    system_uuid, lost_system = _approved_system(config, rows, core=False)
     return NetworkInputs(
         str(config.get("system_name")),
         str(config.get("lp3_name")),
@@ -376,16 +407,41 @@ def network_inputs_from_document(
         mapping_reads,
         rest_reads,
         native_reads,
+        system_uuid=system_uuid,
+        lost_system=lost_system,
     )
 
 
-async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
-    """A network on the test VLAN, adapters and labels off ST9's baselines."""
+async def _wrong_system(call, inputs: NetworkInputs) -> str:
+    """Why the approved system cannot be read; empty when it can or none was set."""
+    if inputs.lost_system or not inputs.system_uuid:
+        return inputs.lost_system
+    status, data = await call("hmc_get_system", system_name_or_uuid=inputs.system_uuid)
+    if status != "PASS":
+        return f"could not read system {inputs.system_uuid}"
+    try:
+        network_target.check_system(inputs.system_name, inputs.system_uuid, data)
+    except network_target.Refused as error:
+        return f"{inputs.system_uuid} is not the run's system: {error}"
+    return ""
+
+
+async def _unchecked(call, inputs: NetworkInputs) -> list[str]:
+    """Why nothing of this arm can be read on the HMC; empty when it can."""
     if not inputs.system_name:
         kind = "mapping" if inputs.mapping_reads else "REST"
         if not (inputs.mapping_reads or inputs.rest_reads):
             kind = "label" if inputs.stages or not inputs.native_reads else "native"
-        problems = [*inputs.problems] or [f"Invalid ST9 {kind} result envelope"]
+        return [*inputs.problems] or [f"Invalid ST9 {kind} result envelope"]
+    if wrong := await _wrong_system(call, inputs):
+        text = "The virtual networks and the rest of the network arm were not checked"
+        return [*inputs.problems, f"{text}: {wrong}"]
+    return []
+
+
+async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
+    """A network on the test VLAN, adapters and labels off ST9's baselines."""
+    if problems := await _unchecked(call, inputs):
         problems.extend(_saved_native(inputs, {}))
         network_labels.unverified(inputs, problems)
         raise StateUnreadable("; ".join(problems))
@@ -910,7 +966,7 @@ async def _check_vlan_free(
 
 async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
     findings: list[Finding] = []
-    system = inputs.system_name
+    system = inputs.system_uuid or inputs.system_name
     status, data = await call("hmc_list_virtual_networks", system_name_or_uuid=system)
     if status != "PASS" or not isinstance(data, list):
         raise StateUnreadable(f"could not list the virtual networks ({status})")
@@ -927,9 +983,9 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
                         "network left on the test VLAN",
                         f"{resource.get('NetworkName')!r} ({entry.get('UUID')}) is on "
                         f"VLAN {vlan}{known}",
-                        "hmc_delete_virtual_network with that network_uuid, after "
-                        "confirming it is the run's (its name starts "
-                        f"{network.NAME_PREFIX})",
+                        "hmc_delete_virtual_network with that network_uuid and "
+                        f"system_name_or_uuid {system!r}, after confirming it is the "
+                        f"run's (its name starts {network.NAME_PREFIX})",
                     )
                 )
     return findings

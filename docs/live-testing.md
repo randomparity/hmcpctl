@@ -940,8 +940,8 @@ every change whatever the call returned, and verifies restoration:
   reading differs and nothing is written. The arm's earlier checks can end the subtask
   before that, with their own SKIP or FAIL row and no write: a partition that is not
   inactive is a SKIP. Recovery exits 2 after a refusal if a saved system,
-  partition or VIOS row was failed, incomplete or contradictory. Once the target is
-  confirmed, the Ethernet calls name the system and partition by the confirmed UUIDs, and
+  partition or VIOS row was failed, incomplete or contradictory, or if the target names
+  another system than the run. Once the target is confirmed, the Ethernet calls name the system and partition by the confirmed UUIDs, and
   the switches are listed again before each network or adapter create. If the approved ID
   no longer has the confirmed switch, a `network target` FAIL row says so, that create is
   not sent and the run removes the network it added if a fresh read still shows it
@@ -1087,14 +1087,14 @@ refusal test, adds no storage adapter and changes no label.
 - **Results.** The run writes `test-results-network-core.json` and starts only when neither that
   file nor its `-observations.json` file exists. Keep both private. It exits 1 if any step
   failed or was skipped.
-- **Recovery.** It looks for networks on the approved VLAN, or named `hmcpctl-live-vlan<id>-*`
-  for it, and compares the client network adapters with the saved baseline. Without a baseline
+- **Recovery.** It finds the system by the approved UUID, as described for the `network` arm in
+  [step 4](#4-confirm-the-system-is-clean). It looks for networks on the approved VLAN, or named
+  `hmcpctl-live-vlan<id>-*` for it, and compares the client network adapters with the saved baseline. Without a baseline
   it reports any client network adapter on that VLAN. A network there may belong to someone
   else, for example if the run was refused because the VLAN was in use: check its name before
   you delete it. Exit 2 follows for an interrupted run and for a file
   - whose group and subtasks disagree, or that does not say whether the run completed;
-  - that lost the rows of a subtask, the target or, after a write, the adapter baseline.
-    Without the target, recovery uses the VLAN the run saved;
+  - that lost the rows of a subtask, the target or, after a write, the adapter baseline;
   - whose saved test VLAN is not the target's. Recovery looks only at the target's: check both;
   - with a row that names no subtask or step, or a step this group leaves out.
 
@@ -2205,6 +2205,12 @@ these sets of them:
 | 73 (logical-workflow) | everything 41 reads, with the same exit 2 for a damaged file |
 | 2, 9 (network) | a network on the run's test VLAN, the test partition's client adapters off the run's baseline, the serving VIOS's FC-port labels off their originals, and a vFC group label named `hmcl-*` |
 | 2, 9 (network-core) | a network on the approved VLAN or with the run's name prefix for it, and the test partition's client network adapters off the run's baseline |
+
+After a `network` or `network-core` run with an approved target, recovery reads the system by the
+approved UUID and requires the run's system name on it. If the file lost the target, or the UUID
+cannot be read or has another name now, it prints that the virtual networks and the rest of the
+network arm were not checked, and exits 2. It does not look for the system by name. Find the
+system with that UUID and check it by hand.
 
 A complete current round2 run carries a fresh producer baseline. Recovery validates
 its scope against the run, independently recaptures system/VIOS tables and compares

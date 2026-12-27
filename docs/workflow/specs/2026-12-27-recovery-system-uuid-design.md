@@ -16,7 +16,7 @@ row is titled `network target` or `… (approved target)`. Other files are read 
 
 **Check.** For a file with a target, recovery first reads the system by the UUID. It must show that
 UUID and the run's system name, a rule shared with `network_target.check`. The networks are then
-listed by the UUID. If the setting is lost, malformed or names another system than the run, or the
+listed by the UUID. If the setting is lost, malformed or names another system, or the
 check fails, recovery says that the networks and the rest of this arm were not checked, reads
 nothing more for it, and exits 2. It still reports what the saved rows show, such as labels.
 

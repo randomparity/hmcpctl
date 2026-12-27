@@ -17,7 +17,14 @@ import pytest
 import test_live_network_switch
 from live_connection import offline_hmc_config
 from storage.volume_group_fixtures import feed
-from test_live_network_arm import FOREIGN, LPAR, SYSTEM, network, runner
+from test_live_network_arm import (
+    FOREIGN,
+    LPAR,
+    SYSTEM,
+    SYSTEM_ID,
+    network,
+    runner,
+)
 from test_live_network_rest import FRAME, OWNER
 from test_live_network_switch import HTTP, ROUND_TRIP, VIOS, Row, _refusal
 from test_live_network_target import APPROVED
@@ -620,6 +627,104 @@ def test_recovery_names_an_adapter_left_even_without_its_rows(lab):
 
     code, printed = lab.recover(_keep())
     assert code == 2 and "client adapter on the approved VLAN" in printed
+
+
+@pytest.fixture
+def reads(monkeypatch) -> list[tuple[str, Any]]:
+    """Each tool that recovery calls, with the system it names."""
+    calls: list[tuple[str, Any]] = []
+    guard = live_test_recovery.guard_read_only
+
+    def record(tool, arguments):
+        guard(tool, arguments)
+        calls.append((tool, arguments.get("system_name_or_uuid")))
+
+    monkeypatch.setattr(live_test_recovery, "guard_read_only", record)
+    return calls
+
+
+NETWORKS = "hmc_list_virtual_networks"
+UNCHECKED = "The virtual networks and the rest of the network arm were not checked: "
+GROUPS = pytest.mark.parametrize("group", [CORE, "network"])
+
+
+@GROUPS
+def test_recovery_lists_the_networks_of_the_approved_uuid(lab, reads, group):
+    approved = APPROVED | {"system_uuid": APPROVED["system_uuid"].upper()}
+    assert lab.run(group=group, target=approved) == 0
+    assert lab.recover()[0] == 0
+    lab.http.networks[FOREIGN] = Row(APPROVED["vlan_id"], name=f"{RUN}0badcafe")
+    reads.clear()
+
+    code, printed = lab.recover()
+
+    system = approved["system_uuid"]
+    assert code == 1 and f"{RUN}0badcafe" in printed
+    assert f"network_uuid and system_name_or_uuid {system!r}" in printed
+    assert reads[:2] == [("hmc_get_system", system), (NETWORKS, system)]
+
+
+def _target(**fields: Any) -> Callable[[dict], None]:
+    text = json.dumps(APPROVED | fields)
+    return lambda doc: doc["config"].update(network_target_json=text)
+
+
+#: Files that no longer say which system was approved.
+NO_SYSTEM: dict[str, Callable[[dict], Any]] = {
+    "empty setting": lambda doc: doc["config"].update(network_target_json=""),
+    "no setting": lambda doc: doc["config"].pop("network_target_json"),
+    "null setting": lambda doc: doc["config"].update(network_target_json=None),
+    "cut setting": lambda doc: doc["config"].update(network_target_json="{"),
+    "malformed UUID": _target(system_uuid="x"),
+    "another system": _target(system_name="other"),
+}
+
+
+@GROUPS
+@pytest.mark.parametrize("change", NO_SYSTEM.values(), ids=NO_SYSTEM)
+def test_recovery_reads_nothing_without_the_approved_uuid(lab, reads, group, change):
+    lab.run(group=group)
+    lab.http.networks[FOREIGN] = Row(APPROVED["vlan_id"], name=f"{RUN}0badcafe")
+
+    code, printed = lab.recover(change)
+
+    assert code == 2 and UNCHECKED in printed
+    assert reads == []
+
+
+@GROUPS
+@pytest.mark.parametrize("systems", [{"other": SYSTEM_ID, SYSTEM: FOREIGN}, {}])
+def test_recovery_does_not_follow_a_name_that_moved(lab, reads, group, systems):
+    """The saved rows are still judged, without a read by the name."""
+    lab.run(group=group)
+    lab.http.systems = systems
+    title = "hmc_run_command (vSCSI adapters, baseline)"
+    row = {"subtask": 9, "tool": title, "status": "PASS", "data": "x"}
+
+    code, printed = lab.recover(lambda doc: doc["results"].append(row))
+
+    assert code == 2 and UNCHECKED in printed
+    assert ("name is 'other'" in printed) is bool(systems)
+    assert "Inspect saved result" in printed and title in printed
+    assert reads == [("hmc_get_system", SYSTEM_ID)]
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_recovery_of_a_run_without_a_target_reads_by_name(lab, reads, older):
+    lab.run(group="network", target=None)
+    vlan = json.loads(lab.results.read_text())["artifacts"]["test_vlan_id"]
+    lab.http.networks[FOREIGN] = Row(vlan, name="left-behind")
+
+    def change(document):
+        if older:
+            del document["config"]["network_target_json"]
+
+    code, printed = lab.recover(change)
+
+    assert code == 1 and "left-behind" in printed
+    assert f"network_uuid and system_name_or_uuid {SYSTEM!r}" in printed
+    assert reads[0] == (NETWORKS, SYSTEM)
+    assert {system for _, system in reads} <= {SYSTEM, None}
 
 
 def test_a_whole_file_of_another_group_is_not_this_route(lab):
