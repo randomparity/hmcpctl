@@ -9,8 +9,6 @@ recovery can miss a network that was left, or name a wrong one.
 
 ## Scope
 
-The change is in `scripts/live_test/recovery/network.py`.
-
 **Evidence.** The results file already holds the target, with the system's UUID and name. ST9 writes
 only after fresh reads showed both, so a file with writes holds the verified UUID. No field is added.
 
@@ -18,8 +16,8 @@ only after fresh reads showed both, so a file with writes holds the verified UUI
 row is titled `network target` or `… (approved target)`. Other files are read by name, as before.
 
 **Check.** For a file with a target, recovery first reads the system by the UUID. It must show that
-UUID and the run's system name. The rule moves from `network_target.check` to a function that both
-use. The networks are then listed by the UUID. If the setting is lost, malformed or names another
+UUID and the run's system name. `network_target.check` and
+recovery share that rule. The networks are then listed by the UUID. If the setting is lost, malformed or names another
 system than the run, or the check fails, recovery says that the networks were not checked, reads
 nothing more for this arm, and exits 2. It still names what the saved rows show.
 
@@ -56,6 +54,5 @@ without a target.
 ## Validation
 
 - `focused-test` S1, S2, S3: `tests/test_live_network_core.py`; red because the read uses the name.
-  Green: `uv run --no-sync pytest --no-cov` on it.
 - `focused-test` S4: `test_recovery_cut_leftover`; red with the filter removed.
 - `task-test-not-applicable`: `docs/live-testing.md`; prose that no program checks.
