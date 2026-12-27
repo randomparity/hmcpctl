@@ -18,8 +18,8 @@ a tree nobody exercised.
 
 **Marks incomplete runs PARTIAL.** A run can stop between tasks or during a
 call. Its rows remain attributable and `run.subtasks` records the selection.
-The round2 core group requires explicit `run.partial=false` to report completion.
-Older groups may omit the marker. A non-boolean marker fails closed as partial.
+Only an explicit `run.partial=false` reports completion; a missing or non-boolean
+marker fails closed as partial.
 
 **Renders through a closed allowlist.** Result rows are HMC-derived and are
 *not* uniformly redacted — `RunState.record` applies its redaction pass only
@@ -43,7 +43,7 @@ from typing import Any
 from capability_evidence import registry, schema
 from live_test import cli
 from live_test.inventory import ROUND2_CORE
-from live_test.recovery.reporting import is_partial
+from live_test.recovery.reporting import is_partial, is_unmarked
 
 from hmcpctl.tool_catalog import TOOL_SECURITY
 
@@ -165,7 +165,7 @@ def _selection(run: dict[str, Any], partial: bool) -> str:
         "Subtasks selected (not all ran)" if partial else "Subtasks dispatched"
     )
     finished_label = "Interrupted" if partial else "Finished"
-    if partial and group == ROUND2_CORE:
+    if partial and (group == ROUND2_CORE or "partial" not in run):
         subtasks_label = "Subtasks selected"
         finished_label = "Recorded"
     return (
@@ -435,7 +435,7 @@ def render(document: dict[str, Any]) -> str | None:
     )
 
     heading = _PARTIAL_HEADING
-    if run.get("group") == ROUND2_CORE:
+    if run.get("group") == ROUND2_CORE or is_unmarked(document):
         heading = "**PARTIAL run** — completion unconfirmed. An interrupted call may have no row."
     interruption = [heading, ""] if partial else []
     lines = [

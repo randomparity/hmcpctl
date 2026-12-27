@@ -248,7 +248,16 @@ def recover_document_group(
     except Exception as error:  # noqa: BLE001 — incomplete evidence never attests CLEAN
         print(f"{error_label} unconfirmed: {type(error).__name__}", file=sys.stderr)
         return 2
-    if storage_unresolved:
+    # An arm may settle an interrupted run (`true`) from its own journal, but no other
+    # value says how the run ended.
+    unmarked = type(document["run"].get("partial")) is not bool
+    if unmarked:
+        print(
+            f"{error_label}: completion is unconfirmed, because the file's run.partial "
+            "is not true or false",
+            file=sys.stderr,
+        )
+    if storage_unresolved or unmarked:
         print(f"OBSERVED: {success.removeprefix('CLEAN: ')}")
         return 2
     print(success)
