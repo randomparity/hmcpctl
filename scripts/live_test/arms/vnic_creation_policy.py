@@ -20,6 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import hmcpctl
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client import core as client_core
 from hmcpctl.client.client_profiles import PartitionKind, read_native_profile
 from hmcpctl.client.core import HMCClient
@@ -48,7 +49,6 @@ from hmcpctl.operations.virtualization.vnic_policy import (
     policy_attributes,
     verify_policy,
 )
-from hmcpctl.resource_identity import is_uuid
 from hmcpctl.ssh import transport
 from hmcpctl.ssh.lpar import _lpar_resource_pairs
 from hmcpctl.ssh.profiles import get_lpar_description
@@ -63,6 +63,7 @@ from live_test.config import LiveInputError
 from live_test.packet_profile import load_profile
 
 from ..packets import _json, _private, _read_private
+from ..results import same_resource
 from .system_profile_source import _revision, digest, save
 
 # Shared accounting and observations
@@ -280,15 +281,13 @@ async def snapshot(
     target = await hmc.get_logical_partition(packet["lpar_uuid"])
     members = await hmc.list_logical_partitions(packet["system_uuid"])
     matches = [
-        item
-        for item in members
-        if str(item.get("UUID", "")).casefold() == packet["lpar_uuid"].casefold()
+        item for item in members if same_resource(item.get("UUID"), packet["lpar_uuid"])
     ]
     if (
         not system
         or not target
-        or str(system.get("UUID", "")).casefold() != packet["system_uuid"].casefold()
-        or str(target.get("UUID", "")).casefold() != packet["lpar_uuid"].casefold()
+        or not same_resource(system.get("UUID"), packet["system_uuid"])
+        or not same_resource(target.get("UUID"), packet["lpar_uuid"])
         or len(matches) != 1
         or matches[0].get("Resource") != target.get("Resource")
     ):
@@ -1004,17 +1003,14 @@ def _source_remove_guard(qualified, budget):
             "description": _description_text(resource["Description"]),
         }
         expected = {key: identity[key] for key in value}
-        if (
-            str(entry["UUID"]).casefold() != packet["lpar_uuid"].casefold()
-            or value != expected
-        ):
+        if not same_resource(entry["UUID"], packet["lpar_uuid"]) or value != expected:
             raise ValueError("source fresh removal fixture identity drifted")
         return value
 
     async def checked_target(uuid):
         entry = await read_target(uuid)
         if "remove" not in budget.dispatched:
-            if uuid != packet["lpar_uuid"]:
+            if not same_resource(uuid, packet["lpar_uuid"]):
                 raise ValueError("source removal target selector differs")
             evidence["target"] = fixture(entry)
             budget.remove_reads.add("target")
@@ -1023,13 +1019,12 @@ def _source_remove_guard(qualified, budget):
     async def checked_members(uuid):
         entries = await read_members(uuid)
         if "remove" not in budget.dispatched:
-            if uuid != packet["system_uuid"]:
+            if not same_resource(uuid, packet["system_uuid"]):
                 raise ValueError("source removal containment selector differs")
             selected = [
                 entry
                 for entry in entries
-                if str(entry.get("UUID", "")).casefold()
-                == packet["lpar_uuid"].casefold()
+                if same_resource(entry.get("UUID"), packet["lpar_uuid"])
             ]
             if len(selected) != 1:
                 raise ValueError("source removal containment is ambiguous")
@@ -1678,7 +1673,7 @@ async def _fixture_system(hmc, packet):
     system = await hmc.get_managed_system(packet["system_uuid"])
     r = system["Resource"]
     if (
-        system.get("UUID", "").casefold() != packet["system_uuid"].casefold()
+        not same_resource(system.get("UUID"), packet["system_uuid"])
         or _scalar_text(r.get("State")) != "operating"
     ):
         raise ValueError("fixture operating system identity unavailable")
@@ -1780,7 +1775,7 @@ async def _fixture_snapshot(hmc, packet):
         if (
             not isinstance(uid, str)
             or not is_uuid(uid)
-            or uid.casefold() in observed
+            or resource_uuid_key(uid) in observed
             or not isinstance(name, str)
             or not name
             or name in names
@@ -1794,7 +1789,7 @@ async def _fixture_snapshot(hmc, packet):
         detail = await hmc.get_uom(kind, uid, group="Advanced")
         full = detail["Resource"]
         if (
-            detail["UUID"].casefold() != uid.casefold()
+            not same_resource(detail["UUID"], uid)
             or _scalar_text(full.get("PartitionName")) != name
             or _scalar_text(full.get("PartitionID")) != number
             or any(
@@ -1816,12 +1811,12 @@ async def _fixture_snapshot(hmc, packet):
                 hmc, kind, uid, item["UUID"], packet["system_uuid"]
             )
             if (
-                profile.uuid.casefold() in saved
+                resource_uuid_key(profile.uuid) in saved
                 or not profile.etag
                 or profile.name in [p["name"] for p in saved.values()]
             ):
                 raise ValueError("fixture saved profile identity/ETag unavailable")
-            saved[profile.uuid.casefold()] = {
+            saved[resource_uuid_key(profile.uuid)] = {
                 "name": profile.name,
                 "setting_id": profile.setting_id,
                 "etag": profile.etag,
@@ -1831,7 +1826,7 @@ async def _fixture_snapshot(hmc, packet):
         profile_count += len(saved)
         full = deepcopy(full)
         full.pop("Uptime", None)
-        observed[uid.casefold()] = {
+        observed[resource_uuid_key(uid)] = {
             "kind": kind,
             "name": name,
             "id": number,
@@ -1841,7 +1836,7 @@ async def _fixture_snapshot(hmc, packet):
     return _plain(
         {
             "system": {
-                "uuid": packet["system_uuid"].casefold(),
+                "uuid": resource_uuid_key(packet["system_uuid"]),
                 "name": system_name,
                 "memory": r["AssociatedSystemMemoryConfiguration"],
                 "cpu": r["AssociatedSystemProcessorConfiguration"],
@@ -2107,14 +2102,14 @@ def _fixture_bounded(budget):
     async def guarded_stamp(hmc, system_uuid, fallback, created, caller_token=None):
         if (
             hmc is not budget.hmc
-            or system_uuid != budget.packet["system_uuid"]
+            or not same_resource(system_uuid, budget.packet["system_uuid"])
             or caller_token != budget.packet["caller_token"]
         ):
             raise ValueError("fixture stamp owner context differs")
         held = await _fixture_held(
             hmc, budget.packet, budget.document["baseline"], before_stamp=True
         )
-        if created.get("UUID", "").casefold() != held["target"]["uuid"]:
+        if not same_resource(created.get("UUID"), held["target"]["uuid"]):
             raise ValueError("fixture returned and independently contained UUID differ")
         budget.captured = held["target"]
         budget.document["before_stamp"] = held
@@ -2304,7 +2299,7 @@ def _fixture_prepared(hmc, packet, original):
     if (
         before["target"] != prior
         or before["vnics"] != []
-        or prior["uuid"] != target["uuid"]
+        or not same_resource(prior["uuid"], target["uuid"])
         or before["description"]
         != _fixture_description(
             prior["resource"], before["native_description_raw"], before_stamp=True
@@ -2542,7 +2537,7 @@ async def _fixture_prepare(hmc, packet, document, current):
     document["returned"] = {
         "resource_created": result.resource_created,
         "ownership_stamped": result.ownership_stamped,
-        "uuid": result.lpar["UUID"].casefold(),
+        "uuid": resource_uuid_key(result.lpar["UUID"]),
     }
     held = await _fixture_held(hmc, packet, current)
     _authorize_fixture_ownership(hmc, packet, held)
@@ -2560,7 +2555,7 @@ async def _fixture_remove(hmc, packet, document, current, original, budget):
         system_name_or_uuid=packet["system_uuid"],
         ownership_override=False,
     )
-    if removed.casefold() != budget.captured["uuid"]:
+    if not same_resource(removed, budget.captured["uuid"]):
         raise ValueError("fixture delete returned a different UUID")
     after = document["after"] = await _fixture_snapshot(hmc, packet)
     _fixture_absent(packet, after)
