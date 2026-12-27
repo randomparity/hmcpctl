@@ -3,10 +3,11 @@
 ST2 reads the virtual-network inventory, the test partition's client adapters and
 the VIOS Fibre Channel labels, and records each non-empty read through
 `record_verified`. With an approved target set, it also records whether fresh reads
-show that target. ST9 runs only in the `network` arm. On the test partition, while
-it is Not Activated, it round-trips a test VLAN with a client network adapter, a
+show that target. ST9 runs only in the `network` and `network-core` arms. On the
+test partition, while it is Not Activated, it round-trips a test VLAN with a client network adapter, a
 vSCSI and a vFC client adapter paired to the VIOS serving the partition, and that
-VIOS's FC-port and vFC group labels.
+VIOS's FC-port and vFC group labels. `network-core` stops after the VLAN and the
+client network adapter, and needs the approved target.
 
 Every ST9 scenario reads its own baseline and re-reads after each mutation.
 The client-network scenario deletes only its independently verified fixture UUID;
@@ -54,6 +55,10 @@ if TYPE_CHECKING:
 INVENTORY_SUBTASK = 2
 SUBTASK = 9
 GROUP = "network"
+#: The Ethernet round trip alone (#2541): no refusal test, storage adapter or label.
+CORE_GROUP = "network-core"
+CORE_TASKS = (INVENTORY_SUBTASK, SUBTASK)
+CORE_RESULT = "test-results-network-core.json"
 INVENTORY_SCENARIO = "st2-network-inventory"
 NAME_PREFIX = "hmcpctl-live-"
 #: The prefix of the run's VIOS labels. The HMC refuses a group label longer than
@@ -338,6 +343,22 @@ def partition_listing(system: str, lpar: str) -> str:
         f"--filter {shlex.quote(build_filter([('lpar_names', lpar)]))} "
         f"-F {_PARTITION_COLUMNS}"
     )
+
+
+def core_target(
+    text: object, system: object, partition: object
+) -> network_target.Target:
+    """The approved target of a `network-core` run on this system and partition."""
+    target = network_target.configured(text) if isinstance(text, str) else None
+    if target is None:
+        raise ValueError(
+            f"{CORE_GROUP} needs the approved target in {network_target.SETTING}"
+        )
+    if (target.system_name, target.partition_name) != (system, partition):
+        raise ValueError(
+            f"{network_target.SETTING} names another system or partition than the run"
+        )
+    return target
 
 
 async def read_target(
@@ -671,7 +692,7 @@ def _local_adapters(listed: Listing, lpar_id: str | None) -> bool:
     )
 
 
-def _vlan_free(listed: Listing | None, vlan: int, lpar_id: str) -> bool:
+def _vlan_free(listed: Listing | None, vlan: int, lpar_id: str | None) -> bool:
     """Whether a client-adapter read proves no adapter is on `vlan`.
 
     An unparsable PortVLANID or TaggedVLANIDs proves nothing, so it reads as occupied.
@@ -1434,7 +1455,7 @@ class _Arm:
             )
         self.owners = owners
 
-    async def find_boundary(self) -> _Boundary | None:
+    async def find_boundary(self, *, serving: bool = True) -> _Boundary | None:
         """Require one inactive, applied target before looking up its serving VIOS."""
         listing = await self.command(
             "test partition", partition_listing(self.system, self.lpar)
@@ -1454,6 +1475,8 @@ class _Arm:
             )
             return None
         lpar_id = rows[0]["lpar_id"]
+        if not serving:
+            return _Boundary(lpar_id, "", "")
         rows = await self.selectable(self.scsi_rows("serving VIOS"))
         servers = {
             (row["lpar_name"], row["lpar_id"])
@@ -2497,28 +2520,43 @@ class _Arm:
             )
         return restored
 
+    async def other_exercises(
+        self, used: tuple[int, int] | None, boundary: _Boundary
+    ) -> None:
+        """All that the full arm runs after the Ethernet round trip on *used*."""
+        if used is None:
+            self.skip("refusal tests", "the Ethernet round trip did not complete")
+        else:
+            await self.duplicate_vlan_test(*used)
+            await self.unknown_uuid_test()
+        if boundary.vios:
+            await self.storage_owners()
+            await self.client_round_trip("VirtualSCSIClientAdapter", boundary)
+            await self.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
+            await self.label_round_trips(boundary)
+
 
 async def mutate_virtual_networking(client: Client, state: RunState) -> None:
     print("\n=== ST9: Virtual network and adapter round trips ===")
-    if state.group != GROUP:
-        print("ST9 runs only in the named network arm")
+    if state.group not in (GROUP, CORE_GROUP):
+        print("ST9 runs only in the named network arms")
         return
+    core = state.group == CORE_GROUP
+    if core:
+        config = state.config
+        try:
+            core_target(config.network_target_json, config.system_name, config.lp3_name)
+        except ValueError as error:
+            state.record(SUBTASK, "network target", "FAIL", str(error))
+            return
     arm = _Arm(client, state)
     try:
-        boundary = await arm.find_boundary()
+        boundary = await arm.find_boundary(serving=not core)
         if boundary is None or not await arm.resolve_rest_targets(boundary):
             return
         used = await arm.vlan_round_trip()
-        if used is None:
-            arm.skip("refusal tests", "the Ethernet round trip did not complete")
-        else:
-            await arm.duplicate_vlan_test(*used)
-            await arm.unknown_uuid_test()
-        if boundary.vios:
-            await arm.storage_owners()
-            await arm.client_round_trip("VirtualSCSIClientAdapter", boundary)
-            await arm.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
-            await arm.label_round_trips(boundary)
+        if not core:
+            await arm.other_exercises(used, boundary)
     except _Stop as stop:
         arm.skip("remaining round trips", f"stopped after {stop.reason}")
     except network_target.Refused as error:

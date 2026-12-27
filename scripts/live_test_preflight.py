@@ -1355,6 +1355,34 @@ def _network_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     return replace(verdict, mutates=(system, approved, *others))
 
 
+def _network_core_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
+    """The Ethernet-only arm, which runs only on its approved target."""
+    try:
+        target = network.core_target(
+            config.network_target_json, config.system_name, config.lp3_name
+        )
+    except ValueError as error:
+        return ArmVerdict(network.CORE_GROUP, False, str(error))
+    return ArmVerdict(
+        network.CORE_GROUP,
+        True,
+        "configuration validated",
+        (
+            f"managed system {config.system_name}",
+            (
+                f"one virtual network on approved VLAN {target.vlan_id} of virtual switch "
+                f"{target.switch_id} (created, then deleted); no existing network is changed"
+            ),
+            (
+                f"partition {config.lp3_name}, only while Not Activated: one client network "
+                "adapter on that VLAN (added, then removed)"
+            ),
+            "no storage adapter, label, duplicate network or unknown adapter is tried",
+        ),
+        config.system_name,
+    )
+
+
 def _netboot_verdict(config: live_config.LiveTestConfig) -> ArmVerdict:
     try:
         product_netboot.fixture(config.netboot_fixture)
@@ -1379,6 +1407,7 @@ _ARM_VERDICTS = {
     product_netboot.GROUP: _netboot_verdict,
     **{group: functools.partial(_static_verdict, group) for group in _STATIC_VERDICTS},
     network.GROUP: _network_verdict,
+    network.CORE_GROUP: _network_core_verdict,
     "dedicated": _dedicated_verdict,
     dedicated_pcie.CORE_GROUP: _dedicated_inventory_verdict,
     "bare-cec": _bare_cec_verdict,
@@ -1467,7 +1496,7 @@ _ARM_TEMPLATE_FIELDS = {
         "vdisk_volume_group_name",
     ),
     "profiles": ("lp3_name",),
-    "network": ("lp3_name",),
+    **dict.fromkeys((network.GROUP, network.CORE_GROUP), ("lp3_name",)),
     "sriov": ("lp3_name", "sriov_profile_name"),
     "storage": _STORAGE_FIELDS,
     storage_lifecycle.CORE_GROUP: _STORAGE_FIELDS,
@@ -1637,6 +1666,7 @@ def _check_configuration(
         config = live_config.LiveTestConfig.from_env_file()
         runner.evidence.read_environment()
         runner.validate_iso_bind_selection(config, None, group)
+        runner.validate_network_selection(config, group)
         if group == "vg-lifecycle":
             from live_test.st42_reservation import release_absent, release_pair
 
