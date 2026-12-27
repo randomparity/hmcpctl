@@ -146,6 +146,16 @@ def _label_row(title):
     )
 
 
+def exercised(inputs):
+    """Whether ST9 rows of the label exercise are saved."""
+    return any(
+        isinstance(row, dict)
+        and row.get("subtask") != network.INVENTORY_SUBTASK
+        and _label_row(str(row.get("tool")))
+        for row in inputs.history
+    )
+
+
 def _label_rows(history):
     """Exclude only the producer's separate, preceding ST2 inventories."""
     listings = []

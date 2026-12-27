@@ -19,13 +19,14 @@ from live_connection import offline_hmc_config
 from storage.volume_group_fixtures import feed
 from test_live_network_arm import FOREIGN, LPAR, SYSTEM, network, runner
 from test_live_network_rest import FRAME, OWNER
-from test_live_network_switch import HTTP, ROUND_TRIP, _refusal
+from test_live_network_switch import HTTP, ROUND_TRIP, Row, _refusal
 from test_live_network_target import APPROVED
 
 # test_live_network_arm installs the scripts path before live_test is importable.
 # isort: split
 import live_test_recovery
 from live_test import config as live_config
+from live_test.recovery import network as recovery
 
 CORE = network.CORE_GROUP
 #: The shared fixture: an HMC that keeps its networks and adapters.
@@ -368,3 +369,159 @@ def test_a_file_from_before_the_row_is_not_reported(lab, monkeypatch, effect, tr
             _copy(f"{NEW} (create)", tool=f"{NEW} (duplicate VLAN)")(document)
 
     assert lab.recover(older)[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# Recovery of the Ethernet-only group's file
+# ---------------------------------------------------------------------------
+
+#: Words of the steps this group leaves out. No recovery message may name one.
+LEFT_OUT = ("scsi", "fibre", "vfc", "fc-port", "label", "mapping", "refusal", "paired")
+RUN = f"{network.NAME_PREFIX}vlan{APPROVED['vlan_id']}-"
+BASELINE = f"hmc_list_adapters ({network._ETHERNET}, baseline)"
+
+
+def _quiet(lab: Lab, printed: str) -> bool:
+    """Whether recovery read and named nothing of the steps left out."""
+    named = [word for word in LEFT_OUT if word in printed.lower()]
+    return not named and not lab.commands
+
+
+def _run_fields(**fields: Any) -> Callable[[dict], None]:
+    return lambda doc: doc["run"].update(fields)
+
+
+def test_recovery_reads_a_clean_file(lab):
+    assert lab.run() == 0
+    lab.commands.clear()
+
+    code, printed = lab.recover()
+
+    assert code == 0 and _quiet(lab, printed)
+    assert lab.writes() == ROUND_TRIP
+
+
+@pytest.mark.parametrize("fault", ["create", "target", "state", "system"])
+def test_recovery_reads_a_failed_run_that_left_nothing(lab, monkeypatch, fault):
+    if fault == "create":
+        _refuse_create(lab, monkeypatch, effect=False)
+    elif fault == "state":
+        lab.partition = f"{LPAR},3,Running,1\n"
+    elif fault == "system":
+        # The round trip's own read, after the one of subtask 2.
+        lab.http.replies["GET", "ManagedSystem", 2] = lambda: _refusal(500, "x")
+    change = {"switch_id": 7} if fault == "target" else {}
+    assert lab.run(target=APPROVED | change) == 1
+    lab.commands.clear()
+
+    code, printed = lab.recover()
+
+    assert code == 0 and _quiet(lab, printed)
+
+
+@pytest.mark.parametrize(
+    ("kind", "count"),
+    [("VirtualNetwork", 2), ("VirtualNetwork", 4), ("ClientNetworkAdapter", 4)],
+)
+def test_recovery_reads_an_interrupted_file(lab, kind, count):
+    def interrupt():
+        raise KeyboardInterrupt
+
+    lab.http.events["GET", kind, count] = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        lab.run()
+    left = any(row.name.startswith(RUN) for row in lab.http.networks.values())
+    lab.commands.clear()
+
+    code, printed = lab.recover()
+
+    assert code == 2 and "PARTIAL" in printed and _quiet(lab, printed)
+    assert ("network left on the test VLAN" in printed) is left
+
+
+#: Each kind of damage: the file cannot be trusted, and recovery says why.
+UNTRUSTED: dict[str, tuple[Callable[[dict], Any], str]] = {
+    "no group": (lambda doc: doc["run"].pop("group"), "group and subtasks"),
+    "another group": (_run_fields(group="round2"), "group and subtasks"),
+    "other subtasks": (_run_fields(subtasks=[2]), "group and subtasks"),
+    "no completion": (lambda doc: doc["run"].pop("partial"), "whether it completed"),
+    "no rows": (lambda doc: doc.update(results=[]), "rows of both subtasks"),
+    "bad rows": (lambda doc: doc.update(results="x"), "rows of both subtasks"),
+    "no ST9 rows": (
+        lambda doc: doc.update(
+            results=[row for row in doc["results"] if row["subtask"] == 2]
+        ),
+        "rows of both subtasks",
+    ),
+    "no subtask": (_set(NEW, subtask=None), "does not name its subtask"),
+    "no title": (_set(NEW, tool=None), "does not name its subtask"),
+    "refusal test": (_set(NEW, tool=MARK), "leaves out: 'refusal tests'"),
+    "label": (_set(NEW, tool="hmc_set_vios_fc_port_label"), "leaves out"),
+    "no target": (
+        lambda doc: doc["config"].update(network_target_json=""),
+        "needs the approved target",
+    ),
+    "another partition": (
+        lambda doc: doc["config"].update(lp3_name="other"),
+        "names another system or partition",
+    ),
+    "no system": (lambda doc: doc["config"].pop("system_name"), "names another system"),
+    "no config": (lambda doc: doc.pop("config"), "needs the approved target"),
+    "no baseline": (_drop(BASELINE), "without a saved client-adapter baseline"),
+}
+
+
+@pytest.mark.parametrize(("change", "words"), UNTRUSTED.values(), ids=UNTRUSTED)
+def test_recovery_reports_a_damaged_file(lab, change, words):
+    lab.run()
+
+    code, printed = lab.recover(change)
+
+    assert code == 2 and words in printed
+
+
+def _keep(change: Callable[[dict], Any] = lambda document: None):
+    """Lose every ST9 row, then make *change*."""
+
+    def lose(document):
+        rows = [row for row in document["results"] if row["subtask"] == 2]
+        document["results"] = rows
+        change(document)
+
+    return lose
+
+
+@pytest.mark.parametrize("vlan", [APPROVED["vlan_id"], 12])
+def test_recovery_names_a_network_left_even_without_its_rows(lab, vlan):
+    lab.run()
+    lab.http.networks[FOREIGN] = Row(vlan, name=f"{RUN}0badcafe")
+
+    code, printed = lab.recover()
+    assert code == 1 and f"{RUN}0badcafe" in printed
+
+    code, printed = lab.recover(_keep())
+    assert code == 2 and f"{RUN}0badcafe" in printed
+
+
+def test_recovery_names_an_adapter_left_even_without_its_rows(lab):
+    lab.run()
+    lab.http.adapters[FOREIGN] = Row(APPROVED["vlan_id"])
+
+    code, printed = lab.recover()
+    assert code == 1 and "ClientNetworkAdapter off its baseline" in printed
+
+    code, printed = lab.recover(_keep())
+    assert code == 2 and "client adapter on the approved VLAN" in printed
+
+
+def test_a_whole_file_of_another_group_is_not_this_route(lab):
+    """round2 also runs subtasks 2 and 9; ST9 does nothing there."""
+    document = {
+        "run": {"group": "round2", "subtasks": runner.SUBTASK_GROUPS["round2"]},
+        "config": {},
+        "artifacts": {},
+        "results": [],
+    }
+    subtasks = document["run"]["subtasks"]
+
+    assert recovery.network_inputs_from_document(document, subtasks) is None

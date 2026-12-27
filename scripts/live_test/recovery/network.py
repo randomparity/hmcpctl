@@ -39,6 +39,10 @@ class NetworkInputs:
     rest_reads: tuple[dict, ...] = ()
     #: The rows that hold, or name, one of the run's native slot listings.
     native_reads: tuple[dict, ...] = ()
+    #: The Ethernet-only group ran, so rows of the other steps are not missing.
+    core: bool = False
+    #: Why this file does not show what an Ethernet-only run did.
+    problems: tuple[str, ...] = ()
 
 
 _SYSTEM = "hmc_get_system"
@@ -196,12 +200,101 @@ def _named_scope(config: dict) -> bool:
     )
 
 
+#: The ST9 rows an Ethernet-only run can record.
+_CORE_STEPS = re.compile(
+    r"hmc_(?:get_(?:console_info|system|lpar)|list_(?:virtual_networks|lpars|vios"
+    r"|virtual_switches)|(?:create|delete)_virtual_network|add_network_adapter"
+    r"|delete_adapter)(?: \((?!.*(?:duplicate|owners|unknown)).*\))?"
+    r"|hmc_run_command \((?:test partition|partition state, .*)\)"
+    rf"|hmc_list_adapters \({network._ETHERNET}, .*\)"
+    r"|network (?:target|preconditions|round trip|partition \(.*\))"
+    rf"|network baseline compare \((?:networks|.* {network._ETHERNET})\)"
+    r"|remaining round trips"
+)
+_CORE_WRITES = (
+    "hmc_create_virtual_network (",
+    "hmc_delete_virtual_network (",
+    "hmc_add_network_adapter",
+    "hmc_delete_adapter",
+)
+
+
+def _core_route(run: Any, subtasks: list[int]) -> bool:
+    """Whether this is an Ethernet-only run's file, also when it names no such group."""
+    if not isinstance(run, dict) or run.get("group") == network.GROUP:
+        return False
+    alone = sorted(subtasks) == [*network.CORE_TASKS]
+    return alone or run.get("group") == network.CORE_GROUP
+
+
+def _core_problems(run: dict, subtasks: list[int], rows: list, wrote: bool):
+    """What the run block and the rows of an Ethernet-only file do not show."""
+    if (run.get("group"), sorted(subtasks)) != (
+        network.CORE_GROUP,
+        [*network.CORE_TASKS],
+    ):
+        yield "The saved group and subtasks do not belong together"
+    if type(run.get("partial")) is not bool:
+        yield "The saved run does not say whether it completed"
+    seen = {row.get("subtask") for row in rows if isinstance(row, dict)}
+    if run.get("partial") is False and not seen >= {*network.CORE_TASKS}:
+        yield "A finished run has no rows of both subtasks"
+    for number, row in enumerate(rows, 1):
+        subtask, tool = (field(row, key) for key in ("subtask", "tool"))
+        if type(subtask) is not int or not isinstance(tool, str):
+            yield f"Saved result {number} does not name its subtask and step"
+        elif subtask not in network.CORE_TASKS or (
+            subtask == network.SUBTASK and not _CORE_STEPS.fullmatch(tool)
+        ):
+            yield f"Saved result {number} is a step this group leaves out: {tool[:80]!r}"
+    if wrote and _baseline_row(rows, _ETHERNET_BASELINE) is None:
+        yield "ST9 wrote without a saved client-adapter baseline"
+
+
+_ETHERNET_BASELINE = f"hmc_list_adapters ({network._ETHERNET}, baseline)"
+
+
+def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
+    """The approved VLAN and adapter baseline, and any row of a step left out."""
+    config, rows = document.get("config"), document.get("results")
+    config = config if isinstance(config, dict) else {}
+    rows = rows if isinstance(rows, list) else []
+    wrote = any(str(field(row, "tool")).startswith(_CORE_WRITES) for row in rows)
+    problems = [*_core_problems(document["run"], subtasks, rows, wrote)]
+    system, lpar = config.get("system_name"), config.get("lp3_name")
+    vlan = None
+    try:
+        text = config.get("network_target_json")
+        vlan = network.core_target(text, system, lpar).vlan_id
+    except ValueError as error:
+        problems.append(str(error))
+    baseline = _baseline_row(rows, _ETHERNET_BASELINE)
+    mappings = (network_mappings.BASELINE, network_mappings.AFTER)
+    rest_reads = tuple(row for row in rows if _rest_observation(row))
+    return NetworkInputs(
+        str(system) if _named_scope(config) else "",
+        str(lpar),
+        vlan,
+        {} if baseline is None else {network._ETHERNET: baseline},
+        tuple(rows),
+        network_labels.stages(tuple(rows)),
+        tuple(row for row in rows if field(row, "tool") in mappings),
+        # The round trip alone also reads the owners, but pairs no adapter with them.
+        rest_reads if any(row["tool"] not in _OWNERS for row in rest_reads) else (),
+        tuple(row for row in rows if _native_observation(row)),
+        core=True,
+        problems=tuple(problems),
+    )
+
+
 def network_inputs_from_document(
     document: Any, subtasks: list[int]
 ) -> NetworkInputs | None:
     """Collect ST9 baselines and supplied ownership rows for independent checks."""
     if not isinstance(document, dict):
         return None
+    if _core_route(document.get("run"), subtasks):
+        return _core_inputs(document, subtasks)
     config, artifacts = document.get("config"), document.get("artifacts")
     rows = document.get("results")
     if not isinstance(rows, list):
@@ -280,7 +373,8 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         kind = "mapping" if inputs.mapping_reads else "REST"
         if not (inputs.mapping_reads or inputs.rest_reads):
             kind = "label" if inputs.stages or not inputs.native_reads else "native"
-        problems = [f"Invalid ST9 {kind} result envelope", *_saved_native(inputs, {})]
+        problems = [*inputs.problems] or [f"Invalid ST9 {kind} result envelope"]
+        problems.extend(_saved_native(inputs, {}))
         network_labels.unverified(inputs, problems)
         raise StateUnreadable("; ".join(problems))
     listing = _scsi_listing(inputs.system_name)
@@ -292,14 +386,15 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
             scsi_replies.append(reply)
         return reply
 
-    unreadable: list[str] = []
+    unreadable = [*inputs.problems]
     try:
         findings = await _network_inventory(call, inputs)
     except StateUnreadable as error:
         # A failed network check must not hide independent storage drift.
         findings = error.findings
         unreadable.append(str(error))
-    if problem := network_labels.refusal_skip_problem(inputs):
+    problem = network_labels.refusal_skip_problem(inputs)
+    if problem and not inputs.core:
         unreadable.append(problem)
     read: Read = {}
     owners = await _compare_adapters(call, inputs, findings, unreadable, read)
@@ -311,15 +406,16 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         mapping = await _check_mappings(saved, findings, unreadable)
     except StateUnreadable as error:
         unreadable.append(str(error))
-    await network_labels.check(
-        keep_scsi_reply,
-        inputs,
-        owners and owners[1],
-        mapping,
-        mappings=saved,
-        findings=findings,
-        unreadable=unreadable,
-    )
+    if not inputs.core or network_labels.exercised(inputs):
+        await network_labels.check(
+            keep_scsi_reply,
+            inputs,
+            owners and owners[1],
+            mapping,
+            mappings=saved,
+            findings=findings,
+            unreadable=unreadable,
+        )
     await _check_native(call, inputs, unreadable, scsi_replies, read)
     _compare_pairs(inputs, owners, saved[0] if saved else None, read, unreadable)
     if unreadable:
@@ -749,6 +845,8 @@ async def _compare_adapters(
                 await _compare_adapter(call, inputs, kind, findings, read)
             except StateUnreadable as error:
                 unreadable.append(str(error))
+    if inputs.core and not inputs.adapters and inputs.vlan is not None:
+        await _check_vlan_free(call, inputs, inputs.vlan, findings, unreadable)
     if not paired and not inputs.rest_reads:
         return None
     try:
@@ -767,6 +865,33 @@ async def _compare_adapters(
     return owners
 
 
+async def _check_vlan_free(
+    call,
+    inputs: NetworkInputs,
+    vlan: int,
+    findings: list[Finding],
+    unreadable: list[str],
+) -> None:
+    """Without a baseline, require that no client adapter is on the approved VLAN."""
+    status, data = await call(
+        "hmc_list_adapters",
+        lpar_name_or_uuid=inputs.lpar_name,
+        adapter_type=network._ETHERNET,
+        system_name_or_uuid=inputs.system_name,
+    )
+    listed = network._by_uuid(data) if status == "PASS" else None
+    if listed is None:
+        unreadable.append(f"could not list {inputs.lpar_name}'s client adapters")
+    elif not network._vlan_free(listed, vlan, None):
+        findings.append(
+            Finding(
+                "client adapter on the approved VLAN",
+                f"{inputs.lpar_name}'s client adapters are not shown off VLAN {vlan}",
+                "Inspect that partition's client network adapters.",
+            )
+        )
+
+
 async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
     findings: list[Finding] = []
     system = inputs.system_name
@@ -774,14 +899,18 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
     if status != "PASS" or not isinstance(data, list):
         raise StateUnreadable(f"could not list the virtual networks ({status})")
     if inputs.vlan is not None:
+        prefix = f"{network.NAME_PREFIX}vlan{inputs.vlan}-"
+        known = "" if inputs.core else ", which was unused before the run"
         for entry in data:
             resource = entry.get("Resource", entry) if isinstance(entry, dict) else {}
-            if network.as_int(resource.get("NetworkVLANID")) == inputs.vlan:
+            vlan = resource.get("NetworkVLANID")
+            named = str(resource.get("NetworkName")).startswith(prefix)
+            if network.as_int(vlan) == inputs.vlan or (inputs.core and named):
                 findings.append(
                     Finding(
                         "network left on the test VLAN",
                         f"{resource.get('NetworkName')!r} ({entry.get('UUID')}) is on "
-                        f"VLAN {inputs.vlan}, which was unused before the run",
+                        f"VLAN {vlan}{known}",
                         "hmc_delete_virtual_network with that network_uuid, after "
                         "confirming it is the run's (its name starts "
                         f"{network.NAME_PREFIX})",

@@ -692,7 +692,7 @@ def _local_adapters(listed: Listing, lpar_id: str | None) -> bool:
     )
 
 
-def _vlan_free(listed: Listing | None, vlan: int, lpar_id: str) -> bool:
+def _vlan_free(listed: Listing | None, vlan: int, lpar_id: str | None) -> bool:
     """Whether a client-adapter read proves no adapter is on `vlan`.
 
     An unparsable PortVLANID or TaggedVLANIDs proves nothing, so it reads as occupied.
