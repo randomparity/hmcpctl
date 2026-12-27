@@ -37,6 +37,8 @@ _ORIGINAL = (
     "hmc_list_lpars (paired owners)",
     "hmc_list_vios (trunk adapters)",
 )
+_TESTS = "refusal tests"
+_NETWORK = "hmc_create_virtual_network"
 _READS = {
     f"{_PORTS} (FC-port labels, ": "ports",
     f"{_GROUPS} (vFC group labels, ": "groups",
@@ -379,7 +381,8 @@ def _network_witnesses(inputs):
     round_trip = [*titles[:3], titles[-1], *deletion]
     leading = [r["tool"] for r in reads[: len(round_trip) + 1]]
     followed = leading == [*round_trip, titles[0]]
-    if followed or (leading == round_trip and _tests_skipped(inputs)):
+    skipped = _titled(inputs, _TESTS) and not refusal_skip_problem(inputs)
+    if followed or (leading == round_trip and skipped):
         # Since #2506 the round trip sends no duplicate and proves the name by itself.
         # The duplicate test's own baseline follows it, or the row that skips the tests.
         before, action, created, deleting, *cleanup = reads[: len(round_trip)]
@@ -508,14 +511,77 @@ def _stopped(row):
     return _record(row, "SKIP", "skipped", note) and row["data"] == "None"
 
 
-def _tests_skipped(inputs):
-    note = "the Ethernet round trip did not complete"
-    rows = [inputs.history[i] for i in _titled(inputs, "refusal tests")]
-    return (
-        len(rows) == 1
-        and _record(rows[0], "SKIP", "skipped", note)
-        and rows[0]["data"] == "None"
+def _summary(row, assertions, restored=True):
+    """Whether *row* is the arm's verdict on these assertions and the cleanup."""
+    status, note = grade_assertions(
+        [Assertion(*item) for item in assertions.items()],
+        "passed" if restored else "failed",
     )
+    result = "passed" if status == "PASS" else "failed"
+    return _record(row, status, result, note) and row["data"] == "None"
+
+
+def _left_nothing(reply, created, deleted):
+    """Whether these rows show a create that failed or had no effect, and nothing left."""
+    if [row.get("tool") for row in (created, deleted)] != [
+        _NETWORK,
+        "hmc_delete_virtual_network",
+    ]:
+        return False
+    nothing = "no proven run network to delete"
+    listed = not _record(deleted, "SKIP", "skipped", nothing)
+    if listed and not any(
+        _summary(deleted, {"delete-accepted": replied, "networks-equal-baseline": True})
+        for replied in (True, False)
+    ):
+        return False
+    accepted = _record(reply, "PASS", "observed")
+    checks = {"create-accepted": accepted, "network-listed": listed}
+    return (
+        _network_action(reply)
+        and not (accepted and listed)
+        and _summary(created, checks)
+    )
+
+
+def _skip_row_lost(inputs):
+    """Whether a failed create went on without a stop and without the row it needs.
+
+    Before #2506 the round trip sent the duplicate itself, and no such row followed.
+    """
+    for index in _titled(inputs, _NETWORK):
+        row, later = inputs.history[index], inputs.history[index + 2 :]
+        older = "duplicate-vlan-refused" in str(row.get("note")) or _titled(
+            inputs, f"{_NETWORK} (duplicate VLAN)"
+        )
+        stops = ("network round trip", "remaining round trips")
+        if row.get("status") == "FAIL" and later and not older:
+            return not isinstance(later[0], dict) or later[0].get("tool") not in stops
+    return False
+
+
+def refusal_skip_problem(inputs):
+    """Why the row that skips the refusal tests does not fit the round trip, or None."""
+    rows = inputs.history
+    marks = _titled(inputs, _TESTS)
+    if not marks:
+        lost = _skip_row_lost(inputs)
+        return f"Missing ST9 {_TESTS!r} row after a failed create" if lost else None
+    at = marks[0]
+    note = "the Ethernet round trip did not complete"
+    if (
+        len(marks) > 1
+        or not _record(rows[at], "SKIP", "skipped", note)
+        or rows[at]["data"] != "None"
+    ):
+        return f"Altered or repeated ST9 {_TESTS!r} row"
+    before = [row for row in rows[max(at - 2, 0) : at] if isinstance(row, dict)]
+    replies = [rows[i] for i in _titled(inputs, f"{_NETWORK} (create)")]
+    if before and before[-1].get("tool") == _NETWORK:
+        fits = before[-1].get("status") == "SKIP" and not replies
+    else:
+        fits = len(before) == 2 == len(replies) + 1 and _left_nothing(*replies, *before)
+    return None if fits else f"ST9 {_TESTS!r} row contradicts the round trip before it"
 
 
 def _comparison(row, same):
@@ -660,13 +726,7 @@ def _take_reads(rows, phase):
 
 
 def _take_summary(rows, tool, assertions, restored):
-    status, note = grade_assertions(
-        [Assertion(*item) for item in assertions.items()],
-        "passed" if restored else "failed",
-    )
-    row = _take(rows, tool, "summary")
-    result = "passed" if status == "PASS" else "failed"
-    if not _record(row, status, result, note) or row["data"] != "None":
+    if not _summary(_take(rows, tool, "summary"), assertions, restored):
         raise ValueError("a summary contradicts the steps reached")
 
 

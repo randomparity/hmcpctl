@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,11 +19,12 @@ from live_connection import offline_hmc_config
 from storage.volume_group_fixtures import feed
 from test_live_network_arm import FOREIGN, LPAR, SYSTEM, network, runner
 from test_live_network_rest import FRAME, OWNER
-from test_live_network_switch import HTTP, ROUND_TRIP
+from test_live_network_switch import HTTP, ROUND_TRIP, _refusal
 from test_live_network_target import APPROVED
 
 # test_live_network_arm installs the scripts path before live_test is importable.
 # isort: split
+import live_test_recovery
 from live_test import config as live_config
 
 CORE = network.CORE_GROUP
@@ -42,12 +46,14 @@ class Lab:
     def writes(self) -> list[tuple[str, str]]:
         return [(method, path) for method, path, _ in self.http.writes]
 
-    def run(self, *, group: str = CORE, target: Any = APPROVED) -> int:
+    def run(self, *, group: str = CORE, target: Any = APPROVED, **settings: Any) -> int:
         """Run *group* as the wrapper does, after the credentials are known."""
+        self.results = self.results.with_name(f"test-results-{group}.json")
         config = live_config.LiveTestConfig(
             system_name=SYSTEM,
             lp3_name=LPAR,
             network_target_json=json.dumps(target) if target else "",
+            **settings,
         )
         return asyncio.run(
             runner.main(
@@ -61,6 +67,17 @@ class Lab:
 
     def rows(self) -> list[dict[str, Any]]:
         return json.loads(self.results.read_text())["results"]
+
+    def recover(
+        self, change: Callable[[dict], Any] = lambda document: None
+    ) -> tuple[int, str]:
+        """What the recovery script returns and prints for this run's changed file."""
+        document = json.loads(self.results.read_text())
+        change(document)
+        self.results.write_text(json.dumps(document))
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            code = live_test_recovery.main(["--results", str(self.results)])
+        return code, printed.getvalue()
 
 
 @pytest.fixture
@@ -92,6 +109,7 @@ def lab(hmc, tmp_path, monkeypatch) -> Lab:
         monkeypatch.setattr(
             f"hmcpctl.{module}.run_hmc_command", AsyncMock(side_effect=command)
         )
+    monkeypatch.setattr(runner, "_bootstrap_config", offline_hmc_config)
     monkeypatch.setattr(runner.evidence, "destination_is_ignored", lambda _path: True)
     monkeypatch.chdir(tmp_path)
     return served
@@ -218,3 +236,135 @@ def test_the_group_has_one_selection_and_fresh_results(lab):
     (folder / "test-results-network-core-observations.json").write_text("{}")
     with pytest.raises(ValueError, match="Preserve prior"):
         runner._prepare_selection(None, CORE, str(lab.results))
+
+
+# ---------------------------------------------------------------------------
+# The row that skips the refusal tests of the full group
+# ---------------------------------------------------------------------------
+
+MARK = "refusal tests"
+NEW = "hmc_create_virtual_network"
+
+
+def _refuse_create(lab: Lab, monkeypatch, *, effect: bool) -> None:
+    """Refuse each network create, which with *effect* the HMC still carries out."""
+    put = lab.http._put
+
+    def answer(path, kind, request):
+        if kind != "VirtualNetwork":
+            return put(path, kind, request)
+        if effect:
+            put(path, kind, request)
+        return _refusal(500, "refused")
+
+    monkeypatch.setattr(lab.http, "_put", answer)
+
+
+def _at(document: dict, tool: str) -> int:
+    (index,) = [i for i, r in enumerate(document["results"]) if r["tool"] == tool]
+    return index
+
+
+def _set(tool: str, /, **fields: Any) -> Callable[[dict], None]:
+    return lambda doc: doc["results"][_at(doc, tool)].update(fields)
+
+
+def _move(tool: str, step: int) -> Callable[[dict], None]:
+    def change(document):
+        rows, index = document["results"], _at(document, tool)
+        rows.insert(index + step, rows.pop(index))
+
+    return change
+
+
+def _drop(tool: str) -> Callable[[dict], None]:
+    return lambda doc: doc["results"].pop(_at(doc, tool))
+
+
+def _copy(tool: str, /, **fields: Any) -> Callable[[dict], None]:
+    """Add a second row like *tool*'s, with *fields*, just after it."""
+
+    def change(document):
+        index = _at(document, tool)
+        document["results"].insert(index, document["results"][index] | fields)
+
+    return change
+
+
+@pytest.mark.parametrize("effect", [False, True])
+def test_a_failed_create_reads_clean_with_its_skip_row(lab, monkeypatch, effect):
+    _refuse_create(lab, monkeypatch, effect=effect)
+
+    assert lab.run(group="network") == 1
+
+    assert MARK in [row["tool"] for row in lab.rows()]
+    assert lab.recover()[0] == 0
+
+
+def test_a_skipped_create_reads_clean_until_its_skip_row_moves(lab):
+    used = {"vlan_range_start": 3100, "vlan_range_end": 3100}
+    lab.run(group="network", target=None, **used)
+    assert lab.writes() == []
+
+    assert lab.recover()[0] == 0
+    code, printed = lab.recover(_copy(NEW, tool=f"{NEW} (create)"))
+
+    assert code == 2 and MARK in printed
+
+
+#: What a failed create's file shows after damage to the row or to what it follows.
+DAMAGED: dict[str, Callable[[dict], Any]] = {
+    "subtask": _set(MARK, subtask=2),
+    "note": _set(MARK, note="another reason"),
+    "status": _set(MARK, status="PASS"),
+    "data": _set(MARK, data="x"),
+    "two rows": _copy(MARK),
+    "lost": _drop(MARK),
+    "title": _set(MARK, tool="refusal"),
+    "earlier": _move(MARK, -1),
+    "later": _move(MARK, 1),
+    "create reply": _set(f"{NEW} (create)", status="PASS"),
+    "no create reply": _drop(f"{NEW} (create)"),
+    "create passed": _set(NEW, status="PASS", result="passed", note=""),
+    "create note": _set(NEW, note="unmet: network-listed"),
+    "delete skip": _set("hmc_delete_virtual_network", note="another reason"),
+}
+
+
+@pytest.mark.parametrize("change", DAMAGED.values(), ids=DAMAGED)
+def test_a_damaged_refusal_skip_row_is_reported(lab, monkeypatch, change):
+    _refuse_create(lab, monkeypatch, effect=False)
+    lab.run(group="network")
+
+    code, printed = lab.recover(change)
+
+    assert code == 2 and MARK in printed
+
+
+def test_a_passed_round_trip_has_no_refusal_skip_row(lab):
+    assert lab.run(group="network") == 0
+    assert lab.recover()[0] == 0
+    note = "the Ethernet round trip did not complete"
+    fields = {"tool": MARK, "status": "SKIP", "result": "skipped", "note": note}
+
+    code, printed = lab.recover(_copy("hmc_delete_virtual_network", **fields))
+
+    assert code == 2 and MARK in printed
+
+
+@pytest.mark.parametrize("effect", [False, True])
+@pytest.mark.parametrize("trace", ["assertion", "call"])
+def test_a_file_from_before_the_row_is_not_reported(lab, monkeypatch, effect, trace):
+    """Before #2506 the round trip sent the duplicate itself."""
+    _refuse_create(lab, monkeypatch, effect=effect)
+    lab.run(group="network")
+
+    def older(document):
+        _drop(MARK)(document)
+        rows = document["results"]
+        if trace == "assertion":
+            rows[_at(document, NEW)]["note"] += ", duplicate-vlan-refused"
+        else:
+            _copy(f"{NEW} (create)", tool=f"{NEW} (duplicate VLAN)")(document)
+
+    assert lab.recover(older)[0] == 0

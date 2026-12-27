@@ -299,6 +299,8 @@ async def check_network(call, inputs: NetworkInputs) -> list[Finding]:
         # A failed network check must not hide independent storage drift.
         findings = error.findings
         unreadable.append(str(error))
+    if problem := network_labels.refusal_skip_problem(inputs):
+        unreadable.append(problem)
     read: Read = {}
     owners = await _compare_adapters(call, inputs, findings, unreadable, read)
     saved = [_recorded_mapping(row) for row in inputs.mapping_reads]
