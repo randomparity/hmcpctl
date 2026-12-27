@@ -105,6 +105,9 @@ class Classification:
     identity: Mapping[str, Any] | None = None
     reason: str | None = None
     retry_read: bool = False
+    # With not_applied: this run may write once more, but the effect stays open unless
+    # that write succeeds, because nothing proves the earlier one absent (ADR 0559).
+    this_run_only: bool = False
 
 
 Body = Callable[["OperationContext"], Awaitable[BodyResult]]
@@ -761,6 +764,7 @@ class OperationContext:
         )
         self._effects = effects
         self._classifiers = classifiers
+        self._repeatable: set[str] = set()
 
     @classmethod
     def load(
@@ -903,7 +907,8 @@ class OperationContext:
         if recorded is not None and recorded.status == "applied":
             await self._verify(recorded)
             return self._effects[key].identity or {}
-        if recorded is not None and recorded.status != "not_applied":
+        repeat = key in self._repeatable
+        if recorded is not None and recorded.status != "not_applied" and not repeat:
             raise HMCValidationError(
                 f"effect {key} is {recorded.status}; it must be reconciled first"
             )
@@ -914,6 +919,7 @@ class OperationContext:
         with store.session() as conn, store.write_transaction(conn):
             store.record_intent(conn, self.operation_id, key, kind, target)
         self._effects[key] = EffectRecord(key, kind, target, "intended", None)
+        self._repeatable.discard(key)
         try:
             with self.observe_write(self._effects[key]):
                 identity = _check_identity(await write())
@@ -930,7 +936,14 @@ class OperationContext:
                 _check_identity(pause.identity) if pause.identity else None,
             )
             raise
-        except EffectNotApplied:
+        except EffectNotApplied as exc:
+            if repeat:
+                # A refused repeat proves nothing about the write it repeats.
+                self._settle(key, "uncertain", None)
+                raise OperationFailed(
+                    f"the outcome of the earlier {key} is still unknown; resume to check "
+                    f"again, or abandon. The repeat did not apply: {exc}"
+                ) from exc
             self._settle(key, "not_applied", None)
             raise
         except BaseException:
@@ -983,5 +996,8 @@ class OperationContext:
         if verdict.status == "needs_attention":
             reason = verdict.reason or "live state does not match the record"
             return _warning(reason, f"effect {effect.key}: ")
+        if verdict.status == "not_applied" and verdict.this_run_only:
+            self._repeatable.add(effect.key)
+            return None
         self._settle(effect.key, verdict.status, identity)
         return None

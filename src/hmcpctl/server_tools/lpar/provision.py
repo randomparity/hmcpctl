@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
 from fastmcp import FastMCP
+from pydantic import StrictBool
 
 from hmcpctl.operations.lpar.provisioning.core import (
     ProvisionAdapters,
@@ -221,6 +222,7 @@ def provision_handler(
         exclusive_writer_window: bool | None = None,
         expected_plan_digest: str | None = None,
         continuation: Continuation = "none",
+        confirm_partition_absent: StrictBool = False,
         wait_seconds: int = 60,
         profile: str | None = None,
     ) -> ProvisionResult:
@@ -247,7 +249,9 @@ def provision_handler(
         The ownership stamp is required: a stamp that does not land makes the operation
         ``failed``. A later step's error pauses
         it as ``needs_attention`` with the steps so far; ``continuation=resume``
-        checks each interrupted write live before continuing. After the adapters and
+        checks each interrupted write live before continuing. When a create's outcome is
+        unknown and no partition is listed, ``resume`` stops until a call confirms with
+        ``confirm_partition_absent`` that none exists (ADR 0559). After the adapters and
         storage, provision saves the current configuration into a new partition profile
         ``hmcpctl_<12 hex>``, reads it back (memory, processors, adapters), makes it the
         default, and with ``power_on`` activates from it; without ``power_on`` (and
@@ -342,6 +346,10 @@ def provision_handler(
             continuation: none, resume or abandon, or boot for a ``ready_to_boot``
                 operation; a continuation needs only request_id, and any other value
                 given must match the operation's.
+            confirm_partition_absent: True only with ``continuation=resume``, after you
+                checked on the HMC that the partition does not exist and no create is
+                still running. ``resume`` looks again and creates only when it finds
+                none. It counts for this call only and is not recorded (ADR 0559).
             wait_seconds: Seconds to wait before returning, 0-600, counted from the
                 call's start; an installer boot reads reference codes until then, so
                 reaching ``boot_started`` in one call needs time for creation, upload
@@ -356,6 +364,8 @@ def provision_handler(
         store.validate_request_id(request_id)
         if dry_run and continuation != "none":
             raise ValueError("dry_run cannot continue an operation")
+        if confirm_partition_absent and continuation != "resume":
+            raise ValueError("confirm_partition_absent needs continuation=resume")
         given = _given(
             system_name_or_uuid=system_name_or_uuid,
             name=name,
@@ -409,7 +419,9 @@ def provision_handler(
                 effective if continuation == "none" else given,
             ),
             provision_body(system, request, wait_seconds=wait_seconds),
-            classifiers=provision_classifiers(request),
+            classifiers=provision_classifiers(
+                request, partition_absent=confirm_partition_absent
+            ),
             continuation=continuation,
             wait_seconds=wait_seconds,
         )

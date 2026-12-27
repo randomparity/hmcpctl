@@ -1731,6 +1731,63 @@ def test_lpars_provision_resumes_a_paused_operation(monkeypatch, fake_hmc):
     assert "terminal/configured" in resumed.stdout
 
 
+def test_lpars_provision_confirms_an_absent_partition_on_resume(monkeypatch, fake_hmc):
+    async def body(ctx):
+        async def write():
+            raise TimeoutError
+
+        if ctx.continuation == "none":
+            await ctx.effect("create", "lpar.create", f"system:{SYSTEM_UUID}", write)
+        return BodyResult("needs_attention")
+
+    _fake_provision(monkeypatch, _PROVISIONED)
+    monkeypatch.setattr(cli_lpar_provision, "provision_body", Mock(return_value=body))
+    classifiers = Mock(wraps=cli_lpar_provision.provision_classifiers)
+    monkeypatch.setattr(cli_lpar_provision, "provision_classifiers", classifiers)
+    monkeypatch.setattr(cli_lpar_provision, "HMCClient", lambda _config: fake_hmc)
+    monkeypatch.setattr(
+        fake_hmc, "list_logical_partitions", AsyncMock(return_value=[]), raising=False
+    )
+    RUNNER.invoke(cli.app, [*_PROVISION_ARGS, "--request-id", "r1"])
+    resume = [
+        "lpars",
+        "provision",
+        "--request-id",
+        "r1",
+        "--continuation",
+        "resume",
+        "--exclusive-writer-window",
+    ]
+
+    held = RUNNER.invoke(cli.app, resume)
+    assert held.exit_code == 1
+    assert "--confirm-partition-absent" in " ".join(unstyle(held.output).split())
+    assert classifiers.call_args.kwargs == {"partition_absent": False}
+
+    RUNNER.invoke(cli.app, [*resume, "--confirm-partition-absent"])
+    assert classifiers.call_args.kwargs == {"partition_absent": True}
+
+
+@pytest.mark.parametrize("continuation", ["none", "abandon", "boot"])
+def test_lpars_provision_refuses_the_confirmation_outside_resume(
+    fake_hmc, continuation
+):
+    result = RUNNER.invoke(
+        cli.app,
+        [
+            *_PROVISION_ARGS,
+            "--request-id",
+            "r1",
+            "--continuation",
+            continuation,
+            "--confirm-partition-absent",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "needs --continuation resume" in unstyle(result.stderr)
+    assert fake_hmc.calls == []
+
+
 def _installer_args(tmp_path, install, *options):
     path = tmp_path / "install.json"
     path.write_text(json.dumps(asdict(install)), encoding="utf-8")
