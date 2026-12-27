@@ -24,8 +24,9 @@ No read available to hmcpctl proves that a create will not finish.
    not exist. With it, `resume` still looks first and creates only when it finds none. A partition
    that is found follows ADR 0313 as before.
 3. The confirmation counts for one call. It is not in the recorded arguments or the request digest.
-   The journal keeps the effect open until the new create is about to be sent, so a confirmed call
-   that stops earlier leaves nothing that a later `resume` could use.
+   The effect stays open unless the new create succeeds, so a confirmed call that stops leaves
+   nothing that a later `resume` could use. A refusal of the new create does not close it: it proves
+   nothing about the earlier one.
 4. The input is refused without `continuation=resume`.
 5. A `not_applied` create resumes without the confirmation.
 
@@ -33,7 +34,8 @@ No read available to hmcpctl proves that a create will not finish.
 
 - An unattended caller cannot finish an operation whose create is uncertain and not listed. It
   stops at `needs_attention`. Its other way out is `abandon`.
-- After a confirmed create is itself interrupted, the next `resume` asks again.
+- After a confirmed create is itself interrupted or refused, the operation needs attention and the
+  next `resume` asks again. A refused repeat therefore never ends `failed`; `abandon` ends it.
 - A live check can now allow a write for one run (`Classification.this_run_only`). Other checks do
   not use it.
 - The Python facade does not change: its `resume` never creates a partition again.

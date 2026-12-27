@@ -237,6 +237,14 @@ attention, so one operation never writes a second power job. `start` needs
 that tool and admit the partition for it, on every call including a continuation. Crash with
 dump stays `hmc_dump_restart_lpar`.
 
+`hmc_provision_lpar` with `continuation=resume` never repeats an uncertain create on its own
+(ADR 0559). When the create's outcome is unknown and no partition of that name is listed, the
+call changes nothing and returns `needs_attention`. Check on the HMC that the managed system has
+no such partition and that no create is still running, then resume with
+`confirm_partition_absent=true`. The call looks again and creates only when it finds none. The
+confirmation counts for that call only, is not recorded, and is refused without
+`continuation=resume`. A client that resumes unattended must not set it by itself.
+
 `hmc_reconfigure_lpar` (`destructive`) changes one LPAR's processors, memory, partition name,
 boot order, virtual disks or network adapters, or detaches its installer media, as a durable
 operation (ADR 0314). It needs `request_id`, `lpar_name_or_uuid`, `system_name_or_uuid` and a

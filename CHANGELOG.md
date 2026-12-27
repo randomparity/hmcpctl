@@ -13,6 +13,13 @@ The Unreleased comparison and 0.3.0 release links depend on publication of v0.3.
 Until then, see
 [changes since v0.2.0](https://github.com/randomparity/hmcpctl/compare/v0.2.0...HEAD).
 
+### Fixed
+
+- `resume` no longer creates a partition a second time on its own (#2578, ADR 0559). When a
+  create's outcome is unknown and no partition is listed, `hmc_provision_lpar` and
+  `hmcpctl lpars provision` stop until the caller confirms, for that call only, with
+  `confirm_partition_absent=true` or `--confirm-partition-absent`.
+
 ## [0.3.0] - 2026-12-14
 
 **Candidate prepared on this date.** The publication date and hardware results belong

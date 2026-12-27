@@ -39,8 +39,10 @@ preconditions and looks the system up again. If a precondition fails there, the 
 `failed` although the first create may still finish. If the system lookup fails or the process dies,
 the next `resume` would create without a confirmation. `Classification` therefore gets `this_run_only: bool =
 False`. For such a `not_applied` answer the engine leaves the effect as it is and lets this run's
-`ctx.effect` write it once. Until the new intent is recorded the effect counts as uncertain, so a
-failed precondition pauses the operation instead of ending it `failed`.
+`ctx.effect` write it once. Until then the effect counts as uncertain, so a failed precondition
+pauses the operation instead of ending it `failed`. When that write raises `EffectNotApplied`, the
+engine settles the effect `uncertain`, not `not_applied`: the answer is about the second create and
+proves nothing about the first. The run then pauses, and the next `resume` asks again.
 
 The confirmation reaches only the classifier factory. It never enters `OperationRequest.arguments`,
 so the recorded request, its digest and the comparison with recorded values do not change, and no
@@ -97,8 +99,8 @@ stored record needs a new field.
   its status, the operation is `paused`/`needs_attention`, and the message is in `warnings`.
 - C2: with the confirmation the partition is created and the operation completes. When a partition
   is listed the confirmation changes nothing.
-- C3: a confirmed call that stops before the create, or whose create is again uncertain, needs a new
-  confirmation. The recorded arguments and digest are unchanged.
+- C3: after a confirmed call that stops before the create, or whose create is refused or again
+  uncertain, a later resume needs a new confirmation. The recorded arguments and digest are unchanged.
 - C4: a `not_applied` create and a found partition resume without the confirmation.
 - C5: the tool and the CLI both pass the input, refuse it outside `resume`, and are documented.
 - C6: ADRs 0313 and 0557 point to ADR 0559 and the earlier spec's accepted limit is corrected.
