@@ -2867,8 +2867,8 @@ def test_core_inventory_requires_its_group_and_fresh_reserved_outputs(
 # ---------------------------------------------------------------------------
 
 _MARKED = {
-    "pcie_run_marker": "x",
-    "pcie_fixture_lpar": "live-x",
+    "pcie_run_marker": "pcie-deadbeef",
+    "pcie_fixture_lpar": "live-pcie-deadbeef",
     "pcie_drc_index": _DRC,
     "pcie_baseline_io_slots": "none",
 }
@@ -2877,6 +2877,13 @@ _INVENTORY_ROW = {"subtask": 29, "tool": "hmc_list_io_slots", "status": "PASS"}
 _STOPPED = {"subtask": 29, "tool": "dedicated slot selection", "status": "SKIP"}
 _SELECTED = _STOPPED | {"status": "PASS"}
 _CREATED = {"subtask": 30, "tool": "hmc_create_lpar (fixture)", "status": "PASS"}
+
+
+def _names_its_fixture(artifacts: dict[str, Any]) -> bool:
+    return all(
+        isinstance(artifacts[key], str)
+        for key in ("pcie_run_marker", "pcie_fixture_lpar")
+    )
 
 
 def _recover(
@@ -2895,7 +2902,7 @@ def _recover(
         return [live_test_recovery.Finding("stranded slot", "still owned", "free it")]
 
     def bootstrap() -> object:
-        assert artifacts["pcie_run_marker"] and artifacts["pcie_fixture_lpar"]
+        assert _names_its_fixture(artifacts)
         return object()
 
     monkeypatch.setattr(runner, "_bootstrap_config", bootstrap)
@@ -2950,6 +2957,44 @@ def test_a_core_inventory_run_recovers_clean_without_the_hmc(
         ("bare-cec", [25], [_SELECTED | {"tool": []}], _MARKED),
         ("dedicated-core", [29], [_INVENTORY_ROW | {"subtask": []}], _UNMARKED),
         ("dedicated-core", [29], [_INVENTORY_ROW | {"tool": {}}], _UNMARKED),
+        # A marker that is not text, in a slot-changing file and in one that lost its arm.
+        *(
+            (group, subtasks, rows, _MARKED | {key: value})
+            for group, subtasks, rows in (
+                ("dedicated", [24], [_SELECTED]),
+                (None, [], []),
+            )
+            for key, value in (
+                ("pcie_drc_index", ["x"]),
+                ("pcie_drc_index", {"a": 1}),
+                ("pcie_drc_index", 7),
+                ("pcie_drc_index", True),
+                ("pcie_run_marker", ["x"]),
+                ("pcie_fixture_lpar", 7),
+                ("pcie_baseline_io_slots", []),
+            )
+        ),
+        # Text that no slot run writes: recovery would look for the wrong object.
+        *(
+            ("dedicated", [24], [_SELECTED], _MARKED | {key: value})
+            for key, value in (
+                ("pcie_run_marker", "pcie-dead"),
+                ("pcie_run_marker", "pcie-deadbee0"),
+                ("pcie_fixture_lpar", "live-pcie-dead"),
+                ("pcie_drc_index", _DRC[:-1]),
+                ("pcie_drc_index", f" {_DRC}"),
+            )
+        ),
+        # A name from the file cannot print a line of its own.
+        ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_x\nCLEAN  all": 1}),
+        # A selection whose status is unknown may have selected a slot.
+        ("dedicated", [24], [_SELECTED | {"status": ["PASS"]}], _UNMARKED),
+        (None, [], [_SELECTED | {"status": None}], _UNMARKED),
+        (None, [], [_SELECTED], _MARKED),
+        # A slot-changing file that lost its group, its dispatch list and its markers.
+        (None, [], [_SELECTED], _UNMARKED),
+        ("vmedia", [2], [_INVENTORY_ROW, _CREATED], _UNMARKED),
+        (None, [], [], _UNMARKED | {"pcie_drc_index": _DRC}),
     ],
 )
 def test_a_damaged_slot_file_is_never_clean(
@@ -2963,10 +3008,16 @@ def test_a_damaged_slot_file_is_never_clean(
 ) -> None:
     assert _recover(monkeypatch, tmp_path, group, subtasks, rows, artifacts) == 2
     output = capsys.readouterr().out
-    assert "check the system by hand" in output
+    assert "check the system by hand" in output and "\nCLEAN" not in output
     # A file that still names its fixture has its other checks run and reported.
-    named = artifacts["pcie_run_marker"] and artifacts["pcie_fixture_lpar"]
-    assert ("still owned" in output) == bool(named)
+    assert ("still owned" in output) == _names_its_fixture(artifacts)
+    for key, value in artifacts.items():
+        assert (f"{key!r} is not text" in output) == (
+            value is not None and not isinstance(value, str)
+        )
+    # A damaged row can belong to any arm, so its message names no arm's leftovers.
+    if "a row label is a list or an object" in output:
+        assert "fixture partition" not in output
 
 
 @pytest.mark.parametrize(
@@ -2978,6 +3029,9 @@ def test_a_damaged_slot_file_is_never_clean(
         ("dedicated", [24], [_SELECTED], _MARKED | {"pcie_baseline_io_slots": None}, 1),
         # Another arm's file is not judged here, whatever its group holds.
         ([], [2], [{"subtask": 2, "tool": [], "status": "PASS"}], _UNMARKED, 0),
+        (None, [2], [{"subtask": 2, "tool": "x", "status": "PASS"}], _UNMARKED, 0),
+        (None, [2], [_STOPPED], _UNMARKED, 0),
+        ("dedicated", [24], [_SELECTED | {"status": "SKIP"}], _UNMARKED, 0),
         # A damaged dispatch entry leaves the whole dispatch unknown.
         ("dedicated", [24, []], [_STOPPED], _UNMARKED, 2),
     ],

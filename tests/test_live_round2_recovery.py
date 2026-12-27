@@ -325,14 +325,17 @@ def test_actual_round2_recovery_has_independent_witness(
     monkeypatch.setattr(baseline_recovery, "HMCConfig", lambda: CONFIG)
     path = tmp_path / "results.json"
     path.write_text(json.dumps(document))
-    if fault == "missing-disposition":
-        expected = 2 if group == "round2-core" else 0
-    elif fault in {"missing", "scope", "partial", "unreadable", "selection"}:
+    if fault in {
+        *("missing", "missing-disposition"),
+        *("scope", "partial", "unreadable", "selection"),
+    }:
         expected = 2
     else:
         expected = 0 if fault is None else 1
     assert recovery.main(["--results", str(path)]) == expected
-    if group == "round2-core" and fault in {"partial", "missing-disposition"}:
+    if fault == "missing-disposition" or (
+        group == "round2-core" and fault == "partial"
+    ):
         report = capsys.readouterr().out
         assert report.startswith("PARTIAL ")
         assert "completion unconfirmed" in report

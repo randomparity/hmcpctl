@@ -28,7 +28,12 @@ from live_test.arms import (
     storage_lifecycle,
 )
 from live_test.arms.storage import scsi_adapter_listing
-from live_test.recovery.common import NOT_ACTIVATED, Finding, StateUnreadable
+from live_test.recovery.common import (
+    NOT_ACTIVATED,
+    Finding,
+    NotChecked,
+    StateUnreadable,
+)
 
 from .common import VOLUME_LISTING
 from .pcie import without_damaged_rows
@@ -135,18 +140,29 @@ class LparPowerInputs:
     label: str = "lpar-power"
 
 
+#: ST72 (provision-boot) and ST73 (logical-workflow) reuse lpar-power's partition and
+#: volume names, so one check witnesses all three.
+_POWER_SUBTASKS = frozenset(
+    {lpar_power.SUBTASK, provision_boot.SUBTASK, logical_workflow.SUBTASK}
+)
+#: The one of them that each group runs, and nothing else.
+_POWER_GROUPS = {
+    lpar_power.GROUP: lpar_power.SUBTASK,
+    lpar_power.CORE_GROUP: lpar_power.SUBTASK,
+    provision_boot.GROUP: provision_boot.SUBTASK,
+    "native-ubuntu-boot-started": provision_boot.SUBTASK,
+    "native-rocky-boot-started": provision_boot.SUBTASK,
+    logical_workflow.GROUP: logical_workflow.SUBTASK,
+}
+
+
 def lpar_power_inputs_from_document(
     document: dict[str, Any], subtasks: list[int]
 ) -> LparPowerInputs | None:
-    """The run's system when it dispatched ST41, ST72 or ST73, else `None`; found by prefix.
-
-    ST72 (provision-boot) and ST73 (logical-workflow) reuse lpar-power's partition and
-    volume names.
-    """
+    """The run's system when it dispatched ST41, ST72 or ST73, else `None`; found by prefix."""
     config = document.get("config")
     system = config.get("system_name") if isinstance(config, dict) else None
-    witnessed = {lpar_power.SUBTASK, provision_boot.SUBTASK, logical_workflow.SUBTASK}
-    if not witnessed & set(subtasks) or not system:
+    if not _POWER_SUBTASKS & set(subtasks) or not system:
         return None
     group = config.get("vdisk_volume_group_name") if isinstance(config, dict) else ""
     return LparPowerInputs(str(system), str(group or ""))
@@ -155,23 +171,24 @@ def lpar_power_inputs_from_document(
 def lpar_power_custody_problem(
     document: dict[str, Any], subtasks: list[int]
 ) -> str | None:
-    """Why this file cannot show that its ST41 run left nothing; None for other files.
+    """Why this ST41, ST72 or ST73 file cannot show that its run left nothing, else None.
 
-    Without a system name the ST41 check is not selected at all, and without the volume
+    Without a system name the check is not selected at all, and without the volume
     group it looks for no volume, so such a file must not read as clean.
     """
     run, config = document.get("run"), document.get("config")
     group = run.get("group") if isinstance(run, dict) else None
-    named = group in (lpar_power.GROUP, lpar_power.CORE_GROUP)
-    if not named and lpar_power.SUBTASK not in subtasks:
+    task = _POWER_GROUPS.get(group) if isinstance(group, str) else None
+    ran = sorted(_POWER_SUBTASKS & {task, *subtasks})
+    if not ran:
         return None
     settings = config if isinstance(config, dict) else {}
     if isinstance(group, (list, dict)) or (
         without_damaged_rows(document).get("results") != document.get("results")
     ):
         problem = "its group or a row label is a list or an object"
-    elif named and subtasks != [lpar_power.SUBTASK]:
-        problem = f"group {group} runs only subtask {lpar_power.SUBTASK}"
+    elif task and subtasks != [task]:
+        problem = f"group {group} runs only subtask {task}"
     elif missing := [
         key
         for key in ("system_name", "vdisk_volume_group_name")
@@ -181,7 +198,7 @@ def lpar_power_custody_problem(
     else:
         return None
     return (
-        f"the ST{lpar_power.SUBTASK} file is damaged: {problem}; check the system by hand for "
+        f"the ST{'/'.join(map(str, ran))} file is damaged: {problem}; check the system by hand for "
         f"{lpar_power.NAME_PREFIX}* partitions and {lpar_power.VOLUME_PREFIX}* volumes"
     )
 
@@ -256,17 +273,33 @@ async def _vios_storage_residue(
     call, inputs: LparPowerInputs, rows: list[list[str]]
 ) -> list[Finding]:
     findings = []
+    listed = False
     for vios, _, env, vios_id in (row for row in rows if len(row) == 4):
         if env == "vioserver":
             findings += await _lpar_power_vios_residue(call, inputs, vios)
-            findings += await _lpar_power_volumes_left(call, inputs, vios, vios_id)
+            volumes = await _lpar_power_volumes_left(call, inputs, vios, vios_id)
+            listed = listed or volumes is not None
+            findings += volumes or []
+    if not listed:
+        group = inputs.volume_group
+        reason = (
+            f"no VIOS lists volume group {group!r}"
+            if group.strip()
+            else "the file names no volume group"
+        )
+        findings.append(
+            NotChecked(
+                "volumes",
+                f"{reason}, so {inputs.arm.VOLUME_PREFIX}* volumes were not looked for",
+            )
+        )
     return findings
 
 
 async def _lpar_power_volumes_left(
     call, inputs: LparPowerInputs, vios: str, vios_id: str
-) -> list[Finding]:
-    """Run volumes still in the configured group, on the VIOS that lists the group."""
+) -> list[Finding] | None:
+    """Run volumes still in the configured group, or None when *vios* does not list it."""
     status, groups = await call(
         "hmc_list_volume_groups",
         vios_name_or_uuid=vios,
@@ -276,7 +309,7 @@ async def _lpar_power_volumes_left(
         raise StateUnreadable(f"the volume groups of VIOS {vios}")
     group = inputs.volume_group
     if not any(isinstance(g, dict) and g.get("name") == group for g in groups):
-        return []
+        return None
     command = f"viosvrcmd -m {inputs.system_name} --id {vios_id} -c 'lsvg -lv {group}'"
     if not VOLUME_LISTING.fullmatch(command):
         raise StateUnreadable(
