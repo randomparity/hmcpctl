@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from copy import deepcopy
 
 import pytest
+from resource_uuid_cases import MIXED
 
 from hmcpctl.documents.partition_profile import (
     ProfilePatch,
@@ -237,6 +238,49 @@ def test_additions_absence_empty_and_diagnostic_limits_never_fake_equality():
 def test_malformed_or_ambiguous_native_profile_refused(raw):
     with pytest.raises(ValueError):
         parse_profile(raw)
+
+
+def uuid_fields(uuid, *, extra=0):
+    """A profile that holds one UUID in each kind of field that names a resource."""
+    root = profile()
+    link = f"https://hmc.test/rest/api/uom/LogicalPartition/{uuid}"
+    field(root, "Metadata/Atom/AtomID").text = uuid
+    field(root, "AssociatedPartition").set("href", link)
+    peers = ET.SubElement(root, "{" + U + "}PowerControlPartitions", {"kb": "CUD"})
+    ET.SubElement(peers, "{" + U + "}PartitionUUID").text = uuid
+    for _ in range(extra):
+        ET.SubElement(peers, "{" + U + "}link", {"href": link})
+    return root
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_uuid_letter_case_is_ignored_only_on_request(recovery):
+    before, after = uuid_fields(MIXED), uuid_fields(MIXED.upper())
+    saved = [ET.tostring(root) for root in (before, after)]
+    assert compare_profiles(
+        before, after, recovery=recovery, ignore_uuid_case=True
+    ).equal
+    assert not compare_profiles(before, after, recovery=recovery).equal
+    assert saved == [ET.tostring(root) for root in (before, after)]
+
+
+@pytest.mark.parametrize("value", ["b" + MIXED[1:].upper(), MIXED.upper()[:-1], None])
+def test_real_uuid_difference_is_reported_with_the_original_text(value):
+    before, after = uuid_fields(MIXED, extra=150), uuid_fields(MIXED.upper(), extra=150)
+    path = "PowerControlPartitions/PartitionUUID"
+    field(after, path).text = value
+    comparison = compare_profiles(before, after, ignore_uuid_case=True)
+    assert not comparison.equal and comparison.complete
+    assert not comparison.details_truncated
+    (difference,) = comparison.differences
+    assert difference.before["text"] == MIXED
+    assert difference.after["text"] == (value or "")
+
+
+def test_malformed_uuids_compare_as_text():
+    before, after = (uuid_fields(case(MIXED[:-1])) for case in (str.lower, str.upper))
+    comparison = compare_profiles(before, after, ignore_uuid_case=True)
+    assert len(comparison.differences) == 3
 
 
 def test_nested_atom_identity_is_preserved_and_never_masked():

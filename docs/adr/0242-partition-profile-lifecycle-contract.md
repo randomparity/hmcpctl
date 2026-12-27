@@ -163,3 +163,14 @@ with the root `Metadata` retained (HTTP 200), verified it, and submitted the nat
 The profile then held the adapter, and the copy held the prior content. The tool reported execution
 `unknown` because of the job-status misread #1867 owns. That run is the first hardware evidence
 for the force-save path this record describes.
+
+## Letter case of resource UUIDs — 2026-12-27
+
+The operator approved one more exception for
+[#2558](https://github.com/randomparity/hmcpctl/issues/2558). Four checks ignore the letter case
+of resource UUIDs in `AtomID`, `PartitionUUID`, the Atom `id` and links made only of resource
+types and UUIDs: the check before a write (#2546), the read-back after an update, the default
+change and the recovery copy. So does the check that an updated or overwritten profile kept its
+own `AtomID`. Two spellings of one UUID name the same resource. Everything else in the
+comparisons above stays exact. Reported differences and requests keep the HMC's text. See
+the [design](../workflow/specs/2026-12-27-profile-readback-uuid-case-design.md).
