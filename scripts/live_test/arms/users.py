@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, CallFailure
-from ..results import entries, resource
+from ..results import entries, resource, same_resource
 
 if TYPE_CHECKING:
     from live_test.runner import RunState
@@ -31,6 +33,7 @@ _DESCRIPTION = "hmcpctl live test user"
 #: the reference's sample value, then a different one so the read-back tells them apart.
 _CREATED_TIMEOUT = 15
 _MODIFIED_TIMEOUT = 5
+_UNIDENTIFIED = "not reached: no listed profile could be identified as this run's user"
 
 
 def is_empty(value: object) -> bool:
@@ -47,14 +50,22 @@ def is_empty(value: object) -> bool:
 
 
 def profile_rows(data: object) -> dict[str, str]:
-    """Map each listed UserProfile's UUID to its UserID."""
-    rows: dict[str, str] = {}
-    for entry in entries(data):
-        uuid = entry.get("UUID")
-        user_id = leaf_text(resource(entry).get("UserID"))
-        if isinstance(uuid, str) and isinstance(user_id, str):
-            rows[uuid] = user_id
-    return rows
+    """Map each listed UserProfile's UUID key to its UserID.
+
+    Profiles whose UUIDs differ only in letter case are ambiguous: all are left out,
+    so there are fewer rows than entries.
+    """
+    listed = [
+        (resource_uuid_key(uuid), leaf_text(resource(entry).get("UserID")))
+        for entry in entries(data)
+        if isinstance(uuid := entry.get("UUID"), str) and is_uuid(uuid)
+    ]
+    times = Counter(key for key, _ in listed)
+    return {
+        key: user_id
+        for key, user_id in listed
+        if times[key] == 1 and isinstance(user_id, str)
+    }
 
 
 def scratch_users(rows: Mapping[str, str]) -> list[str]:
@@ -231,8 +242,11 @@ class _Lifecycle:
     echoed: bool = False
 
     def uuid_in(self, listing: object) -> str | None:
+        """This run's user's UUID as the HMC spelled it; None when it is ambiguous."""
         rows = profile_rows(listing)
-        return next((uuid for uuid, user in rows.items() if user == self.name), None)
+        own = next((key for key, user in rows.items() if user == self.name), None)
+        spelled = (entry.get("UUID") for entry in entries(listing))
+        return next((str(uuid) for uuid in spelled if same_resource(uuid, own)), None)
 
     def read(self, index: int, name: str) -> object:
         if index >= len(self.reads) or self.reads[index][0] != "PASS":
@@ -366,9 +380,10 @@ def _record_lifecycle(
     state: RunState, run: _Lifecycle, before: Mapping[str, str]
 ) -> None:
     after = profile_rows(run.final[1])
-    listed = run.final[0] == "PASS"
+    # A user left out of the rows could be this run's own, so it is not proven gone.
+    listed = run.final[0] == "PASS" and len(after) == len(entries(run.final[1]))
     gone = listed and not scratch_users(after)
-    untouched = listed and all(after.get(uuid) == user for uuid, user in before.items())
+    untouched = listed and all(after.get(key) == user for key, user in before.items())
     cleanup = "passed" if gone and untouched else "failed"
     state.record_verified(
         11,
@@ -392,11 +407,11 @@ def _record_lifecycle(
     # user was left behind.
     if not run.reads:
         for tool in ("hmc_get_user", "hmc_modify_user"):
-            state.skip(11, tool, "not reached: no user profile was listed")
+            state.skip(11, tool, _UNIDENTIFIED)
     else:
         _record_reads_and_modifies(state, run, cleanup)
     if run.delete[0] == "SKIP":
-        state.skip(11, "hmc_delete_user", "not reached: there was no user to delete")
+        state.skip(11, "hmc_delete_user", _UNIDENTIFIED)
         return
     state.record_verified(
         11,
@@ -461,7 +476,7 @@ def _record_reads_and_modifies(state: RunState, run: _Lifecycle, cleanup: str) -
             Assertion("user-id-unchanged", run.read(2, "UserID") == run.name),
             Assertion(
                 "profile-uuid-unchanged",
-                run.uuid is not None and run.read(2, "UserProfileUUID") == run.uuid,
+                same_resource(run.read(2, "UserProfileUUID"), run.uuid),
             ),
             Assertion(
                 "task-role-unchanged",

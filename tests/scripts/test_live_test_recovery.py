@@ -1783,7 +1783,10 @@ _CONSOLE = {"uuid": "console-1"}
 def _users(*names: str) -> list[dict]:
     """A `hmc_list_users` answer in the parser's shape (entry UUID, wrapped UserID)."""
     return [
-        {"UUID": f"uuid-{index}", "Resource": {"UserID": {"text": name}}}
+        {
+            "UUID": f"abcdef00-0000-4000-8000-{index:012}",
+            "Resource": {"UserID": {"text": name}},
+        }
         for index, name in enumerate(names)
     ]
 
@@ -1823,12 +1826,16 @@ async def test_an_unlistable_user_table_is_not_clean():
 
 
 @pytest.mark.asyncio
-async def test_a_user_list_it_cannot_map_is_not_clean():
-    """An entry with no UUID could hide a scratch user from the prefix scan."""
-    listing = [*_users("operator"), {"Resource": {"UserID": {"text": "x"}}}]
+@pytest.mark.parametrize("uuid", [None, "uuid-1", _users("")[0]["UUID"].upper()])
+async def test_a_user_list_it_cannot_map_is_not_clean(uuid):
+    """A missing, malformed or ambiguous UUID could hide a scratch user."""
+    listing = [
+        *_users("operator"),
+        {"UUID": uuid, "Resource": {"UserID": {"text": "hmcpctl-live-0badf00d"}}},
+    ]
     call = _caller({"hmc_get_console_info": _CONSOLE, "hmc_list_users": listing})
 
-    with pytest.raises(recovery.StateUnreadable, match="HMC user list"):
+    with pytest.raises(recovery.StateUnreadable, match="list.*hmcpctl-live-0badf00d"):
         await recovery.check_run(call, (), users=True)
 
 
