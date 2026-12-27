@@ -49,6 +49,11 @@ Today ST0 replaces that record, and a failed read keeps it. Both can be wrong no
   right record. The message names what is left and where. After a failed read, rerun. For a
   different target, run recovery on the file of the run that made it, or check by hand: recovery on a
   file that only copied the record does not look for it. Then move the files that name it aside.
+- Recovery looks a partition up by its name. When the recorded partition's name now belongs to another
+  one, it checks the wrong one. So the message about a recorded partition, here and in ST16, also says
+  to check the partition with the recorded UUID by hand, before it says what to do after a CLEAN
+  result (#2570). The guide says the same. Without a recorded UUID there is no such sentence. Recovery
+  itself is unchanged.
 
 Left on a VIOS: a medium of the run, a claimed or pending repository, a disk or a volume group of the
 storage arm. Left on a partition: a saved boot order, or a power-on that was not undone.

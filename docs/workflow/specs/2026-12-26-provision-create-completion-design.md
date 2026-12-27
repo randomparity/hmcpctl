@@ -75,8 +75,9 @@ other callers do not change.
      a failed SSH key exchange or a host name whose several addresses all refuse, ends
      `uncertain`. Its cost is one check by the operator. An HTTP 4xx whose body cannot be decoded
      ends the same way, because the decoding error hides the status.
-   - `resume` still settles an open create `not_applied` when no partition is listed, and creates
-     again. Excluded by the operator; the message tells the operator to look first.
+   - `resume` was left unchanged here. Since #2578
+     ([ADR 0559](../../adr/0559-confirm-absence-before-a-second-create.md)) it creates again only
+     when the caller confirms that the partition does not exist.
    - `REST0126` wraps the error of a console command that ended, and one storage write had changed
      something before it (ADR 0321). For a create, the name lookup covers that case.
 4. **Covered elsewhere:** hardware runs (#2279); a missing exit status (#2557).

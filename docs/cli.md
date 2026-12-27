@@ -261,7 +261,25 @@ Boot and resume require a fresh profile writer-window assertion. A continuation 
 use the recorded request without the original file. Explicit request values must match
 the journal. If the initial request omitted `--boot`, omit it on continuation too.
 Restating `--boot immediate` conflicts with an absent recorded field, even though
-its effective value was immediate. Dry-run applies only to a new invocation. The CLI waits for the worker,
+its effective value was immediate. Dry-run applies only to a new invocation.
+
+A create whose answer was lost can still finish on the HMC. When its outcome is unknown and
+no partition of that name is listed, `--continuation resume` stops with `needs_attention` and
+changes nothing. Check on the HMC that the managed system has no such partition and that no
+create is still running. Then confirm it:
+
+```bash
+hmcpctl lpars provision --request-id install-1 --continuation resume \
+  --exclusive-writer-window --confirm-partition-absent
+```
+
+The resume looks once more and creates the partition only when it finds none; a partition it
+finds is handled as without the flag. The confirmation counts for that one call and is not
+recorded. If that create is refused or its answer is lost, the first one is still unknown, and
+the next resume needs a new confirmation. Other
+continuations and new operations refuse it.
+
+The CLI waits for the worker,
 which spends up to 600 seconds from its start looking for boot evidence, including
 time spent staging. `boot_started` exits zero when firmware hands control to the boot
 image. Guest installation and readiness remain unverified. A failed or
