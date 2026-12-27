@@ -31,7 +31,9 @@ where granted. For a supported installation profile, one durable operation cover
 - `hmc_provision_lpar` with `install` creates the partition, adapter and disk, binds the media,
   sets the boot order and powers on, ending at `boot_started` (the boot image started, nothing
   more); `hmc_operation_status` reads it, and a repeat with the same `request_id` and
-  `continuation="resume"` continues it;
+  `continuation="resume"` continues it. If it stops because the create's outcome is unknown,
+  check on the HMC that the partition does not exist, then resume with
+  `confirm_partition_absent=true`;
 - `hmc_inspect_lpar` with `refcodes` replaces step 5's reference-code reads;
 - `hmc_reconfigure_lpar` with `installer_media: detach` and `boot: root_disk` replaces step 6;
 - `hmc_decommission_lpar` with `storage_cleanup: delete_owned` replaces step 7.

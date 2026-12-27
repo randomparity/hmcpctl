@@ -190,6 +190,15 @@ def lpars_provision(
             "operation ends; required to provision, resume or boot (ADR 0313)"
         ),
     ),
+    confirm_partition_absent: bool = typer.Option(
+        False,
+        "--confirm-partition-absent",
+        help=(
+            "With --continuation resume: attest that you checked the HMC and the "
+            "partition does not exist, so an uncertain create may run again; counts "
+            "for this call only (ADR 0559)"
+        ),
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Validate preconditions only; record nothing"
     ),
@@ -223,8 +232,10 @@ def lpars_provision(
     command or hmc_provision_lpar under the same agent id and connection. The command waits
     for the worker. With --install, coordinate writers to the disk's VolumeGroup for the
     entire operation. Deferred stops with the partition powered off; --continuation boot
-    starts it. Boot success means firmware handed control to the boot image. Guest
-    installation is unverified. An incomplete or failed run exits 1.
+    starts it. When a create's outcome is unknown and no partition is listed, resume stops
+    until you check the HMC and pass --confirm-partition-absent. Boot success means firmware
+    handed control to the boot image. Guest installation is unverified. An incomplete or
+    failed run exits 1.
     """
     try:
         store.validate_request_id(request_id)
@@ -232,6 +243,8 @@ def lpars_provision(
         usage_error(f"--request-id: {exc}")
     if continuation not in CONTINUATIONS:
         usage_error(f"--continuation must be one of {', '.join(CONTINUATIONS)}")
+    if confirm_partition_absent and continuation != "resume":
+        usage_error("--confirm-partition-absent needs --continuation resume")
     if boot is not None and boot not in ("immediate", "deferred"):
         usage_error("--boot must be immediate or deferred")
     if not (dry_run or continuation == "abandon" or exclusive_writer_window):
@@ -242,7 +255,14 @@ def lpars_provision(
     if continuation != "none":
         if dry_run:
             usage_error("--dry-run cannot continue an operation")
-        _run(ctx, request_id, continuation, None, as_json)
+        _run(
+            ctx,
+            request_id,
+            continuation,
+            None,
+            as_json,
+            partition_absent=confirm_partition_absent,
+        )
         return
     missing = [
         flag
@@ -338,6 +358,8 @@ def _run(
     continuation: str,
     arguments: Mapping[str, Any] | None,
     as_json: bool,
+    *,
+    partition_absent: bool = False,
 ) -> None:
     """Submit, wait for the worker to end, render, and exit 1 unless it completed."""
     config = ssh_config()
@@ -368,7 +390,9 @@ def _run(
                 wait_seconds=MAX_WAIT_SECONDS,
             ),
             classifiers=provision_classifiers(
-                request, lambda _connection, _host: HMCClient(config)
+                request,
+                lambda _connection, _host: HMCClient(config),
+                partition_absent=partition_absent,
             ),
             continuation=continuation,
             wait_seconds=MAX_WAIT_SECONDS,
