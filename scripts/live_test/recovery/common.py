@@ -92,7 +92,9 @@ def row_problem(document: dict[str, Any]) -> str:
     """
     run, rows = document.get("run"), document.get("results")
     run = run if isinstance(run, dict) else {}
-    numbered = dict(enumerate(rows if isinstance(rows, list) else [], start=1))
+    if "results" in document and not isinstance(rows, list):
+        return "results is not a list, so no step can be read; check the system by hand"
+    numbered = dict(enumerate(rows or [], start=1))
     if _is_source_file(run):
         numbered = {n: row for n, row in numbered.items() if not _is_source_row(row)}
     explained = _explained(run.get("subtasks"))

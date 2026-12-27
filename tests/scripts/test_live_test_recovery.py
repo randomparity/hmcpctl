@@ -2081,6 +2081,14 @@ def test_the_st46_and_st42_routes_name_an_unusable_row(
     assert "CLEAN" not in captured.out
 
 
+@pytest.mark.parametrize("rows", [None, {}, "x"])
+def test_unusable_results_are_never_clean(run_real_checks, capsys, rows):
+    document = _lpar_document([39]) | {"results": rows}
+    assert run_real_checks(document, {"hmc_run_command": "lpar-A,Running\n"}) == 2
+    out = capsys.readouterr().out
+    assert "results is not a list" in out and "CLEAN" not in out
+
+
 def test_a_row_outside_the_dispatch_list_is_named(run_real_checks, capsys):
     """The list lost subtask 11, so nothing looked for its user."""
     document = _users_document() | {"results": [_row(2, "x"), _row(11, "x")]}

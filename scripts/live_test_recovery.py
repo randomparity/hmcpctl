@@ -670,18 +670,24 @@ def _guest_settings():
         return live_config.LiveTestConfig.from_env_file(), runner._bootstrap_config()
 
 
+def _guest_rows_unread(path: Path) -> bool:
+    """Name the unusable rows of a guest file, after recovery reserved the attempt."""
+    from live_test.st42_history import read_result
+
+    try:
+        document = read_result(path)
+    except (OSError, ValueError, RecursionError):
+        return False  # The recovery itself refuses a file it cannot read.
+    return isinstance(document, dict) and procedures.report_rows(document)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _recovery_parser()
     args = parser.parse_args(argv)
     if args.dlpar_sha256 is not None:
         if args.output or args.packet_sha256 or not args.dlpar_sha256:
             parser.error("supply only --results and --dlpar-sha256 for ST39")
-        from live_test.st42_history import read_result
-
         try:
-            guest = read_result(args.results)
-            if isinstance(guest, dict) and procedures.report_rows(guest):
-                raise ValueError("A results row is unread")
             asyncio.run(
                 running_guest.recover(
                     args.dlpar_sha256, args.results, load_settings=_guest_settings
@@ -691,6 +697,9 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"ST39 held ({type(error).__name__}). Preserve the journal and reconcile manually."
             )
+            _guest_rows_unread(args.results)
+            return 2
+        if _guest_rows_unread(args.results):
             return 2
         print("ST39 independent guest and scratch recovery passed")
         return 0
