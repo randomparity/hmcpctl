@@ -1,46 +1,47 @@
-# Network recovery finds the approved system by its UUID
-
-[Issue #2545](https://github.com/randomparity/hmcpctl/issues/2545).
+# Network recovery finds the approved system by its UUID ([#2545](https://github.com/randomparity/hmcpctl/issues/2545))
 
 ## Problem
 
-Network recovery finds the system by name. If the name moved after a run with an approved target,
-recovery can miss a network that was left, or name a wrong one.
+Network recovery finds the system by name. If the name moved after a run with an approved target, it
+can miss a network that was left, or name a wrong one.
 
 ## Scope
 
 **Evidence.** The results file already holds the target, with the system's UUID and name. ST9 writes
-only after fresh reads showed both, so a file with writes holds the verified UUID. No field is added.
+only after fresh reads showed both, so a file with writes holds the verified UUID.
 
 **Which files.** A file has a target if the setting is not empty, its group is `network-core`, or a
-row is titled `network target` or `… (approved target)`. Other files are read by name, as before.
+row is titled `network target` or `… (approved target)`. Other files are read by name, as before. A
+`network` file without evidence of an ST9 round trip is still not checked: nothing was written.
 
 **Check.** For a file with a target, recovery first reads the system by the UUID. It must show that
-UUID and the run's system name. `network_target.check` and
-recovery share that rule. The networks are then listed by the UUID. If the setting is lost, malformed or names another
-system than the run, or the check fails, recovery says that the networks were not checked, reads
-nothing more for this arm, and exits 2. It still names what the saved rows show.
+UUID and the run's system name, a rule shared with `network_target.check`. The networks are then
+listed by the UUID. If the setting is lost, malformed or names another system than the run, or the
+check fails, recovery says that the networks were not checked, reads nothing more for this arm, and
+exits 2.
 
 **Reads that stay by name.** They run only after the check, so the name is the verified system's:
 
 | Read | Why by name |
 |---|---|
 | client adapters (`_compare_adapter`, `_check_vlan_free`) | same system; wider move: #2382 |
-| `hmc_get_system`, `hmc_list_lpars`, `hmc_list_vios` (`_rest_owners`) | they check what the name leads to |
+| `hmc_get_system`, `hmc_list_lpars`, `hmc_list_vios` (`_rest_owners`) | they check the name |
 | `lshwres -m` (`_scsi_listing`), `hmc_list_fc_ports` | the HMC command takes a name |
-| mappings and labels (called from this file) | compared with saved rows that hold the name |
+| labels (called from this file) | compared with saved rows that hold the name |
+
+The mapping read already uses the UUID that the run saved.
 
 **Cleanup.** The suggested deletion names the selector that was read: the UUID, or the name
 without a target.
 
 ### Failure model
 
-- **Actors and deployments:** an operator running recovery on a private file; one shared HMC.
+- **Actors:** an operator running recovery on a private file; one shared HMC.
 - **At stake:** a clean result although a network was left; cleanup on another system.
 - **Accepted:** a name that moves during recovery; a file edited to agree with itself; a file that
   lost its group, setting and every target row. A run refused because its target named another
-  system now gives exit 2, although it wrote nothing.
-- **Covered elsewhere:** interrupted runs (#2394), damaged files (#2522), tests (#2553), hardware (#2279).
+  system now gives exit 2.
+- **Covered elsewhere:** interrupted runs (#2394), damaged files (#2522), hardware (#2279).
 
 ## Success
 
@@ -53,6 +54,6 @@ without a target.
 
 ## Validation
 
-- `focused-test` S1, S2, S3: `tests/test_live_network_core.py`; red because the read uses the name.
+- `focused-test` S1–S3: `tests/test_live_network_core.py`; red because the read uses the name.
 - `focused-test` S4: `test_recovery_cut_leftover`; red with the filter removed.
 - `task-test-not-applicable`: `docs/live-testing.md`; prose that no program checks.
