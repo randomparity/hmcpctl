@@ -2036,3 +2036,38 @@ async def test_unknown_rest_drift(unknown_guest, stage, posts):
     g.raw_fault = stage + "-runtime-sharing"
     assert await g.run() == 1
     assert g.raw_calls.count("POST") == posts
+
+
+def test_fixture_requires_canonical_uuids(guest):
+    for key in ("uuid", "system_uuid"):
+        lettered = fixture_data() | {key: "cccccccc" + SOURCE[8:]}
+        guest.arm._validate_fixture(lettered)
+        lettered[key] = lettered[key].upper()
+        with pytest.raises(ValueError, match="lowercase canonical UUIDs"):
+            guest.arm._validate_fixture(lettered)
+
+
+@pytest.mark.asyncio
+async def test_round_trip_with_uuids_in_another_letter_case(guest):
+    """The partition feed and the guest's own entry spell the UUIDs differently."""
+    g = guest
+    g.entry["UUID"] = SOURCE.upper()
+    original = g.rest_inventory
+
+    async def respelled(method, path, **kwargs):
+        response = await original(
+            method, path.replace(SOURCE.upper(), SOURCE), **kwargs
+        )
+        if path.endswith("/LogicalPartition"):
+            text = response.text.replace(SOURCE, SOURCE.upper())
+            text = text.replace(SCRATCH_UUID, SCRATCH_UUID.lower())
+            response = httpx.Response(200, text=text, request=response.request)
+        return response
+
+    g.rest_inventory = g.b.hmc._request_with_uuid_path_arguments = respelled
+    await g.preflight()
+    saved = json.loads(g.path.with_name("preflight.json").read_text())
+    assert saved["baseline"]["peer"]["uuid"] == SOURCE.upper()
+    assert await g.run() == 0
+    await g.recover()
+    assert g.scratch.deleted and len(g.writes) == 4

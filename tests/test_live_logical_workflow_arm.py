@@ -600,6 +600,24 @@ def _storage_unavailable(world: WorkflowWorld) -> None:
     _changes(world, "hmc_inspect_lpar", change)
 
 
+def _held_document_of_another(world: WorkflowWorld) -> None:
+    def change(kwargs, answer):
+        if kwargs.get("hold"):
+            answer["document"]["identity"]["partition_uuid"] = arm.OTHER_UUID
+        return answer
+
+    _changes(world, "hmc_prepare_host_handoff", change)
+
+
+def _invoked_read_of_another(world: WorkflowWorld) -> None:
+    def change(kwargs, answer):
+        if kwargs["name"] == "hmc_inspect_lpar":
+            answer["result"]["uuid"] = arm.OTHER_UUID
+        return answer
+
+    _changes(world, "hmc_invoke_tool", change)
+
+
 def _start_already_running(world: WorkflowWorld) -> None:
     def change(kwargs, answer):
         if kwargs.get("action") == "start":
@@ -708,6 +726,8 @@ def _still_on_after_stop(world: WorkflowWorld) -> None:
         (_mapping_unlisted, "provision.lpar", "storage-mapping-listed"),
         (_needs_attention, "provision.lpar", "workflow-completed"),
         (_storage_unavailable, "lpar.inspect", "reports-the-owned-mapping"),
+        (_held_document_of_another, "lpar.prepare_host_handoff", "hold-placed"),
+        (_invoked_read_of_another, "tools.invoke", "dispatches-a-read-as-direct"),
         (_start_already_running, "lpar.power", "start-completed-activated"),
     ],
 )
@@ -961,7 +981,7 @@ def _plan_for_another_system(world: WorkflowWorld) -> None:
         for candidate in answer["candidates"]:
             candidate["targets"] = {
                 **candidate["targets"],
-                "system": {"id": "c/x", "uuid": "0" * 8, "name": "other"},
+                "system": {"id": "c/x", "uuid": arm.OTHER_UUID, "name": "other"},
             }
         return answer
 
@@ -1036,3 +1056,24 @@ def test_each_unmet_plan_or_inventory_postcondition_fails(
 
     assert assertion not in _held(state, operation)
     assert _results(state)[operation] == "failed"
+
+
+def test_uuids_in_another_letter_case_pass_every_operation(schemas):
+    """The world already lowers the partition in its inventory and hand-off document."""
+    world = WorkflowWorld()
+
+    def plan(kwargs, answer):
+        for candidate in answer["candidates"]:
+            system = candidate["targets"]["system"]
+            system["uuid"] = system["uuid"].lower()
+        return answer
+
+    def invoke(kwargs, answer):
+        if kwargs["name"] == "hmc_inspect_lpar":
+            answer["result"]["uuid"] = answer["result"]["uuid"].lower()
+        return answer
+
+    _changes(world, "hmc_plan_lpar", plan)
+    _changes(world, "hmc_invoke_tool", invoke)
+
+    assert _results(_run(schemas, world)) == dict.fromkeys(_OPERATIONS, "passed")

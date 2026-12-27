@@ -428,3 +428,21 @@ async def test_unverified_product_result_is_bounded(target, monkeypatch, malform
     assert any(
         isinstance(call.args[3], dict) for call in target.state.record.call_args_list
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("found", "values"), [(PARTITION.upper(), ["none", 1]), (SYSTEM, ["none"])]
+)
+async def test_fixture_uuid_matches_in_any_letter_case(
+    target, monkeypatch, found, values
+):
+    entry = target.hmc.get_logical_partition.side_effect
+    target.hmc.get_logical_partition.side_effect = lambda uuid: {
+        **entry(uuid),
+        "UUID": found,
+    }
+    await exercise(target, monkeypatch)
+    result = target.state.record_verified.call_args.kwargs
+    assert result["assertions"][0].holds is (len(values) == 2)
+    assert target.values == values and not target.exists

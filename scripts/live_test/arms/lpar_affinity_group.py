@@ -16,6 +16,7 @@ from hmcpctl.ssh.commands import parse_hmc_result_rows
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion
+from ..results import same_resource
 from .lpar_config import (
     NAME_PREFIX,
     RESOURCES,
@@ -130,7 +131,7 @@ async def _read(
     resource = (entry or {}).get("Resource") or {}
     partition_id = leaf_text(resource.get("PartitionID"))
     if (
-        _uuid_of(entry) != run.uuid
+        not same_resource(_uuid_of(entry), run.uuid)
         or leaf_text(resource.get("PartitionName")) != run.name
         or leaf_text(resource.get("PartitionType")) != "AIX/Linux"
         or leaf_text(resource.get("PartitionState")) != "not activated"

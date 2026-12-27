@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.adapters import ClientNetworkAdapterPatch
 from hmcpctl.documents.native_records import build_attribute_record, build_filter
@@ -35,6 +36,7 @@ from live_test.config import LiveInputError
 from live_test.packet_profile import load_profile
 
 from .. import private_files as files
+from ..results import same_resource
 
 GROUP = "client-ethernet-update"
 MIB = 1024 * 1024
@@ -324,7 +326,7 @@ async def snapshot(hmc, packet, *, admitted=True):
     console = consoles[0]
     if (
         not isinstance(console, dict)
-        or str(console.get("UUID", "")).casefold() != packet["hmc_uuid"]
+        or not same_resource(console.get("UUID"), packet["hmc_uuid"])
         or not isinstance(console.get("Resource"), dict)
     ):
         raise ValueError("ST69 console identity differs")
@@ -340,9 +342,9 @@ async def snapshot(hmc, packet, *, admitted=True):
         await hmc.list_adapters(packet["lpar_uuid"], "ClientNetworkAdapter")
     )
     inventory = adapters._network_update_inventory(entries)
-    if admitted and (len(inventory) > 8 or packet["adapter_uuid"] not in inventory):
+    target = inventory.get(resource_uuid_key(packet["adapter_uuid"]))
+    if admitted and (len(inventory) > 8 or target is None):
         raise ValueError("ST69 bounded contained adapter inventory required")
-    target = inventory.get(packet["adapter_uuid"])
     slot = (
         adapters._network_integer(target.get("VirtualSlotNumber"), 0, 65535)
         if target is not None
@@ -364,7 +366,7 @@ async def snapshot(hmc, packet, *, admitted=True):
 def configured(snapshot_value, packet):
     inventory = adapters._network_update_inventory(snapshot_value["adapters"])
     return adapters._network_update_expectation(
-        inventory[packet["adapter_uuid"]], CASES[packet["case"]]
+        inventory[resource_uuid_key(packet["adapter_uuid"])], CASES[packet["case"]]
     )
 
 
@@ -609,7 +611,7 @@ def validate_snapshot(value, bound, *, admitted):
         ),
     )
     if (
-        value["hmc_uuid"] != bound["hmc_uuid"]
+        not same_resource(value["hmc_uuid"], bound["hmc_uuid"])
         or not isinstance(value["hmc_version"], str)
         or re.fullmatch(r"V[0-9]+R[0-9]+M[0-9]+", value["hmc_version"]) is None
         or value["state"] != "running"
@@ -630,7 +632,7 @@ def validate_snapshot(value, bound, *, admitted):
     if value["sync"]["lives_in"] != "unknown":
         raise ValueError("ST69 cannot claim saved-profile propagation")
     inventory = adapters._network_update_inventory(value["adapters"])
-    target = inventory.get(bound["adapter_uuid"])
+    target = inventory.get(resource_uuid_key(bound["adapter_uuid"]))
     if admitted and (len(inventory) > 8 or target is None):
         raise ValueError("ST69 admitted adapter inventory invalid")
     if target is None:
@@ -747,7 +749,7 @@ def validate_submission(value, bound, expected, *, no_write_allowed):
             not isinstance(identity, str) or not is_uuid(identity)
             for identity in changes
         )
-        or len({identity.casefold() for identity in changes}) != len(changes)
+        or len({resource_uuid_key(identity) for identity in changes}) != len(changes)
     ):
         raise ValueError("ST69 preservation witness invalid")
     if (preservation["status"] == "drifted") != bool(changes):

@@ -952,3 +952,24 @@ def test_actual_cli_controller_refusal_is_private_and_prewrite(
         cmd.startswith(("mksyscfg ", "chsyscfg ", "chsysstate ")) for cmd in b.commands
     )
     assert b.commands.count("lscomgmt -m sys-R1 -F is_controller") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("found", "updates"), [(PARTITION.upper(), 3), (SYSTEM, 0), ("malformed", 0)]
+)
+async def test_fixture_uuid_matches_in_any_letter_case(
+    external_hmc, monkeypatch, found, updates
+):
+    original = runner.RunState.call
+
+    async def call(state, client, tool, **kwargs):
+        status, data = await original(state, client, tool, **kwargs)
+        return status, {**data, "UUID": found} if tool == "hmc_get_lpar" else data
+
+    monkeypatch.setattr(runner.RunState, "call", call)
+    state = await exercise(external_hmc)
+    assert external_hmc.updates == updates
+    results = {row["observation"]["result"] for row in state.observations}
+    assert results == {"passed" if updates else "failed"}
+    assert external_hmc.entry is None and external_hmc.deletes == [PARTITION]

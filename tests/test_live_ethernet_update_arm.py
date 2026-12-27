@@ -1125,3 +1125,84 @@ def test_delegated_toml_before_logon(
         assert not observed and status == 2 and len(ethernet_transport.reads) == before
         assert "TOML profile" in text and "chmod 600" in text
     assert "from-the-process" not in text
+
+
+OTHER = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+
+@pytest.mark.asyncio
+async def test_run_and_recovery_accept_uuids_in_another_letter_case(
+    live_boundary, monkeypatch
+):
+    """The HMC changes its spelling after the preflight; the command does not change."""
+    from hmcpctl.client.core import HMCClient
+
+    digest, path, _ = await run_preflight(live_boundary)
+    live_boundary.rows[0]["UUID"] = UUID.upper()
+    original = HMCClient.list_uom
+
+    async def console(self, *args):
+        return [{**entry, "UUID": UUID.upper()} for entry in await original(self)]
+
+    monkeypatch.setattr(HMCClient, "list_uom", console)
+    run_path = live_boundary.root / "run.json"
+    run = await arm.execute(live_boundary.packet, digest, path, run_path, digest, True)
+    recovered = await arm.recover(run_path, live_boundary.root / "recovery.json")
+    assert run["result"] == recovered["result"] == "retained_verified_change"
+    assert run["binding"]["hmc_uuid"] == run["binding"]["adapter_uuid"] == UUID
+    assert len(live_boundary.writes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [OTHER, "malformed", None])
+async def test_another_console_or_adapter_is_refused_before_a_write(
+    live_boundary, monkeypatch, identity
+):
+    from hmcpctl.client.core import HMCClient
+
+    digest = "a" * 64
+    original = HMCClient.list_uom
+
+    async def console(self, *args):
+        return [{**entry, "UUID": identity} for entry in await original(self)]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HMCClient, "list_uom", console)
+        document = await arm.preflight(
+            live_boundary.packet, digest, live_boundary.root / "console.json"
+        )
+        assert document["errors"] and document["baseline"] is None
+    live_boundary.rows[0]["UUID"] = identity
+    document = await arm.preflight(
+        live_boundary.packet, digest, live_boundary.root / "adapter.json"
+    )
+    assert document["errors"] and document["baseline"] is None
+
+
+@pytest.mark.asyncio
+async def test_saved_record_matches_uuids_in_any_letter_case(live_boundary):
+    _, _, document = await run_preflight(live_boundary)
+    for key in ("hmc_uuid", "adapter_uuid"):
+        saved = copy.deepcopy(document)
+        saved["binding"][key] = UUID.upper()
+        assert arm.validate_document(saved, "preflight") == saved
+        saved["binding"][key] = OTHER
+        with pytest.raises(ValueError, match="ST69"):
+            arm.validate_document(saved, "preflight")
+    expected = arm.configured(document["baseline"], live_boundary.packet)
+    respelled = {**live_boundary.packet, "adapter_uuid": UUID.upper()}
+    assert arm.configured(document["baseline"], respelled) == expected
+
+
+@pytest.mark.asyncio
+async def test_saved_changes_naming_one_adapter_twice_are_refused(live_boundary):
+    run_path, _, _ = await healthy(live_boundary)
+    run = json.loads(run_path.read_text())
+    run["result"] = "observed_drift"
+    run["submission"]["preservation"].update(
+        status="drifted", changed_adapter_uuids=[OTHER, UUID]
+    )
+    assert arm.validate_document(run, "run") == run
+    run["submission"]["preservation"]["changed_adapter_uuids"] = [UUID, UUID.upper()]
+    with pytest.raises(ValueError, match="preservation witness"):
+        arm.validate_document(run, "run")
