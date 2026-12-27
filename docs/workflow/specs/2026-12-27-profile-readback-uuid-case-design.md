@@ -48,10 +48,11 @@ elements use none of the space for reported differences.
 ## Validation
 
 - Criteria 1 and 2, `focused-test`: `tests/lpar/test_partition_profile_operations.py`, a case
-  variant and a real difference for each of the four places. The variants fail before the change.
+  variant and a real difference for `_same_identity` and each of the three comparisons. The
+  variants fail before the change.
 - Criteria 2 and 3, `focused-test`: `tests/lpar/test_partition_profiles.py`, `compare_profiles`
-  on both, with the text of the differences and more than 100 case-only elements. The variants
-  fail before the change.
+  on both, with the text of the differences and more than 100 case-only elements. They fail
+  before the change.
 - Criterion 4, `focused-test`: the freshness tests in `tests/unit/test_client_profiles.py` pass
   unedited, and `compare_profiles` without the keyword still reports letter case.
 - Green command: `uv run --no-sync pytest --no-cov` on these files.

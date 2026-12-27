@@ -170,6 +170,7 @@ The operator approved one more exception for
 [#2558](https://github.com/randomparity/hmcpctl/issues/2558). Four checks ignore the letter case
 of resource UUIDs in `AtomID`, `PartitionUUID`, the Atom `id` and links made only of resource
 types and UUIDs: the check before a write (#2546), the read-back after an update, the default
-change and the recovery copy. Two spellings of one UUID name the same resource. Everything else
-in the comparisons above stays exact. Reported differences and requests keep the HMC's text. See
+change and the recovery copy. So does the check that an updated or overwritten profile kept its
+own `AtomID`. Two spellings of one UUID name the same resource. Everything else in the
+comparisons above stays exact. Reported differences and requests keep the HMC's text. See
 the [design](../workflow/specs/2026-12-27-profile-readback-uuid-case-design.md).
