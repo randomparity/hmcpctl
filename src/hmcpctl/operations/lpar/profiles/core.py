@@ -546,11 +546,12 @@ def _etag(profile: NativeProfile, expected: str | None) -> None:
 def _same_identity(before: NativeProfile, after: NativeProfile) -> bool:
     return (
         resource_uuid_key(before.uuid) == resource_uuid_key(after.uuid)
+        and resource_uuid_key(one(before.element, "Metadata/Atom/AtomID").text)
+        == resource_uuid_key(one(after.element, "Metadata/Atom/AtomID").text)
         and before.setting_id == after.setting_id
         and all(
             one(before.element, path).text == one(after.element, path).text
             for path in (
-                "Metadata/Atom/AtomID",
                 "Metadata/Atom/AtomCreated",
                 "ProfileType",
             )
@@ -619,7 +620,7 @@ async def update_partition_profile(
         requested = _same_identity(before, after) and requested_profile_values(
             expected, patch
         ) == requested_profile_values(after.element, patch)
-        comparison = compare_profiles(expected, after.element)
+        comparison = compare_profiles(expected, after.element, ignore_uuid_case=True)
         return replace(
             outcome,
             profile_name=after.name,
@@ -1193,7 +1194,9 @@ async def set_default_partition_profile(
         record = await read_native_profile(
             hmc, target.kind, target.uuid, before.uuid, target.system
         )
-        comparison = compare_profiles(before.element, record.element)
+        comparison = compare_profiles(
+            before.element, record.element, ignore_uuid_case=True
+        )
         return replace(
             outcome,
             requested_change="verified"
@@ -1265,7 +1268,9 @@ async def _recovery(
                     outcome,
                     error="recovery copy accepted asynchronously; overwrite not submitted; retain and reconcile before force-save",
                 )
-        comparison = compare_profiles(before.element, recovery.element, recovery=True)
+        comparison = compare_profiles(
+            before.element, recovery.element, recovery=True, ignore_uuid_case=True
+        )
         if recovery.name != name or not comparison.equal or not comparison.complete:
             return replace(
                 outcome,
