@@ -2177,6 +2177,31 @@ def test_recovery_reports_an_adapter_that_the_release_route_leaves(
     assert "5,sys-A-lp3,4" in hmc.vios_rows
 
 
+@pytest.mark.parametrize("group", ROUTE_WRITES)
+def test_recovery_reports_an_interrupted_route_that_leaves_an_adapter(
+    tmp_path, monkeypatch, capsys, group
+):
+    hmc, result, run, recover = core_attempt(monkeypatch, tmp_path, None, group)
+    hmc.detach_leaves_adapter = True
+
+    async def call(_state, client, tool, **kwargs):
+        reply = await hmc.call(client, tool, **kwargs)
+        if tool == "hmc_delete_virtual_disk" and _mutations(hmc) == ROUTE_WRITES[group]:
+            raise KeyboardInterrupt
+        return reply
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.RunState, "call", call)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+
+    assert json.loads(result.read_text())["run"]["partial"]
+    capsys.readouterr()
+    assert recover() == 2
+    assert "unmapped server adapter" in capsys.readouterr().out
+    assert not _mutations(hmc)
+
+
 @pytest.mark.parametrize(
     ("group", "write"),
     [

@@ -260,8 +260,9 @@ Keep `storage` in the verification plan. Check the authorization for
 the release even when scratch settings are present. No physical volume release
 is needed. Prepare the [inactive client with an applied configuration](#the-storage-arm).
 Its one disk cycle must pass: create, map, the refused mapped deletion, detach and delete, then
-the last comparison with the baseline. The attach cycle is the separate `storage-attach` arm. It is
-no release check.
+the last comparison with the baseline. A release window shows no evidence for
+`hmc_attach_disk_to_lpar`. The separate `storage-attach` arm tests it, and so does the full
+`storage` arm. Neither is a release check.
 The runner never applies a profile.
 
 Preserve prior results outside the checkout before starting. The window uses
