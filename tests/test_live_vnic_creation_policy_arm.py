@@ -26,6 +26,7 @@ from hmcpctl.ssh import transport
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import live_test_evidence as public_evidence
 from live_test.arms import vnic_creation_policy as arm
+from respelled_uuids import Respelled
 from test_live_vios_ame_source_arm import entry, feed, field
 
 SYS = "00000000-0000-4000-8000-000000000001"
@@ -3567,3 +3568,302 @@ async def test_fixture_witness_recovery_refuses_settling(
     assert recovered["status"] == "MANUAL_RECOVERY"
     assert recovered["reason"] == "fixture preflight settling history is unconfirmed"
     assert not w.fixture_writes
+
+
+@pytest.mark.asyncio
+async def test_fixture_digest_of_uppercase_uuids_is_unchanged(
+    fixture_wire, fixture_packet, tmp_path, monkeypatch
+):
+    """Approved digests hold the lowercase keys that earlier versions stored."""
+    w, p = fixture_wire, fixture_packet
+    p["system_uuid"] = "ABCDEF00-0000-4000-8000-000000000001"
+    monkeypatch.setitem(globals(), "SYS", p["system_uuid"])
+    other = "ABCDEF00-0000-4000-8000-00000000000A"
+    w.add(other, "foreign", profiles=2)
+    w.profiles[other] = {
+        pid.upper(): profile for pid, profile in w.profiles[other].items()
+    }
+    ready = await arm.preflight(w.client(), p, tmp_path / "preflight")
+    assert ready["status"] == "READY", ready
+    assert (
+        ready["baseline_sha256"]
+        == "aff24726b152aaea7098cc61575767796ce405018d35893b0d9ac4a7888246d1"  # pragma: allowlist secret -- digest of synthetic data
+    )
+
+
+#: One partition and its system in two spellings, and another resource.
+LOWER, UPPER = (
+    "abcdef00-0000-4000-8000-000000000003",
+    "ABCDEF00-0000-4000-8000-000000000003",
+)
+SYS_LOWER, SYS_UPPER = LOWER[:-1] + "1", UPPER[:-1] + "1"
+OTHER = "abcdef00-0000-4000-8000-000000000009"
+NOT_THE_TARGET = [OTHER, "abcdef00", "", None]
+
+
+def respell(monkeypatch, w, packet, cases):
+    """The fake HMC spells UUIDs in *cases*, one per request; the packet in lowercase."""
+    spelling, http, ssh = Respelled(cases), w.http, w.ssh
+    packet.update(Respelled(("abcdef",)).reply(packet))
+
+    def respelled_http(request):
+        path = spelling.request(request.url.path)
+        spelling.turn += 1
+        response = http(httpx.Request(request.method, request.url.copy_with(path=path)))
+        text = spelling.reply(response.text)
+        return httpx.Response(response.status_code, text=text, headers={"ETag": "x"})
+
+    async def respelled_ssh(config, command, *args, **kwargs):
+        return spelling.reply(await ssh(config, command, *args, **kwargs))
+
+    monkeypatch.setattr(w, "http", respelled_http)
+    monkeypatch.setattr(transport, "_run_hmc_command", respelled_ssh)
+
+
+@pytest.mark.asyncio
+async def test_source_lifecycle_accepts_uuids_that_change_letter_case(
+    source_wire, source_packet, tmp_path, monkeypatch
+):
+    respell(monkeypatch, source_wire, source_packet, ("abcdef", "ABCDEF", "aBcDeF"))
+    await prepare(source_wire, source_packet, tmp_path)
+    result = await arm.capture(
+        source_wire.client(), source_packet, tmp_path / "capture"
+    )
+    assert result["status"] == "CLEAN", result
+    assert len(source_wire.writes) == 3
+
+
+@pytest.mark.asyncio
+async def test_fixture_lifecycle_accepts_an_hmc_that_spells_uppercase(
+    fixture_wire, fixture_packet, tmp_path, monkeypatch
+):
+    w, p = fixture_wire, fixture_packet
+    respell(monkeypatch, w, p, ("ABCDEF",))
+    prepared = await fixture_prepare(w, p, tmp_path)
+    assert prepared["status"] == "PREPARED", prepared
+    assert prepared["returned"]["uuid"] == LOWER
+    assert (await arm.recover(w.client(), p, prepared))["status"] == "RETAINED"
+    cleanup = fixture_cleanup_packet(p, tmp_path)
+    ready = await arm.preflight(w.client(), cleanup, tmp_path / "cleanup-preflight")
+    cleanup["baseline_sha256"] = ready["baseline_sha256"]
+    completed = await arm.capture(w.client(), cleanup, tmp_path / "cleanup")
+    assert completed["status"] == "CLEAN", completed
+    assert LPAR not in w.entries
+
+
+def observed(uid, **resource):
+    return {"UUID": uid, "Resource": {"SystemName": "system-a", **resource}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "system,target,members",
+    [
+        *((bad, UPPER, [UPPER]) for bad in NOT_THE_TARGET),
+        *((SYS_UPPER, bad, [UPPER]) for bad in NOT_THE_TARGET),
+        *((SYS_UPPER, UPPER, [bad]) for bad in NOT_THE_TARGET),
+        (SYS_UPPER, UPPER, [LOWER, UPPER]),
+    ],
+)
+async def test_snapshot_refuses_another_or_ambiguous_target(
+    packet, system, target, members
+):
+    async def answer(value):
+        return value
+
+    hmc = SimpleNamespace(
+        get_managed_system=lambda _uuid: answer(observed(system)),
+        get_logical_partition=lambda _uuid: answer(observed(target)),
+        list_logical_partitions=lambda _uuid: answer([observed(u) for u in members]),
+    )
+    packet.update(system_uuid=SYS_LOWER, lpar_uuid=LOWER)
+    with pytest.raises(ValueError, match="not uniquely and consistently contained"):
+        await arm.snapshot(hmc, packet)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read,selector,found,refusal",
+    [
+        ("get_logical_partition", UPPER, [UPPER], None),
+        ("get_logical_partition", OTHER, [UPPER], "target selector differs"),
+        *(
+            ("get_logical_partition", UPPER, [bad], "fixture identity drifted")
+            for bad in NOT_THE_TARGET
+        ),
+        ("list_logical_partitions", SYS_UPPER, [OTHER, UPPER], None),
+        ("list_logical_partitions", OTHER, [UPPER], "containment selector differs"),
+        ("list_logical_partitions", SYS_UPPER, [LOWER, UPPER], "is ambiguous"),
+        *(
+            ("list_logical_partitions", SYS_UPPER, [bad], "is ambiguous")
+            for bad in NOT_THE_TARGET
+        ),
+    ],
+)
+async def test_source_removal_reads_match_only_the_owned_partition(
+    packet, read, selector, found, refusal
+):
+    identity = {"lpar": "client-a", "id": 3, "state": "not activated"}
+    entries = [
+        observed(
+            uid,
+            PartitionID=3,
+            PartitionName="client-a",
+            PartitionState="not activated",
+            Description=OWNER,
+        )
+        for uid in found
+    ]
+
+    async def answer(_uuid):
+        return entries[0] if read == "get_logical_partition" else entries
+
+    hmc = SimpleNamespace(get_logical_partition=answer, list_logical_partitions=answer)
+    packet.update(system_uuid=SYS_LOWER, lpar_uuid=LOWER)
+    budget = SimpleNamespace(
+        hmc=hmc, packet=packet, document={}, dispatched=set(), remove_reads=set()
+    )
+    qualified = {"identity": identity | {"description": OWNER}}
+    with arm._source_remove_guard(qualified, budget):
+        if refusal is None:
+            await getattr(hmc, read)(selector)
+            assert len(budget.remove_reads) == 1
+        else:
+            with pytest.raises(ValueError, match=refusal):
+                await getattr(hmc, read)(selector)
+            assert not budget.remove_reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "system,created,refusal",
+    [
+        (SYS_UPPER, {"UUID": UPPER}, None),
+        (OTHER, {"UUID": UPPER}, "stamp owner context differs"),
+        *((SYS_LOWER, {"UUID": bad}, "UUID differ") for bad in NOT_THE_TARGET),
+        (SYS_LOWER, {}, "UUID differ"),
+    ],
+)
+async def test_fixture_stamp_matches_only_the_created_partition(
+    fixture_wire, fixture_packet, tmp_path, monkeypatch, system, created, refusal
+):
+    stamped = []
+
+    async def held(*_args, **_kwargs):
+        return {"target": {"uuid": LOWER}}
+
+    async def stamp(_hmc, system_uuid, _fallback, entry, caller_token=None):
+        stamped.append((system_uuid, entry["UUID"]))
+
+    monkeypatch.setattr(arm, "_fixture_held", held)
+    monkeypatch.setattr(arm.lpar_core, "stamp_created_lpar_ownership", stamp)
+    fixture_packet["system_uuid"] = SYS_LOWER
+    hmc, token = fixture_wire.client(), fixture_packet["caller_token"]
+    document = {"baseline": {}, "effects": []}
+    budget = arm._FixtureBudget(hmc, fixture_packet, "prepare", document, tmp_path)
+    with arm._fixture_bounded(budget):
+        guarded = arm.lpar_core.stamp_created_lpar_ownership(
+            hmc, system, "system-a", created, caller_token=token
+        )
+        if refusal is None:
+            await guarded
+        else:
+            with pytest.raises(ValueError, match=refusal):
+                await guarded
+    # The stamp gets the spellings it was called with.
+    assert stamped == ([(SYS_UPPER, UPPER)] if refusal is None else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault,refusal",
+    [
+        ("system", "operating system identity unavailable"),
+        ("detail", "feed/detail or full resource observation differs"),
+        ("detail-in-another-case", None),
+        ("partitions", "contained identities are ambiguous"),
+        ("profiles", "saved profile identity/ETag unavailable"),
+    ],
+)
+async def test_fixture_observation_refuses_another_or_ambiguous_uuid(
+    fixture_wire, fixture_packet, tmp_path, monkeypatch, fault, refusal
+):
+    w = fixture_wire
+    w.add(LOWER, "foreign")
+    if fault == "partitions":
+        w.add(UPPER, "twin")["PartitionID"] = "99"
+    elif fault == "profiles":
+        pid, profile = next(iter(w.profiles[LOWER].items()))
+        w.profiles[LOWER][pid.upper()] = profile | {"ProfileName": "twin"}
+    else:
+        path, uid = (
+            (f"/ManagedSystem/{SYS}", SYS)
+            if fault == "system"
+            else (f"/LogicalPartition/{LOWER}", LOWER)
+        )
+        http = w.http
+
+        def another(request):
+            response = http(request)
+            if not request.url.path.endswith(path):
+                return response
+            found = UPPER if refusal is None else OTHER
+            return httpx.Response(200, text=response.text.replace(uid, found, 1))
+
+        monkeypatch.setattr(w, "http", another)
+    result = await arm.preflight(w.client(), fixture_packet, tmp_path / "preflight")
+    if refusal is None:
+        assert result["status"] == "READY", result
+    else:
+        assert result["status"] == "MANUAL_RECOVERY"
+        assert refusal in result["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prior,refusal",
+    [
+        # The later comparison of the whole record keeps the spelling.
+        (UPPER, "changed beyond ownership"),
+        (OTHER, "original pre-stamp identity differs"),
+    ],
+)
+async def test_fixture_history_matches_the_partition_before_its_stamp(
+    fixture_wire, fixture_packet, tmp_path, monkeypatch, prior, refusal
+):
+    w, p = fixture_wire, fixture_packet
+    respell(monkeypatch, w, p, ("abcdef",))
+    history = await fixture_prepare(w, p, tmp_path)
+    assert history["status"] == "PREPARED", history
+    before = history["before_stamp"]
+    before["target"]["uuid"] = prior
+    partitions = before["snapshot"]["partitions"]
+    partitions[prior] = partitions.pop(LOWER)
+    with pytest.raises(ValueError, match=refusal):
+        arm._fixture_prepared(w.client(), p, history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removed", [UPPER, OTHER, "", None])
+async def test_fixture_delete_result_names_the_captured_partition(
+    fixture_packet, monkeypatch, removed
+):
+    baseline = {"partitions": {}, "profiles": 0}
+
+    async def delete(*_args, **_kwargs):
+        return removed
+
+    async def absent(*_args):
+        return baseline
+
+    monkeypatch.setattr(arm.lifecycle_core, "delete_lpar", delete)
+    monkeypatch.setattr(arm, "_fixture_snapshot", absent)
+    original = {"baseline": baseline, "retained": {"target": {"uuid": LOWER}}}
+    document, budget = {}, SimpleNamespace()
+    remove = arm._fixture_remove(None, fixture_packet, document, {}, original, budget)
+    if removed == UPPER:
+        await remove
+        assert document["status"] == "CLEAN"
+    else:
+        with pytest.raises(ValueError, match="returned a different UUID"):
+            await remove

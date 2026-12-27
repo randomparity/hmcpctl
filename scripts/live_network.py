@@ -18,7 +18,8 @@ a different one. Results go to `test-results-network.json`.
 With --core it runs the Ethernet-only group after preflight --group network-core:
 the subtask 2 reads, then one network and one client network adapter on the VLAN and
 switch of LIVE_TEST_NETWORK_TARGET_JSON, which it requires. No storage adapter, label
-or refusal test runs. Recover test-results-network-core.json.
+or refusal test runs. A release window runs this route. Recover
+test-results-network-core.json.
 """
 
 from __future__ import annotations

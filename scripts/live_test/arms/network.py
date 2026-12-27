@@ -332,6 +332,8 @@ async def _inventory_adapters(client: Client, state: RunState) -> None:
     )
 
 
+#: Ends the row label of each ST2 read for the approved target.
+_TARGET_READ = " (approved target)"
 #: The columns that show the test partition is applied and inactive.
 _PARTITION_COLUMNS = "name,lpar_id,state,resource_config"
 
@@ -358,6 +360,47 @@ def core_target(
         raise ValueError(
             f"{network_target.SETTING} names another system or partition than the run"
         )
+    return target
+
+
+def _readings(
+    console: object,
+    system: object,
+    listing: object,
+    client: object,
+    *listings: object,
+) -> network_target.Readings:
+    """The reads of the approved-target check, in the order `read_target` makes them."""
+    lpars, vioses, switches, networks = listings
+    return network_target.Readings(
+        console=console,
+        system=system,
+        rows=_csv_rows(listing, _PARTITION_COLUMNS)
+        if isinstance(listing, str)
+        else None,
+        client=client,
+        lpars=lpars,
+        vioses=vioses,
+        switches=switches,
+        networks=networks,
+    )
+
+
+def saved_target(document: Mapping[str, Any]) -> network_target.Target:
+    """The target in a `network-core` results file, once its ST2 rows show it.
+
+    Raises ValueError otherwise, with a text that can name private values.
+    """
+    config = document["config"]
+    target = core_target(
+        config["network_target_json"], config["system_name"], config["lp3_name"]
+    )
+    saved = [
+        row["data"]
+        for row in document["results"]
+        if row["subtask"] == INVENTORY_SUBTASK and row["tool"].endswith(_TARGET_READ)
+    ]
+    network_target.check(target, _readings(*saved))
     return target
 
 
@@ -393,17 +436,8 @@ async def read_target(
         client, "hmc_list_virtual_networks", system_name_or_uuid=system
     )
     networks = keep("hmc_list_virtual_networks", result)
-    return network_target.Readings(
-        console=console,
-        system=managed,
-        rows=_csv_rows(listing, _PARTITION_COLUMNS)
-        if isinstance(listing, str)
-        else None,
-        client=partition,
-        lpars=lpars,
-        vioses=vioses,
-        switches=switches,
-        networks=networks,
+    return _readings(
+        console, managed, listing, partition, lpars, vioses, switches, networks
     )
 
 
@@ -415,7 +449,7 @@ async def _inventory_target(client: Client, state: RunState) -> None:
 
     def keep(tool: str, result: tuple[str, Any]) -> Any:
         status, data = result
-        state.record(INVENTORY_SUBTASK, f"{tool} (approved target)", status, data)
+        state.record(INVENTORY_SUBTASK, f"{tool}{_TARGET_READ}", status, data)
         return data if status == "PASS" else None
 
     status, verdict = "PASS", "fresh reads show the approved target"

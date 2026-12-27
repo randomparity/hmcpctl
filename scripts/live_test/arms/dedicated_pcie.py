@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.documents.native_records import build_attribute_record
 from hmcpctl.operations.lpar.ownership import parse_lpar_ownership_caller_token
 
@@ -51,6 +52,7 @@ from ..observation import (
     grade_assertions,
     judge_create_result,
 )
+from ..results import same_resource
 
 if TYPE_CHECKING:
     from live_test.config import LiveTestConfig
@@ -1036,6 +1038,9 @@ def partition_not_found(status: str, data: object) -> bool:
 #: create, or the CLI view of one, can lag is the #879 live window's question.
 _ABSENCE_REREAD_DELAY_S = 10.0
 
+#: What a result's text quotes as a UUID; it is only one after `is_uuid`.
+_QUOTED_IDENTITY = re.compile(r"'UUID':\s*'([^']*)'")
+
 
 class _Absence(Enum):
     """Why a failed create's readback found no partition of this run's."""
@@ -1059,9 +1064,10 @@ async def _created_despite_failure(
     a name collision with something this run did not create is never adopted.
     Absence is confirmed by HSCL8012 (see `partition_not_found`), or by a readback
     that answered with something other than this run's marker. Any other failed
-    read, or an empty description (a partition whose ownership stamp never
-    landed), leaves it unconfirmed. HSCL8012 is the best available evidence rather
-    than proof: IBM documents a stale HMC inventory as one of its causes.
+    read, an empty description (a partition whose ownership stamp never landed)
+    or a malformed UUID leaves it unconfirmed. HSCL8012 is the best available
+    evidence rather than proof: IBM documents a stale HMC inventory as one of its
+    causes.
 
     A create still in flight, or an SSH view lagging the REST create, can
     answer HSCL8012 for a partition that then appears, so the first HSCL8012
@@ -1087,8 +1093,10 @@ async def _created_despite_failure(
         return _Absence.UNCONFIRMED
     if parse_lpar_ownership_caller_token(data) != fixture.run_marker:
         return _Absence.CONFIRMED
-    uuid_match = re.search(r"'UUID':\s*'([0-9A-Fa-f-]{36})'", data)
-    return uuid_match.group(1) if uuid_match else ""
+    quoted = _QUOTED_IDENTITY.search(data)
+    if quoted is None:
+        return ""
+    return quoted[1] if is_uuid(quoted[1]) else _Absence.UNCONFIRMED
 
 
 async def name_absent(
@@ -1289,9 +1297,9 @@ def _fixture_creation_identity(
             lpar_uuid = body.get("UUID") or body.get("uuid")
         stamped = data.get("ownership_stamped")
     elif isinstance(data, str):
-        uuid_match = re.search(r"'UUID':\s*'([0-9A-Fa-f-]{36})'", data)
-        if uuid_match and not lpar_uuid:
-            lpar_uuid = uuid_match.group(1)
+        quoted = _QUOTED_IDENTITY.search(data)
+        if quoted and is_uuid(quoted[1]) and not lpar_uuid:
+            lpar_uuid = quoted[1]
         if "ownership_stamped=True" in data:
             stamped = True
         elif "ownership_stamped=False" in data:
@@ -1757,7 +1765,9 @@ async def cleanup_dedicated(
             f"{observed.caller_token!r}.",
         )
         return None
-    if fixture.lpar_uuid is not None and observed.lpar_uuid != fixture.lpar_uuid:
+    if fixture.lpar_uuid is not None and not same_resource(
+        observed.lpar_uuid, fixture.lpar_uuid
+    ):
         state.record(
             34,
             "dedicated cleanup: uuid mismatch",
@@ -1841,7 +1851,8 @@ async def cleanup_dedicated(
     # Guard C — re-read identity once more, immediately before the delete.
     final = await _read_dedicated_state(client, state, fixture)
     if final.caller_token != fixture.run_marker or (
-        fixture.lpar_uuid is not None and final.lpar_uuid != fixture.lpar_uuid
+        fixture.lpar_uuid is not None
+        and not same_resource(final.lpar_uuid, fixture.lpar_uuid)
     ):
         state.record(
             34,

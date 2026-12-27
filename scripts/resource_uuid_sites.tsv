@@ -1,7 +1,3 @@
-#2383	scripts/live_test/arms/dedicated_pcie.py	_created_despite_failure	pattern	1	r"'UUID':\\s*'([0-9A-Fa-f-]{36})'"
-#2383	scripts/live_test/arms/dedicated_pcie.py	_fixture_creation_identity	pattern	1	r"'UUID':\\s*'([0-9A-Fa-f-]{36})'"
-#2383	scripts/live_test/arms/dedicated_pcie.py	cleanup_dedicated	compare	1	final.lpar_uuid != fixture.lpar_uuid
-#2383	scripts/live_test/arms/dedicated_pcie.py	cleanup_dedicated	compare	1	observed.lpar_uuid != fixture.lpar_uuid
 #2383	scripts/live_test/arms/ethernet_update.py	configured	key	1	inventory[packet["adapter_uuid"]]
 #2383	scripts/live_test/arms/ethernet_update.py	snapshot	compare	1	packet["adapter_uuid"] not in inventory
 #2383	scripts/live_test/arms/ethernet_update.py	snapshot	compare	1	str(console.get("UUID", "")).casefold() != packet["hmc_uuid"]
@@ -44,36 +40,6 @@
 #2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	1	fresh["UUID"].lower()
 #2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	1	result["UUID"].lower()
 #2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	2	result["UUID"].lower()
-#2383	scripts/live_test/arms/users.py	_record_lifecycle	key	1	after.get(uuid)
-#2383	scripts/live_test/arms/users.py	_record_reads_and_modifies	compare	1	run.read(2, "UserProfileUUID") == run.uuid
-#2383	scripts/live_test/arms/users.py	profile_rows	key	1	rows[uuid]
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_bounded.guarded_stamp	compare	1	created.get("UUID", "").casefold() != held["target"]["uuid"]
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_bounded.guarded_stamp	compare	1	system_uuid != budget.packet["system_uuid"]
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_bounded.guarded_stamp	fold	1	created.get("UUID", "").casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_prepare	fold	1	result.lpar["UUID"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_prepared	compare	1	prior["uuid"] != target["uuid"]
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_remove	compare	1	removed.casefold() != budget.captured["uuid"]
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	detail["UUID"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	packet["system_uuid"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	profile.uuid.casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	1	uid.casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	2	profile.uuid.casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	2	uid.casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_snapshot	fold	3	uid.casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_system	fold	1	packet["system_uuid"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_fixture_system	fold	1	system.get("UUID", "").casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_members	compare	1	uuid != packet["system_uuid"]
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_members	fold	1	packet["lpar_uuid"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_members	fold	1	str(entry.get("UUID", "")).casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.checked_target	compare	1	uuid != packet["lpar_uuid"]
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.fixture	fold	1	packet["lpar_uuid"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	_source_remove_guard.fixture	fold	1	str(entry["UUID"]).casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	packet["lpar_uuid"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	packet["system_uuid"].casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	str(item.get("UUID", "")).casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	str(system.get("UUID", "")).casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	1	str(target.get("UUID", "")).casefold()
-#2383	scripts/live_test/arms/vnic_creation_policy.py	snapshot	fold	2	packet["lpar_uuid"].casefold()
 tests/lpar/test_netboot.py::test_st77_real_product_sequence	Recovery binds an exact generated boot attempt token.	scripts/live_test/arms/product_netboot.py	recovery_input	compare	1	str(UUID(attempt)) != attempt
 tests/lpar/test_netboot.py::test_st77_real_product_sequence	Recovery binds an exact generated boot attempt token.	scripts/live_test/arms/product_netboot.py	recovery_input	parse	1	UUID(attempt)
 tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	<module>	pattern	1	r"\\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\b"
