@@ -45,6 +45,7 @@ No read available to hmcpctl proves that a create will not finish.
   would have to start a new operation for a partition that does not exist.
 - **Save the confirmation with the operation.** judgment: a later resume would then act on an old
   look.
-- **Settle the create `not_applied` as soon as it is confirmed.** verified: `reconcile` skips
-  settled effects of a worker run (`operations/logical/engine.py`, main `7542bc39f`), so a call that
-  stops on a failed precondition read would let the next `resume` create without a confirmation.
+- **Settle the create `not_applied` as soon as it is confirmed.** verified: with a prototype on main
+  `7542bc39f` and a fake HMC, a failed precondition read then ended the operation `failed`, although
+  the first create may still finish, and a failed system lookup in the body let the next `resume`
+  create without a confirmation.

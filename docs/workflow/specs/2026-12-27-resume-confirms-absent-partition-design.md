@@ -29,13 +29,15 @@ The message is: `the outcome of the create is unknown and no partition of this n
 may still appear. On the HMC, check that the managed system has no partition of this name and that
 no create is still running. Then resume with confirm_partition_absent=true (CLI:
 --confirm-partition-absent), or abandon`. With the engine's prefix it fits the 512-character
-warning limit.
+warning limit. The message that the failed create itself leaves (ADR 0557) stays as it is: it tells
+the operator to look, and the first `resume` gives the full instruction.
 
 ### One call only
 
 The engine settles a `not_applied` answer at once, before the body runs. The body then repeats the
-preconditions, and a failed read there would end the call with the create settled, so that the next
-`resume` creates without a confirmation. `Classification` therefore gets `this_run_only: bool =
+preconditions and looks the system up again. If a precondition fails there, the operation would end
+`failed` although the first create may still finish. If the system lookup fails or the process dies,
+the next `resume` would create without a confirmation. `Classification` therefore gets `this_run_only: bool =
 False`. For such a `not_applied` answer the engine leaves the effect as it is and lets this run's
 `ctx.effect` write it once. Until the new intent is recorded the effect counts as uncertain, so a
 failed precondition pauses the operation instead of ending it `failed`.
@@ -73,8 +75,9 @@ stored record needs a new field.
      The lookup and the repeated preconditions still refuse a partition listed by then.
    - A first create that finishes after the last lookup collides with the confirmed one. No read
      closes that window.
-   - An operation that an earlier version already settled `not_applied` from an empty lookup resumes
-     without a confirmation. The record does not hold the difference.
+   - An operation that an earlier version settled `not_applied` from an empty lookup, and that then
+     paused or was interrupted, resumes without a confirmation. The record does not hold the
+     difference.
 4. **Covered elsewhere:** hardware runs (#2279). Automatic waiting and the other provisioning steps
    are excluded and have no owner.
 
