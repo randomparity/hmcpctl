@@ -3,9 +3,14 @@
 ## Status
 
 Accepted (2026-12-27) for [#2578](https://github.com/randomparity/hmcpctl/issues/2578), by operator
-decision. Supersedes "none → not applied" for the `create` effect in Decision 3 of
-[ADR 0313](0313-provision-is-a-journaled-operation.md), and the consequence about `resume` in
-[ADR 0557](0557-provision-create-completion.md). The rest of both records stands.
+decision. Supersedes, for a `create` whose outcome is unknown:
+
+- in [ADR 0313](0313-provision-is-a-journaled-operation.md), "none → not applied" in Decision 3, and
+  "ending `failed` on a refusal" in Decision 9;
+- in [ADR 0557](0557-provision-create-completion.md), the consequence about `resume`, and Decision 1
+  when the refused create is a confirmed repeat.
+
+The rest of both records stands.
 
 ## Context
 
@@ -36,6 +41,8 @@ No read available to hmcpctl proves that a create will not finish.
   stops at `needs_attention`. Its other way out is `abandon`.
 - After a confirmed create is itself interrupted or refused, the operation needs attention and the
   next `resume` asks again. A refused repeat therefore never ends `failed`; `abandon` ends it.
+- The same holds when a precondition refuses during a confirmed `resume`: the operation needs
+  attention instead of ending `failed`, because the earlier create is still unknown.
 - A live check can now allow a write for one run (`Classification.this_run_only`). Other checks do
   not use it.
 - The Python facade does not change: its `resume` never creates a partition again.
