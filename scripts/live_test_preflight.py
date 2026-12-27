@@ -699,28 +699,36 @@ def _scratch_group_scope(config: live_config.LiveTestConfig) -> str:
     )
 
 
-def _storage_verdict(
-    config: live_config.LiveTestConfig, *, core: bool = False
-) -> ArmVerdict:
-    """Name what the storage arm (#1348) changes, each removed by the arm itself."""
+def _storage_verdict(group: str, config: live_config.LiveTestConfig) -> ArmVerdict:
+    """Name what a storage arm (#1348, #2603) changes, each removed by the arm itself."""
     volume = f"{storage_lifecycle.DISK_PREFIX}<8 hex>"
+    mapped = (
+        f"mapped to {config.lp3_name} only while Not Activated through a new virtual "
+        "target device the HMC names (vtscsi<n>, with a new vSCSI adapter pair)"
+    )
+    direct = f"{mapped}, a delete while mapped expected refused, detached and deleted"
+    cycles = {
+        storage_lifecycle.CORE_GROUP: f"created once: {direct}",
+        storage_lifecycle.ATTACH_GROUP: (
+            f"created once by attach-disk: {mapped}, detached and deleted"
+        ),
+        storage_lifecycle.GROUP: (
+            f"created twice: once {direct}; then created and mapped the same way by "
+            "attach-disk, detached and deleted"
+        ),
+    }
     return ArmVerdict(
-        storage_lifecycle.CORE_GROUP if core else "storage",
+        group,
         True,
         "configuration validated",
         (
             f"managed system {config.system_name}",
             (
                 f"in volume group {config.vdisk_volume_group_name}, one 1 GiB logical "
-                f"volume {volume} at a time, created twice: once mapped to "
-                f"{config.lp3_name} only while Not Activated through a new virtual "
-                "target device the HMC names (vtscsi<n>, with a new vSCSI adapter "
-                "pair), a delete while mapped expected refused, detached and deleted; "
-                "then created and mapped the same way by attach-disk, detached and "
-                "deleted"
+                f"volume {volume} at a time, {cycles[group]}"
             ),
-            "storage-core: ST0, ST3 and ST40 only, applied client required"
-            if core
+            f"{group}: ST0, ST3 and ST40 only, applied client required"
+            if group in storage_lifecycle.ROUTES
             else _scratch_group_scope(config),
         ),
         config.system_name,
@@ -1444,8 +1452,10 @@ _ARM_VERDICTS = {
         group: functools.partial(_native_boot_verdict, group)
         for group in provision_boot.NATIVE_GROUPS
     },
-    "storage": _storage_verdict,
-    storage_lifecycle.CORE_GROUP: functools.partial(_storage_verdict, core=True),
+    **{
+        group: functools.partial(_storage_verdict, group)
+        for group in (storage_lifecycle.GROUP, *storage_lifecycle.ROUTES)
+    },
 }
 
 
@@ -1498,8 +1508,9 @@ _ARM_TEMPLATE_FIELDS = {
     "profiles": ("lp3_name",),
     **dict.fromkeys((network.GROUP, network.CORE_GROUP), ("lp3_name",)),
     "sriov": ("lp3_name", "sriov_profile_name"),
-    "storage": _STORAGE_FIELDS,
-    storage_lifecycle.CORE_GROUP: _STORAGE_FIELDS,
+    **dict.fromkeys(
+        (storage_lifecycle.GROUP, *storage_lifecycle.ROUTES), _STORAGE_FIELDS
+    ),
     **dict.fromkeys(
         (vmedia.CORE_GROUP, vmedia.BOOT_GROUP),
         (*_STORAGE_FIELDS, "iso_path", "iso_media_name", "iso_advertised_host"),

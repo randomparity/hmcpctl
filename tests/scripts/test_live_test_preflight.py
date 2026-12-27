@@ -571,6 +571,20 @@ def test_the_storage_verdict_names_each_change_it_makes(workspace, monkeypatch, 
     assert "ST42 SKIPs" in output
 
 
+def test_the_storage_routes_name_their_own_cycle(workspace, monkeypatch, capsys):
+    (workspace / ".env").write_text(_env_text(**_DEDICATED), encoding="utf-8")
+    _credentials(monkeypatch)
+
+    for group, attach in (("storage-core", False), ("storage-attach", True)):
+        assert preflight.main(["--group", group, "--skip-hardware"]) == 0
+        output = capsys.readouterr().out
+        assert "created once" in output and "created twice" not in output
+        assert ("attach-disk" in output) is attach
+        assert ("a delete while mapped expected refused" in output) is not attach
+        assert f"{group}: ST0, ST3 and ST40 only" in output
+        assert "ST42" not in output
+
+
 def test_the_pcm_verdict_discloses_the_system_wide_round_trip(
     workspace, monkeypatch, capsys
 ):
@@ -1094,7 +1108,7 @@ def test_st42_preflight_discloses_exact_optin_or_skip(pv, group):
     config = replace(
         live_config.LiveTestConfig(), scratch_pv_name=pv, scratch_vg_name=group
     )
-    verdict = preflight._storage_verdict(config)
+    verdict = preflight._storage_verdict("storage", config)
     text = str(verdict)
     if pv and group == "hpvg1234abcd":
         assert "ST42 creates scratch group hpvg1234abcd" in text

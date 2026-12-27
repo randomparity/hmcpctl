@@ -1923,7 +1923,7 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
     with pytest.raises(matrix.MatrixError):
         matrix.generate_matrix(guest.results, root)
     await guest.recover()
-    storage = await _release_storage_matrix(monkeypatch, matrix, root)
+    storage = await _storage_route_matrix(monkeypatch, matrix, root, "storage-core")
     from test_live_partition_profiles_arm import release_profile_matrix
 
     profile = await release_profile_matrix(monkeypatch, matrix, root)
@@ -1969,6 +1969,12 @@ async def test_source_backed_release_route_qualifies_only_complete_generated_evi
         full[list(states).index(arm)]["group"] = group
         with pytest.raises(matrix.MatrixError, match=reason):
             matrix.qualify(selected, full, root)
+    attach = copy.deepcopy(matrices)
+    attach[list(states).index("storage")] = await _storage_route_matrix(
+        monkeypatch, matrix, root, "storage-attach"
+    )
+    with pytest.raises(matrix.MatrixError, match="storage-attach cannot"):
+        matrix.qualify(selected, attach, root)
     for field, value in (
         ("group", "partition-profiles"),
         ("outcomes", profile["outcomes"][:-1]),
@@ -2329,7 +2335,8 @@ def _refuse_every_change(matrix, value, variable=()):
             matrix.validate_matrix(other)
 
 
-async def _release_storage_matrix(monkeypatch, matrix, root):
+async def _storage_route_matrix(monkeypatch, matrix, root, group, check=None):
+    """Run a route and return its matrix; *check* gets the files while it is patched."""
     import asyncio
 
     import live_test_evidence
@@ -2337,7 +2344,7 @@ async def _release_storage_matrix(monkeypatch, matrix, root):
 
     with monkeypatch.context() as patch:
         patch.setattr(matrix, "ROOT", root)
-        hmc, path, run, recover = core_attempt(patch, root.parent, root)
+        hmc, path, run, recover = core_attempt(patch, root.parent, root, group)
         before = hmc.snapshot()
         assert await asyncio.to_thread(run) == 0
         assert hmc.snapshot() == before
@@ -2346,54 +2353,105 @@ async def _release_storage_matrix(monkeypatch, matrix, root):
         assert any("lshwres" in str(args) for _, args in hmc.calls)
         assert live_test_evidence.main([str(path)]) == 0
         value = matrix.generate_matrix(path, root)
-        assert value["group"] == "storage-core"
+        assert value["group"] == group
         assert {row["subtask"] for row in value["outcomes"]} == {0, 3, 40}
         assert not any(
             "hpvg12345678" in json.dumps(row) for row in value["observations"]
         )
+        if check is not None:
+            await check(path, recover, hmc, value)
+        return value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", ["storage-core", "storage-attach"])
+async def test_a_storage_route_matrix_is_exact(monkeypatch, candidate, group):
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+    other = {"storage-core": "storage-attach", "storage-attach": "storage-core"}[group]
+
+    async def check(path, recover, vios, value):
         for operation in ("storage.extend_disk", "storage.create_disk"):
             altered = copy.deepcopy(value)
             altered["outcomes"].insert(
                 0, {"operation": operation, "subtask": 0, "status": "PASS"}
             )
-            with pytest.raises(matrix.MatrixError, match="storage-core activity"):
+            with pytest.raises(matrix.MatrixError, match=f"{group} activity"):
                 matrix.validate_matrix(altered)
-        await _reject_disk_order(matrix, root, path, recover, value)
-        await _reject_duplicate_fields(matrix, root, path, recover, hmc)
+        with pytest.raises(matrix.MatrixError, match=other):
+            matrix.validate_matrix(value | {"group": other})
+        proofs = {proof[0] for proof in matrix._ROUTE_PROOFS[group].values()}
+        needed = value | {
+            "observations": [r for r in value["observations"] if r["id"] in proofs]
+        }
+        assert len(needed["observations"]) == len(proofs)
+        shared = [i for i, r in enumerate(value["outcomes"]) if r["subtask"] != 40]
+        _refuse_every_change(matrix, needed, variable=shared)
+        foreign = value["observations"][-1] | {"id": "st40-other-detach"}
+        foreign["operation"] = "storage.detach_mapping"
+        with pytest.raises(matrix.MatrixError, match="foreign disk proofs"):
+            matrix.validate_matrix(
+                value | {"observations": [*value["observations"], foreign]}
+            )
+        _reject_changed_rows(matrix, root, path, other)
+        await _reject_foreign_label(matrix, root, path, recover)
+        await _reject_duplicate_fields(matrix, root, path, recover, vios)
         await _reject_core_conflicts(matrix, root, path, recover)
-        return value
+
+    await _storage_route_matrix(monkeypatch, matrix, root, group, check)
 
 
-async def _reject_disk_order(matrix, root, path, recover, value):
+@pytest.mark.asyncio
+async def test_a_two_cycle_storage_file_supplies_no_matrix(monkeypatch, candidate):
+    import asyncio
+
+    from test_live_storage_arm import two_cycle_attempt
+
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+    # The run starts its own event loop.
+    _, path, _ = await asyncio.to_thread(
+        two_cycle_attempt, monkeypatch, root.parent, root
+    )
+    with pytest.raises(matrix.MatrixError, match="incomplete storage-core"):
+        matrix.generate_matrix(path, root)
+
+
+def _reject_changed_rows(matrix, root, path, other):
+    from test_live_storage_arm import changed_disk_rows
+
+    original = path.read_text()
+    document = json.loads(original)
+    foreign = document["results"][-1] | {
+        "tool": next(
+            label
+            for label in matrix.disks.DISK_ROWS[other]
+            if label.endswith(" (run disk)")
+        ),
+        "result": "observed",
+    }
+    for rows in changed_disk_rows(document, foreign):
+        path.write_text(json.dumps(document | {"results": rows}))
+        with pytest.raises(matrix.MatrixError, match="conflicting|incomplete"):
+            matrix.generate_matrix(path, root)
+    path.write_text(original)
+
+
+async def _reject_foreign_label(matrix, root, path, recover):
     import asyncio
 
     import live_test_evidence
 
     original = path.read_text()
     document = json.loads(original)
-    rows = document["results"]
-    clients = [
-        i for i, row in enumerate(rows) if row["tool"] == "hmc_run_command (client)"
-    ]
-    assert len(clients) == 2
-    altered = copy.deepcopy(value)
-    for i in reversed(clients):
-        altered["outcomes"].pop(i)
-    with pytest.raises(matrix.MatrixError, match="storage-core"):
-        matrix.validate_matrix(altered)
-
-    cleanup = next(
-        i
-        for i, row in enumerate(rows)
-        if row["tool"] == "hmc_detach_storage_mapping (attach cleanup)"
+    detach = next(
+        row
+        for row in document["results"]
+        if row["tool"].startswith("hmc_detach_storage_mapping (")
     )
-    altered = copy.deepcopy(value)
-    outcomes = altered["outcomes"]
-    outcomes.insert(clients[0], outcomes.pop(cleanup))
-    with pytest.raises(matrix.MatrixError, match="storage-core"):
-        matrix.validate_matrix(altered)
-
-    rows[cleanup]["tool"] = "hmc_detach_storage_mapping (run disk)"
+    labels = {"run disk": "attach cleanup", "attach cleanup": "run disk"}
+    label = detach["tool"].split(" (")[1].rstrip(")")
+    detach["tool"] = f"hmc_detach_storage_mapping ({labels[label]})"
     path.write_text(json.dumps(document))
     assert await asyncio.to_thread(recover) == 2
     assert live_test_evidence.main([str(path)]) == 1
@@ -2442,6 +2500,8 @@ async def _reject_core_conflicts(matrix, root, path, recover):
     observations = json.loads(sidecar.read_text())
     assert path.stat().st_mode & 0o777 == sidecar.stat().st_mode & 0o777 == 0o600
 
+    cleaned = {"storage.create_disk", "storage.attach_disk"}
+
     async def reject(document, *, check_recovery=True):
         path.write_text(json.dumps(document))
         if check_recovery:
@@ -2484,7 +2544,7 @@ async def _reject_core_conflicts(matrix, root, path, recover):
     sidecar.write_text(json.dumps([*observations, extra]))
     await reject(original)
     sidecar.write_text(
-        json.dumps([r for r in observations if r["operation"] != "storage.attach_disk"])
+        json.dumps([r for r in observations if r["operation"] not in cleaned])
     )
     await reject(original, check_recovery=False)
 
@@ -2539,15 +2599,15 @@ def _check_storage_requirements(matrix, root, selected, matrices):
             )
             delete["assertions"].remove("refused-while-mapped")
         else:
-            attach = next(
+            create = next(
                 r
                 for r in arm["observations"]
-                if r["operation"] == "storage.attach_disk"
+                if r["operation"] == "storage.create_disk"
             )
             if fault == "missing":
-                arm["observations"].remove(attach)
+                arm["observations"].remove(create)
             else:
-                attach["cleanup"] = "not-required"
+                create["cleanup"] = "not-required"
         with pytest.raises(matrix.MatrixError):
             matrix.qualify(selected, altered, root)
 

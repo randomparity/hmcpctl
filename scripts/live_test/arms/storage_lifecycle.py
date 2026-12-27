@@ -3,6 +3,8 @@
 The scenario creates one 1 GiB logical volume in the configured volume group, maps
 it to the test partition, checks that a delete is refused while it is mapped,
 detaches it, and deletes it; then it does the same through `hmc_attach_disk_to_lpar`.
+The `storage` arm runs both cycles. `storage-core` runs the first and then compares the
+VIOS with the baseline once more; `storage-attach` runs only the second (#2603).
 Every observation of a storage operation is recorded through `record_verified`.
 
 Before each cycle writes, its reads must agree and the new name must be unused in the
@@ -56,6 +58,13 @@ GROUP = "storage"
 CORE_GROUP = "storage-core"
 CORE_TASKS = (0, 3, SUBTASK)
 CORE_RESULT = f"test-results-{CORE_GROUP}.json"
+ATTACH_GROUP = "storage-attach"
+#: The groups that run one cycle, each with its own result file and exact rows.
+ROUTES = (CORE_GROUP, ATTACH_GROUP)
+ROUTE_RESULTS = {
+    CORE_GROUP: CORE_RESULT,
+    ATTACH_GROUP: f"test-results-{ATTACH_GROUP}.json",
+}
 DISK_INCOMPLETE = "ST40 completion and cleanup required"
 VERIFIED_TOOLS = {
     "hmc_create_virtual_disk",
@@ -66,15 +75,23 @@ VERIFIED_TOOLS = {
 }
 # The filtered matrix loses labels. Check them before projection, and check
 # the same successful sequence by operation when reading the matrix back.
+CLIENT_ROW = "hmc_run_command (client)"
 _BASELINE_AND_CLIENT = (
     "hmc_list_volume_groups (baseline)",
     "hmc_run_command (baseline volumes)",
     "hmc_list_storage_mappings (baseline)",
     "hmc_run_command (baseline adapters lpar_ids)",
     "hmc_run_command (baseline adapters lpar_names)",
-    "hmc_run_command (client)",
+    CLIENT_ROW,
 )
-CORE_DISK_ROWS = (
+_RESTORED_ROWS = (
+    "hmc_run_command (post-cleanup volumes)",
+    "hmc_list_storage_mappings (post-cleanup)",
+    "hmc_run_command (post-cleanup adapters lpar_ids)",
+    "hmc_run_command (post-cleanup adapters lpar_names)",
+    "hmc_list_volume_groups (post-cleanup)",
+)
+_LIFECYCLE_ROWS = (
     *_BASELINE_AND_CLIENT,
     "hmc_create_virtual_disk (run disk)",
     "hmc_run_command (post-create volumes)",
@@ -95,6 +112,8 @@ CORE_DISK_ROWS = (
     "hmc_list_volume_groups (post-delete)",
     "hmc_delete_virtual_disk",
     "hmc_create_virtual_disk",
+)
+_ATTACH_ROWS = (
     *_BASELINE_AND_CLIENT,
     "hmc_attach_disk_to_lpar (run disk)",
     "hmc_run_command (post-attach volumes)",
@@ -103,14 +122,18 @@ CORE_DISK_ROWS = (
     "hmc_list_storage_mappings (post-attach cleanup)",
     "hmc_delete_virtual_disk (attach cleanup)",
     "hmc_run_command (post-attach cleanup volumes)",
-    "hmc_run_command (post-cleanup volumes)",
-    "hmc_list_storage_mappings (post-cleanup)",
-    "hmc_run_command (post-cleanup adapters lpar_ids)",
-    "hmc_run_command (post-cleanup adapters lpar_names)",
-    "hmc_list_volume_groups (post-cleanup)",
+    *_RESTORED_ROWS,
     "hmc_attach_disk_to_lpar",
 )
-CORE_TOOLS = {
+#: The ST40 rows of a complete run of each route, in order.
+DISK_ROWS = {
+    CORE_GROUP: (*_LIFECYCLE_ROWS, *_RESTORED_ROWS, CLIENT_ROW),
+    ATTACH_GROUP: _ATTACH_ROWS,
+}
+#: What `storage-core` recorded before #2603, and what `storage` still records.
+TWO_CYCLE_ROWS = (*_LIFECYCLE_ROWS, *_ATTACH_ROWS)
+#: What the routes may call in the read-only subtasks before ST40.
+READ_TOOLS = {
     0: {
         "hmc_get_lpar",
         "hmc_lpar_summary",
@@ -130,7 +153,6 @@ CORE_TOOLS = {
         "hmc_list_io_slots",
         "hmc_list_memory_pools",
     },
-    SUBTASK: {label.partition(" ")[0] for label in CORE_DISK_ROWS},
 }
 LIFECYCLE_SCENARIO = "st40-disk-lifecycle"
 ATTACH_SCENARIO = "st40-attach-disk"
@@ -574,6 +596,21 @@ class _Scenario:
             )
         return equal
 
+    async def restored(self, baseline: _Baseline, when: str) -> bool:
+        """Read the VIOS again after the last delete; True when it equals the baseline."""
+        volumes = await self.volumes("post-cleanup")
+        mappings = await self.mappings("post-cleanup")
+        adapters = await self.adapters("post-cleanup")
+        free = await self.free_mib("post-cleanup")
+        same = self.drift(baseline, mappings, adapters, when)
+        return (
+            same
+            and volumes == baseline.volumes
+            and free == baseline.free_mib
+            # The second look catches a disk or mapping that comes back.
+            and await self.unchanged(baseline)
+        )
+
     async def send_delete(
         self, name: str, label: str
     ) -> tuple[str, Any, frozenset[str] | None]:
@@ -883,6 +920,13 @@ class _Lifecycle(_Scenario):
         self.forget(self.name)
         return st == "PASS" and restored
 
+    async def compare_again(self, baseline: _Baseline) -> None:
+        """The release route's last look at the VIOS and the client, or stop."""
+        if not await self.restored(baseline, "after the last delete"):
+            self.artifacts.storage_disk_name = self.name
+            raise self.stop(f"the VIOS is not as before after {self.name} was deleted")
+        await self.require_applied()
+
 
 class _Attach(_Scenario):
     """`hmc_attach_disk_to_lpar`, then detach and delete (st40-attach-disk)."""
@@ -979,26 +1023,12 @@ class _Attach(_Scenario):
                 f"the volumes and mappings do not show that {self.name} is safe to delete"
             )
         _, _, left = await self.send_delete(self.name, "attach cleanup")
-        restored = await self.restored(baseline)
+        restored = await self.restored(baseline, "after the attach cleanup")
         if left != baseline.volumes or not restored:
             raise self.stop(
                 f"cannot confirm that {self.name} is gone and the rest is as before"
             )
         self.forget(self.name)
-
-    async def restored(self, baseline: _Baseline) -> bool:
-        volumes = await self.volumes("post-cleanup")
-        mappings = await self.mappings("post-cleanup")
-        adapters = await self.adapters("post-cleanup")
-        free = await self.free_mib("post-cleanup")
-        same = self.drift(baseline, mappings, adapters, "after the attach cleanup")
-        return (
-            same
-            and volumes == baseline.volumes
-            and free == baseline.free_mib
-            # The second look catches a disk or mapping that comes back.
-            and await self.unchanged(baseline)
-        )
 
 
 async def _preconditions(client: Client, state: RunState) -> int | None:
@@ -1054,18 +1084,26 @@ async def _preconditions(client: Client, state: RunState) -> int | None:
 
 async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
     print("\n=== ST40: Virtual Disk Lifecycle ===")
-    if state.group not in (GROUP, CORE_GROUP):
+    if state.group not in (GROUP, *ROUTES):
         state.skip(SUBTASK, "storage lifecycle", "runs only in the storage arm")
         return
     vios_id = await _preconditions(client, state)
     if vios_id is None:
         return
     lifecycle = _Lifecycle(client, state, vios_id)
+    attach = _Attach(client, state, vios_id)
     try:
+        if state.group == ATTACH_GROUP:
+            baseline = await attach.baseline()
+            if baseline is not None:
+                await attach.run(baseline)
+            return
         baseline = await lifecycle.baseline()
         if baseline is None or not await lifecycle.run(baseline):
             return
-        attach = _Attach(client, state, vios_id)
+        if state.group == CORE_GROUP:
+            await lifecycle.compare_again(baseline)
+            return
         fresh = await attach.baseline()
         if fresh is None:
             return
@@ -1077,8 +1115,31 @@ async def exercise_disk_lifecycle(client: Client, state: RunState) -> None:
         print(f"  ⚠  ST40 stopped: {stop}")
 
 
+def row_tools(rows: tuple[str, ...]) -> set[str]:
+    return {label.partition(" ")[0] for label in rows}
+
+
+def route_complete(
+    group: str, results: list[dict[str, Any]], pending: str | None
+) -> bool:
+    """Whether ST40 recorded exactly the rows of this route, each one passed."""
+    rows = [row for row in results if row["subtask"] == SUBTASK]
+    return (
+        pending is None
+        and tuple(row["tool"] for row in rows) == DISK_ROWS[group]
+        and all(row["status"] == "PASS" for row in rows)
+        and all(
+            (row["result"] == "passed") == (row["tool"] in VERIFIED_TOOLS)
+            for row in rows
+        )
+    )
+
+
 def disk_lifecycle_complete(results: list[dict[str, Any]], pending: str | None) -> bool:
-    """Require verified completion and no failed or skipped calls, including cleanup."""
+    """Whether both cycles of the `storage` arm passed, as ST42 requires.
+
+    Require verified completion and no failed or skipped calls, including cleanup.
+    """
     rows = [row for row in results if row["subtask"] == SUBTASK]
     verified = {row["tool"] for row in rows if row["result"] == "passed"}
     return (

@@ -1,5 +1,8 @@
 # Core storage in the release window
 
+Since #2603 `storage-core` runs one disk cycle and the attach cycle is a separate arm. For the
+cycles, read [the later design](2026-12-27-storage-one-cycle-design.md) instead of this one.
+
 ## Problem
 
 The full storage wrapper includes ST42. Its physical volume transaction falls

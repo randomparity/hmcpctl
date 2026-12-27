@@ -181,7 +181,6 @@ _RELEASE_PROOFS = {
 }
 
 
-# The release arm still exercises attach even though it is not a separate core claim.
 _STORAGE_PROOFS = {
     "storage.list_volume_groups": (
         "st3-hmc-list-volume-groups",
@@ -230,12 +229,19 @@ _STORAGE_PROOFS = {
             "free-space-restored",
         },
     ),
-    "storage.attach_disk": (
-        "st40-hmc-attach-disk-to-lpar",
-        disks.ATTACH_SCENARIO,
-        "passed",
-        {"workflow-completed", "volume-listed", "mapping-listed"},
-    ),
+}
+# Attach is no core claim, so its own route proves it outside the release (#2603).
+_ROUTE_PROOFS = {
+    disks.CORE_GROUP: _STORAGE_PROOFS,
+    disks.ATTACH_GROUP: {
+        "storage.list_volume_groups": _STORAGE_PROOFS["storage.list_volume_groups"],
+        "storage.attach_disk": (
+            "st40-hmc-attach-disk-to-lpar",
+            disks.ATTACH_SCENARIO,
+            "passed",
+            {"workflow-completed", "volume-listed", "mapping-listed"},
+        ),
+    },
 }
 
 
@@ -244,26 +250,39 @@ def _validate_core_storage(value):
 
     from hmcpctl.tool_catalog import TOOL_SECURITY
 
-    outcomes = value["outcomes"]
+    group, outcomes = value["group"], value["outcomes"]
+    rows = disks.DISK_ROWS[group]
+    tools = {**disks.READ_TOOLS, disks.SUBTASK: disks.row_tools(rows)}
     expected = {
         (task, TOOL_SECURITY[tool].operation)
-        for task, tools in disks.CORE_TOOLS.items()
-        for tool in tools
+        for task, names in tools.items()
+        for tool in names
     }
     require(
         tuple(n for n, _ in groupby(row["subtask"] for row in outcomes))
         == disks.CORE_TASKS
         and all(row["status"] == "PASS" for row in outcomes)
         and {(row["subtask"], row["operation"]) for row in outcomes} == expected,
-        "inconsistent storage-core activity",
+        f"inconsistent {group} activity",
     )
     require(
         [row["operation"] for row in outcomes if row["subtask"] == disks.SUBTASK]
-        == [
-            TOOL_SECURITY[label.partition(" ")[0]].operation
-            for label in disks.CORE_DISK_ROWS
-        ],
-        "inconsistent storage-core disk cycles",
+        == [TOOL_SECURITY[label.partition(" ")[0]].operation for label in rows],
+        f"inconsistent {group} disk cycle",
+    )
+    required = _ROUTE_PROOFS[group]
+    require(
+        sorted(
+            row["operation"]
+            for row in value["observations"]
+            if row["id"].startswith(f"st{disks.SUBTASK}-")
+        )
+        == sorted(
+            operation
+            for operation, proof in required.items()
+            if proof[0].startswith(f"st{disks.SUBTASK}-")
+        ),
+        f"{group} has missing, repeated or foreign disk proofs",
     )
     proofs = {row["operation"]: row for row in value["observations"]}
     for operation, (
@@ -271,7 +290,7 @@ def _validate_core_storage(value):
         scenario,
         cleanup,
         assertions,
-    ) in _STORAGE_PROOFS.items():
+    ) in required.items():
         proof = proofs.get(operation)
         require(
             proof
@@ -280,7 +299,7 @@ def _validate_core_storage(value):
             and proof["result"] == "passed"
             and proof["cleanup"] == cleanup
             and assertions <= set(proof["assertions"]),
-            f"storage-core lacks complete proof for {operation}",
+            f"{group} lacks complete proof for {operation}",
         )
 
 
@@ -1043,7 +1062,7 @@ def validate_matrix(document: object) -> dict[str, Any]:
     _validate_observation_outcomes(value)
     if value["group"] == ROUND2_CORE:
         _validate_core_round2(value)
-    if value["group"] == disks.CORE_GROUP:
+    if value["group"] in disks.ROUTES:
         _validate_core_storage(value)
     if value["group"] == profiles.CORE_GROUP:
         _validate_core_profiles(value)
@@ -1273,6 +1292,10 @@ def qualify(
             "matrix is not complete clean exact-candidate evidence",
         )
         require(value["group"] != "storage", "full storage cannot qualify a release")
+        require(
+            value["group"] != disks.ATTACH_GROUP,
+            "storage-attach cannot qualify a release",
+        )
         require(
             value["group"] != profiles.GROUP,
             "full profile lifecycle cannot qualify a release",
@@ -1704,11 +1727,12 @@ def _applied_clients(document):
     listings = [
         row["data"]
         for row in document["results"]
-        if row["subtask"] == disks.SUBTASK and row["tool"] == "hmc_run_command (client)"
+        if row["subtask"] == disks.SUBTASK and row["tool"] == disks.CLIENT_ROW
     ]
+    expected = disks.DISK_ROWS[document["run"]["group"]].count(disks.CLIENT_ROW)
     return (
         isinstance(uuid, str)
-        and len(listings) == 2
+        and len(listings) == expected
         and all(disks.applied_client(listing, name, uuid) for listing in listings)
     )
 
@@ -1790,15 +1814,15 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
         try:
             st42_history.validate_core_storage(results, document)
         except (OSError, ValueError) as exc:
-            raise MatrixError("conflicting storage-core evidence") from exc
+            raise MatrixError(f"conflicting {run['group']} evidence") from exc
         require(
             _applied_clients(document)
             and run.get("partial") is False
             and run.get("tree_clean") is True
-            and disks.disk_lifecycle_complete(
-                rows, document["artifacts"]["storage_disk_name"]
+            and disks.route_complete(
+                run["group"], rows, document["artifacts"]["storage_disk_name"]
             ),
-            "incomplete storage-core lifecycle or custody",
+            f"incomplete {run['group']} lifecycle or custody",
         )
     observations = load(sidecar) if sidecar.exists() else []
     require(isinstance(observations, list), "sidecar must be an array")
@@ -1830,7 +1854,7 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
     outcomes = []
     for result in rows:
         tool = str(result.get("tool", "")).split(" (")[0]
-        if run["group"] == disks.CORE_GROUP:
+        if run["group"] in disks.ROUTES:
             # ST0 and ST3 also label plain reads before the parenthesized detail.
             tool = tool.partition(" ")[0]
         security = runner.TOOL_SECURITY.get(tool)
