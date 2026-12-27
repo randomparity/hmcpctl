@@ -42,7 +42,9 @@ Exit 2 follows, with the checks still run where the file allows, when the file
   9 and a missing or other group than `network` counts as this route;
 - does not say whether the run completed, or finished without rows of both subtasks;
 - has a row that does not name its subtask or step, or a row of a step the route leaves out;
-- has no readable target for its own system and partition. Then only the adapter baseline is compared;
+- has no readable target for its own system and partition. Then the test VLAN that the run saved
+  counts. A `network` file that lost its group is read this way too, with every adapter baseline
+  it saved;
 - shows a write, but no saved client-adapter baseline.
 
 **The `refusal tests` row.** For the `network` group, recovery now checks this row whether or not

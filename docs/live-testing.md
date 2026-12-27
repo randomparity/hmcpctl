@@ -1044,6 +1044,10 @@ baseline port pair, or if ST9 tried to add an adapter and its baseline is not sa
 message names the partition, kind and moment. Inspect both listings before any repair. If
 only the fresh pair disagrees, another user may have changed an adapter between the two
 reads, so run recovery again. A saved pair that disagrees keeps that file at exit 2.
+A `MANUAL RECOVERY REQUIRED` row that says `ownership not proven` may name an adapter left
+in place, but only by the UUID its creation reply claimed. Leave that adapter alone unless
+the REST listing shows this UUID now and not at the baseline, and both listings show the
+slot and server end of that reply. The native listing has no UUIDs, so match it by slot.
 
 #### The Ethernet-only group, network-core
 
@@ -1066,12 +1070,9 @@ refusal test, adds no storage adapter and changes no label.
   else, for example if the run was refused because the VLAN was in use: check its name before
   you delete it. Exit 2 follows for an interrupted run and for a file
   - whose group and subtasks disagree, or that does not say whether the run completed;
-  - that lost the rows of a subtask, the target or, after a write, the adapter baseline;
+  - that lost the rows of a subtask, the target or, after a write, the adapter baseline.
+    Without the target, recovery uses the VLAN the run saved;
   - with a row that names no subtask or step, or a step this group leaves out.
-A `MANUAL RECOVERY REQUIRED` row that says `ownership not proven` may name an adapter left
-in place, but only by the UUID its creation reply claimed. Leave that adapter alone unless
-the REST listing shows this UUID now and not at the baseline, and both listings show the
-slot and server end of that reply. The native listing has no UUIDs, so match it by slot.
 
 ### The vmedia arm
 

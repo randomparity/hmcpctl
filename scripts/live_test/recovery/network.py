@@ -193,6 +193,15 @@ def _baseline_row(rows: list[Any], tool: str) -> Any:
     return None
 
 
+def _adapter_baselines(rows: list[Any]) -> dict[str, Any]:
+    return {
+        kind: data
+        for kind in network.ROUND_TRIP_ADAPTER_TYPES
+        if (data := _baseline_row(rows, f"hmc_list_adapters ({kind}, baseline)"))
+        is not None
+    }
+
+
 def _named_scope(config: dict) -> bool:
     return all(
         isinstance(value, str) and value.strip() and value == value.strip()
@@ -210,6 +219,10 @@ _CORE_STEPS = re.compile(
     r"|network (?:target|preconditions|round trip|partition \(.*\))"
     rf"|network baseline compare \((?:networks|.* {network._ETHERNET})\)"
     r"|remaining round trips"
+)
+#: The subtask 2 rows of any run: reads, and the verdict on the approved target.
+_INVENTORY_STEPS = re.compile(
+    r"hmc_(?:list|get)_.*|hmc_run_command \(.*|network target"
 )
 _CORE_WRITES = (
     "hmc_create_virtual_network (",
@@ -243,8 +256,11 @@ def _core_problems(run: dict, subtasks: list[int], rows: list, wrote: bool):
         subtask, tool = (field(row, key) for key in ("subtask", "tool"))
         if type(subtask) is not int or not isinstance(tool, str):
             yield f"Saved result {number} does not name its subtask and step"
-        elif subtask not in network.CORE_TASKS or (
-            subtask == network.SUBTASK and not _CORE_STEPS.fullmatch(tool)
+        elif run.get("group") == network.CORE_GROUP and not (
+            subtask == network.SUBTASK
+            and _CORE_STEPS.fullmatch(tool)
+            or subtask == network.INVENTORY_SUBTASK
+            and _INVENTORY_STEPS.fullmatch(tool)
         ):
             yield f"Saved result {number} is a step this group leaves out: {tool[:80]!r}"
     if wrote and _baseline_row(rows, _ETHERNET_BASELINE) is None:
@@ -255,27 +271,31 @@ _ETHERNET_BASELINE = f"hmc_list_adapters ({network._ETHERNET}, baseline)"
 
 
 def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
-    """The approved VLAN and adapter baseline, and any row of a step left out."""
+    """The approved VLAN and adapter baseline, and any row of a step left out.
+
+    A full run's file that lost its group is read here too, so without a target the
+    saved VLAN counts, and so does every saved adapter baseline.
+    """
     config, rows = document.get("config"), document.get("results")
     config = config if isinstance(config, dict) else {}
     rows = rows if isinstance(rows, list) else []
     wrote = any(str(field(row, "tool")).startswith(_CORE_WRITES) for row in rows)
     problems = [*_core_problems(document["run"], subtasks, rows, wrote)]
     system, lpar = config.get("system_name"), config.get("lp3_name")
-    vlan = None
+    saved = field(document.get("artifacts"), "test_vlan_id")
+    vlan = saved if type(saved) is int else None
     try:
         text = config.get("network_target_json")
         vlan = network.core_target(text, system, lpar).vlan_id
     except ValueError as error:
         problems.append(str(error))
-    baseline = _baseline_row(rows, _ETHERNET_BASELINE)
     mappings = (network_mappings.BASELINE, network_mappings.AFTER)
     rest_reads = tuple(row for row in rows if _rest_observation(row))
     return NetworkInputs(
         str(system) if _named_scope(config) else "",
         str(lpar),
         vlan,
-        {} if baseline is None else {network._ETHERNET: baseline},
+        _adapter_baselines(rows),
         tuple(rows),
         network_labels.stages(tuple(rows)),
         tuple(row for row in rows if field(row, "tool") in mappings),
@@ -338,12 +358,7 @@ def network_inputs_from_document(
                 native_reads=native_reads,
             )
         return None
-    adapters = {
-        kind: data
-        for kind in network.ROUND_TRIP_ADAPTER_TYPES
-        if (data := _baseline_row(rows, f"hmc_list_adapters ({kind}, baseline)"))
-        is not None
-    }
+    adapters = _adapter_baselines(rows)
     # Any create row, whatever its status: a refused create can still have applied.
     created = any(
         isinstance(row, dict)
@@ -845,7 +860,11 @@ async def _compare_adapters(
                 await _compare_adapter(call, inputs, kind, findings, read)
             except StateUnreadable as error:
                 unreadable.append(str(error))
-    if inputs.core and not inputs.adapters and inputs.vlan is not None:
+    if (
+        inputs.core
+        and network._ETHERNET not in inputs.adapters
+        and inputs.vlan is not None
+    ):
         await _check_vlan_free(call, inputs, inputs.vlan, findings, unreadable)
     if not paired and not inputs.rest_reads:
         return None

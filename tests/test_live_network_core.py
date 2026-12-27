@@ -482,6 +482,41 @@ def test_recovery_reports_a_damaged_file(lab, change, words):
     assert code == 2 and words in printed
 
 
+@pytest.mark.parametrize(
+    "tool", [MARK, "duplicate_vlan_test", "hmc_add_vscsi_adapter (paired)"]
+)
+def test_a_left_out_step_of_subtask_2_is_reported(lab, tool):
+    lab.run()
+
+    code, printed = lab.recover(_copy(NEW, subtask=2, tool=tool))
+
+    assert code == 2 and f"leaves out: {tool!r}" in printed
+
+
+def test_a_full_file_that_lost_its_group_still_names_what_is_left(lab):
+    """Without the approved target, only the run's own VLAN says where to look."""
+    lab.run(group="network", target=None)
+    vlan = json.loads(lab.results.read_text())["artifacts"]["test_vlan_id"]
+    lab.http.networks[FOREIGN] = Row(vlan, name="left-behind")
+
+    code, printed = lab.recover(lambda doc: doc["run"].pop("group"))
+
+    assert code == 2 and "left-behind" in printed
+    assert "group and subtasks" in printed and "leaves out" not in printed
+    document = json.loads(lab.results.read_text())
+    scsi = "VirtualSCSIClientAdapter"
+    document["results"].append(
+        {
+            "subtask": 9,
+            "tool": f"hmc_list_adapters ({scsi}, baseline)",
+            "status": "PASS",
+            "data": [],
+        }
+    )
+    inputs = recovery.network_inputs_from_document(document, [2, 9])
+    assert inputs is not None and scsi in inputs.adapters
+
+
 def _keep(change: Callable[[dict], Any] = lambda document: None):
     """Lose every ST9 row, then make *change*."""
 
