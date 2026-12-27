@@ -32,7 +32,7 @@ ST17's second delete and that of ST22 are read back whatever their status is, an
 when it did not return PASS (#2570). So the end of a delete is one of three: gone, still there, or
 unknown. An unknown end keeps the mark that was set before the call, and the row of the failed read
 says what to do by hand. ST17 stops after a delete that did not return PASS, whatever the read
-shows. A run whose first delete returns PASS has the same calls and rows as before. A repository
+shows. A run whose deletes and confirming reads all pass has the same calls and rows as before. A repository
 that a stopped run did not delete, or whose delete has an unknown end, is left to the steps by hand.
 
 ## Boot order of another run's file
@@ -83,7 +83,7 @@ recovery and subtask 22 with a repository made later; the file on disk at the mo
 delete; a copied boot order; both contradictory records in recovery and in subtask 22; and the
 three rules of the issue's evidence item 4. For #2570 they cover, for the three deletes, a refused
 delete and one that the HMC did but reported as failed, each with a read that shows a repository,
-shows none, or fails, then recovery and subtask 22 with a repository made later. Each new test fails without its rule.
+shows none, or fails, and a passed delete whose read fails, then recovery and subtask 22 with a repository made later. Each new test fails without its rule.
 
 ## Failure model
 
@@ -99,7 +99,8 @@ shows none, or fails, then recovery and subtask 22 with a repository made later.
   - after a failed read the run does not delete its own repository when that is still there. The
     operator finds out who made it and removes it by hand (#2570)
   - a repository that someone makes between a delete that the HMC did and the read after it counts
-    as still there, and the run claims it. Nothing in the reply tells the two apart
+    as still there, and the run claims it. So does the run's own, when the HMC finishes the delete only
+    after that read. Nothing in the reply tells these apart
   - a file saved before #2570 can hold a claim after a delete with an unknown end. The file cannot
     show it, and the guide says to find out who made the repository first
   - a file saved before this change can hold a claim although its run stopped during a delete, or
