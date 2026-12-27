@@ -463,6 +463,10 @@ UNTRUSTED: dict[str, tuple[Callable[[dict], Any], str]] = {
         lambda doc: doc["config"].update(network_target_json=""),
         "needs the approved target",
     ),
+    "another VLAN": (
+        lambda doc: doc["artifacts"].update(test_vlan_id=12),
+        "not the approved target's VLAN",
+    ),
     "another partition": (
         lambda doc: doc["config"].update(lp3_name="other"),
         "names another system or partition",
