@@ -24,7 +24,6 @@ from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
 from live_test.observation import CLEANUP, Assertion, CallFailure, plain_data  # noqa: E402
 from live_test.recovery import pcie as pcie_recovery  # noqa: E402
-from live_test.redaction import redact_failure_text  # noqa: E402
 from live_test.runner import RunState  # noqa: E402
 
 #: The arm's own settings. Everything else on `LiveTestConfig` keeps its
@@ -330,6 +329,13 @@ def _probe_create_succeeds(
         }
 
     responses["hmc_create_lpar"] = create_lpar
+
+
+def _saved_row(row: tuple[int, str, str, Any]) -> str:
+    """A failed step's text as the results file keeps it."""
+    saved = RunState(config=LiveTestConfig(**_CONFIG))
+    saved.record(*row)
+    return saved.results[-1]["data"]
 
 
 def _command_fails(needle: str) -> Any:
@@ -1045,11 +1051,12 @@ async def test_probe_cleanup_requires_the_saved_uuid_in_any_letter_case(
     assert [r[2] for r in rows] == ([] if matched else ["FAIL", "FAIL"])
     name = f"live-{holder['marker']}-createtime"
     for row in rows:
-        # The results file keeps the redacted row, which cuts the command's `//0`.
-        stored = redact_failure_text(row[3])
+        stored = _saved_row(row)
         for text in ("MANUAL RECOVERY REQUIRED", name, _DRC, _PROBE_UUID, read):
             assert text in stored
-        assert "two slashes and 0" in stored
+        assert (
+            f"run `{_io_slots_plus(name).replace('+=', '-=')}`, then delete" in stored
+        )
 
 
 def _fixture_absent_after_delete(responses: dict[str, Any]) -> None:
@@ -1614,6 +1621,30 @@ async def test_cleanup_removes_slot_whose_assign_response_was_lost(
         or (tool == "hmc_run_command" and "io_slots-" in kwargs["cmd"])
     ]
     assert state.cleanup_calls()[order[-1]][0] == "hmc_delete_lpar"
+
+
+@pytest.mark.asyncio
+async def test_a_saved_recovery_row_holds_the_command_the_cleanup_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The results file must not cut the slot element out of the command (#2606)."""
+    holder: dict[str, str] = {}
+    state = await _run_arm(
+        monkeypatch,
+        _happy_responses(holder),
+        holder,
+        statuses={
+            # Cleanup itself then sends the removal.
+            "hmc_assign_dedicated_pcie_slot": "FAIL",
+            "hmc_run_command": _command_fails("io_slots-"),
+        },
+    )
+
+    row = state.row("dedicated cleanup: slot removal failed")
+    assert row is not None and row[2] == "FAIL"
+    sent = [c for c in state.cleanup_commands() if "io_slots-" in c]
+    assert re.findall("`([^`]*)`", _saved_row(row)) == sent
+    assert f"io_slots-={_DRC}//0," in sent[0]
 
 
 @pytest.mark.asyncio

@@ -3770,6 +3770,63 @@ def test_failure_redaction_still_hides_a_hostname(hostname):
     assert redacted == "connect to <REDACTED-HOST> failed"
 
 
+@pytest.mark.parametrize("operator", ["+", "-"])
+@pytest.mark.parametrize("required", ["0", "1"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "name=p,{},lpar_name=x",
+        "'name=my p,{},lpar_name=x' then delete it",
+        "'name=p,lpar_name=my x,{}'",
+        '"{}"',
+        "name=p,{} next",
+        "name=p,{}",
+    ],
+)
+def test_failure_redaction_keeps_a_slot_element(command, required, operator):
+    """#2606: the `/0` of `//0` was read as a path, so a saved command could not run."""
+    message = command.format(f"io_slots{operator}=2101001B//{required}")
+
+    assert redaction.redact_failure_text(message) == message
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A path after an element, with and without white space between.
+        ("io_slots-=2101001B//0 /etc/x", "io_slots-=2101001B//0 <REDACTED-PATH>"),
+        ("io_slots-=2101001B//0,/etc/x", "io_slots-=2101001B//0,<REDACTED-PATH>"),
+        ("io_slots-=2101001B//1'/etc/x'", "io_slots-=2101001B//1'<REDACTED-PATH>'"),
+        # Hidden today only because a slash follows, and it stays hidden.
+        ("io_slots-=2101001B//0,name=a/b", "io_slots-=2101001B//0,<REDACTED-PATH>"),
+        # No element: more than `0` or `1`, or no end after it.
+        ("io_slots-=2101001B//0/etc/x", "io_slots-=2101001B/<REDACTED-PATH>"),
+        ("io_slots-=2101001B//10", "io_slots-=2101001B/<REDACTED-PATH>"),
+        ("io_slots-=2101001B//2", "io_slots-=2101001B/<REDACTED-PATH>"),
+        ("io_slots-=2101001B//0abc", "io_slots-=2101001B/<REDACTED-PATH>"),
+        ("io_slots-=2101001B//0-x", "io_slots-=2101001B/<REDACTED-PATH>"),
+        ("io_slots-=2101001B///0", "io_slots-=2101001B/<REDACTED-PATH>"),
+        # No slot index: wrong length, letter case or digit, or no `io_slots` operator.
+        ("io_slots-=2101001//0", "io_slots-=2101001/<REDACTED-PATH>"),
+        ("io_slots-=A2101001B//0", "io_slots-=A2101001B/<REDACTED-PATH>"),
+        ("io_slots-=2101001b//0", "io_slots-=2101001b/<REDACTED-PATH>"),
+        ("io_slots-=2101001G//0", "io_slots-=2101001G/<REDACTED-PATH>"),
+        ("io_slots-=//0", "io_slots-=<REDACTED-PATH>"),
+        ("home//0", "home/<REDACTED-PATH>"),
+        ("2101001B//0", "2101001B/<REDACTED-PATH>"),
+        ("/srv/io_slots-=2101001B//0", "<REDACTED-PATH>"),
+        ("//0", "<REDACTED-PATH>"),
+        ("//host/share", "<REDACTED-PATH>"),
+    ],
+)
+def test_failure_redaction_hides_what_only_resembles_a_slot_element(text, expected):
+    redacted = redaction.redact_failure_text(text)
+
+    assert redacted == expected
+    # The runner's closing summary redacts a saved row once more.
+    assert redaction.redact_failure_text(redacted) == redacted
+
+
 def test_the_no_credentials_message_names_this_platforms_config_directory(
     monkeypatch, capsys, tmp_path
 ):
