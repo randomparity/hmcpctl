@@ -25,8 +25,8 @@ Subtask 40 runs its release disk cycle in `storage-core`, the one through attach
 ST53–ST59, ST61, ST64, ST65, ST66, ST67, ST70, ST71, ST72, ST73, ST74, ST75, ST76, ST77 and ST78 require named groups and are excluded from default and all selections.
 Subtasks 9, 11, 37, 38, 39, 40, 41, 42, 45, 46, 71, 72, 73 and 74 SKIP outside their
 own `network` (9 also in `network-core`), `users`, `vios-backup`, `pcm`, `lpar-config`, `storage`
-(40 also in `storage-core` and `storage-attach`) and `lpar-power`, `partition-profile-contract`, `partition-profiles`,
-`vmedia-media-change` and `provision-boot` groups (72 also in the
+(40 also in `storage-core` and `storage-attach`) and `lpar-power`,
+`partition-profile-contract`, `partition-profiles`, `vmedia-media-change` and `provision-boot` groups (72 also in the
 `native-ubuntu-boot-started` and `native-rocky-boot-started` groups, and 42 also
 in `vg-if-match`, 73 in `logical-workflow`, and 74 in `lpar-vscsi-client`). A bare
 number runs that one subtask; `--group NAME` runs one arm. Results go to `test-results-<group>.json`, or `test-results-round2.json`
