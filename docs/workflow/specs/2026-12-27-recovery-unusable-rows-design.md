@@ -18,8 +18,7 @@ list does not explain, and some damaged slot markers, and can then print `CLEAN`
 - `CHILD_ROWS` gains the rows of shared functions: 25 writes 29, 30 and 34; 72 and 73 write 41.
 - Activation-source files (their group, an empty list) may hold that arm's own text labels.
 - `pcie.custody_problem`: a row of 35 that is no skip shows a selected slot. The fixture name is the
-  configured prefix and the marker; without a saved prefix it needs some printable prefix. The
-  baseline must parse as `io_slots`.
+  saved prefix and the marker. The baseline must parse as `io_slots`.
 - `docs/live-testing.md` explains the new line.
 
 ### Failure model
@@ -28,8 +27,9 @@ list does not explain, and some damaged slot markers, and can then print `CLEAN`
 2. **Invariants and assets:** no `CLEAN` for the damage above; no needless exit 2 that holds a
    release window.
 3. **Accepted:** a file edited to look undamaged, or damage that leaves another valid number of the
-   same dispatch; nothing signs the file. ST63, ST68, ST69 and the packet arms: their files hold
-   no runner rows.
+   same dispatch; nothing signs the file. Rows 47 and 48 under 39: one check covers all three.
+   Unnamed rows in ST39 guest files, which already exit 2. ST63, ST68, ST69 and the packet arms:
+   their files hold no runner rows.
 4. **Covered elsewhere:** lost system names and network rows (#2595), printed values (#2596), label
    names (#2597), interrupted runs (#2394).
 
@@ -44,7 +44,7 @@ All rows are `focused-test`, in `tests/scripts/`.
 
 | Contract | Test; red |
 |---|---|
-| unusable rows, stops | `test_live_test_recovery.py -k unusable`; exit 0 or no row named |
+| unusable rows: generic, groups, paging, statistics, ST46, ST42, ST59, ST76, stops | `test_live_test_recovery.py -k unusable`; exit 0 or no row named |
 | unexplained rows, child rows | the same file, `-k "outside_the_dispatch or child_row"`; exit 0 |
 | activation source | the same file, `-k records_no_dispatch`; exit 0 for a damaged label |
 | slot rows and markers | `test_pcie.py -k "slot_file or slot_fixture or other_files"`; exit 0 or 1 |
