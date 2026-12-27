@@ -1247,12 +1247,13 @@ async def test_cleanup_matches_the_fixture_uuid_in_any_letter_case(
     ("text", "expected"),
     [
         (f"{{'UUID': '{_OTHER_UUID.upper()}'}}", _OTHER_UUID.upper()),
-        ("{'UUID': '------------------------------------'}", None),
-        ("{'UUID': 'abcdef00'}", None),
+        ("{'UUID': 'abcdef00'}", "abcdef00"),
+        ("{'UUID': ''}", None),
         ("{'UUID': None}", None),
     ],
 )
-def test_a_uuid_quoted_by_a_create_result_is_checked(text, expected):
+def test_a_uuid_quoted_by_a_create_result_is_read(text, expected):
+    """The caller refuses a malformed one, so it must see it."""
     assert dedicated_pcie._fixture_creation_identity(text, None) == (expected, None)
     kept = dedicated_pcie._fixture_creation_identity(text, _FIXTURE_UUID)
     assert kept == (_FIXTURE_UUID, None)
@@ -1266,9 +1267,9 @@ def test_a_uuid_quoted_by_a_create_result_is_checked(text, expected):
         ("", ""),
         (
             " 'UUID': '------------------------------------'",
-            dedicated_pcie._Absence.UNCONFIRMED,
+            dedicated_pcie._Absence.MALFORMED_UUID,
         ),
-        (" 'UUID': 'abcdef00'", dedicated_pcie._Absence.UNCONFIRMED),
+        (" 'UUID': 'abcdef00'", dedicated_pcie._Absence.MALFORMED_UUID),
     ],
 )
 async def test_a_uuid_quoted_after_a_failed_create_is_checked(quoted, expected):
@@ -1282,6 +1283,136 @@ async def test_a_uuid_quoted_after_a_failed_create_is_checked(quoted, expected):
         None, state, fixture, "live-x"
     )
     assert found == expected
+
+
+_FOREIGN = "[hmcpctl owner:hmcpctl created:2026-09-02] [caller pcie-foreign]"
+
+
+def _create_returns(
+    responses: dict[str, Any], source: str, value: str, *, probe: bool = False
+) -> None:
+    """Give the created fixture, or the probe, the UUID *value* through *source*."""
+    base = responses["hmc_create_lpar"]
+
+    def create_lpar(kwargs: dict[str, Any], index: int) -> Any:
+        result = base(kwargs, index)
+        if _is_probe(kwargs) is not probe:
+            return result
+        result["lpar"] = None if source == "read" else {"UUID": value}
+        return repr(SimpleNamespace(**result)) if source == "text" else result
+
+    responses["hmc_create_lpar"] = create_lpar
+    if source == "read":
+        responses["hmc_get_lpar"] = lambda _k, _n: {"UUID": value}
+
+
+def _deleted(state: ScenarioState) -> list[str]:
+    return [k["lpar_name_or_uuid"] for t, k in state.calls if t == "hmc_delete_lpar"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["structured", "text", "read"])
+@pytest.mark.parametrize(
+    ("value", "recovery"),
+    [
+        (_FIXTURE_UUID.upper(), None),
+        ("-" * 36, None),
+        ("abcdef00", None),
+        ("abcdef00", "run-marker mismatch"),
+        ("abcdef00", "fixture delete failed"),
+    ],
+)
+async def test_a_malformed_fixture_uuid_is_refused_before_the_assignment(
+    monkeypatch: pytest.MonkeyPatch, source: str, value: str, recovery: str | None
+) -> None:
+    """Name and marker decide the cleanup; the malformed value is never a target."""
+    holder: dict[str, str] = {}
+    foreign = recovery == "run-marker mismatch"
+    responses = _happy_responses(holder, description=_FOREIGN if foreign else None)
+    _create_returns(responses, source, value)
+    refused = {"hmc_delete_lpar": "FAIL"} if recovery and not foreign else {}
+    state = await _run_arm(monkeypatch, responses, holder, refused)
+
+    valid = value == _FIXTURE_UUID.upper()
+    assert ("hmc_assign_dedicated_pcie_slot" in state.tools()) is valid
+    assert any("io_slots+" in cmd for cmd in state.commands()) is valid
+    row = state.row("UUID is malformed")
+    assert row is None if valid else row and row[2] == "FAIL" and value in row[3]
+    target = value if valid else state.artifacts.pcie_fixture_lpar
+    assert _deleted(state) == ([] if foreign else [target])
+    manual = [r[1] for r in state.results if "MANUAL RECOVERY" in str(r[3])]
+    assert manual == ([f"dedicated cleanup: {recovery}"] if recovery else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["structured", "text"])
+@pytest.mark.parametrize("own", [True, False], ids=["own", "foreign"])
+async def test_a_malformed_probe_uuid_stops_the_arm(
+    monkeypatch: pytest.MonkeyPatch, own: bool, source: str
+) -> None:
+    """The probe is removed on its marker, and no fixture asks for the slot."""
+    holder: dict[str, str] = {}
+    described = None if own else _FOREIGN
+    responses = _happy_responses(holder, probe_exists=True, probe_description=described)
+    _probe_create_succeeds(responses)
+    _create_returns(responses, source, "abcdef00", probe=True)
+    state = await _run_arm(
+        monkeypatch, responses, holder, statuses={"hmc_create_lpar": "PASS"}
+    )
+
+    assert state.tools().count("hmc_create_lpar") == 1
+    assert "hmc_assign_dedicated_pcie_slot" not in state.tools()
+    assert state.row("UUID is malformed") is not None
+    deleted = _deleted(state)
+    assert len(deleted) == own and all(n.endswith("-createtime") for n in deleted)
+    assert (state.row("probe run-marker mismatch") is None) is own
+
+
+@pytest.mark.asyncio
+async def test_a_probe_uuid_in_a_text_reply_is_no_delete_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cleanup checks the marker by name and compares no UUID, so the name is safer."""
+    holder: dict[str, str] = {}
+    responses = _happy_responses(holder, probe_exists=True)
+    _probe_create_succeeds(responses)
+    _create_returns(responses, "text", _OTHER_UUID, probe=True)
+    state = await _run_arm(
+        monkeypatch, responses, holder, statuses={"hmc_create_lpar": "PASS"}
+    )
+
+    probe, fixture = _deleted(state)
+    assert probe.endswith("-createtime") and fixture == _FIXTURE_UUID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", [True, False], ids=["probe", "fixture"])
+async def test_a_failed_create_names_the_marker_and_the_malformed_uuid(
+    monkeypatch: pytest.MonkeyPatch, probe: bool
+) -> None:
+    """The partition is this run's by its marker, but it stays for the operator."""
+    holder: dict[str, str] = {}
+    responses = _happy_responses(holder)
+
+    def describe(kwargs: dict[str, Any], _index: int) -> Any:
+        if _is_probe_name(kwargs) is not probe:
+            return _NOT_FOUND
+        stamp = _FOREIGN.replace("pcie-foreign", holder["marker"])
+        return f"{stamp} 'UUID': 'abcdef00'"
+
+    responses["hmc_get_lpar_description"] = describe
+    state = await _run_arm(
+        monkeypatch, responses, holder, statuses={"hmc_create_lpar": "FAIL"}
+    )
+
+    row = state.row("partition not confirmed absent")
+    assert row is not None and row[2] == "FAIL"
+    assert "MANUAL RECOVERY REQUIRED" in row[3]
+    assert f"carries this run's marker {holder['marker']!r}" in row[3]
+    assert "the UUID in its description is malformed" in row[3]
+    assert "could be confirmed" not in row[3]
+    assert state.tools().count("hmc_create_lpar") == (1 if probe else 2)
+    assert not {"hmc_delete_lpar", "hmc_assign_dedicated_pcie_slot"} & {*state.tools()}
 
 
 @pytest.mark.asyncio

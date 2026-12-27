@@ -1047,6 +1047,43 @@ class _Absence(Enum):
 
     CONFIRMED = "confirmed"
     UNCONFIRMED = "unconfirmed"
+    #: Also unconfirmed, but this run's marker was read beside a malformed UUID.
+    MALFORMED_UUID = "unconfirmed: malformed UUID"
+
+
+def _unconfirmed_partition(
+    absence: _Absence, fixture: _DedicatedFixture, lpar_name: str
+) -> str:
+    """State what the readback after a failed create did establish."""
+    system = fixture.config.system_name
+    if absence is _Absence.MALFORMED_UUID:
+        return (
+            f"partition {lpar_name!r} on {system!r} carries this run's marker "
+            f"{fixture.run_marker!r}, but the UUID in its description is malformed"
+        )
+    return (
+        f"no partition {lpar_name!r} carrying this run's marker "
+        f"{fixture.run_marker!r} could be confirmed on {system!r}. A lost response "
+        "may still have created it"
+    )
+
+
+def _refuse_malformed_uuid(state: RunState, lpar_name: str, value: object) -> bool:
+    """Record and refuse a UUID that is present but malformed.
+
+    The caller drops the value, so cleanup decides on the name and this run's marker.
+    """
+    if not value or same_resource(value, value):
+        return False
+    state.record(
+        30,
+        "created partition's UUID is malformed",
+        "FAIL",
+        f"the HMC gave partition {lpar_name!r} the UUID {value!r}, which is not a "
+        "UUID; the arm sends no further slot assignment, and cleanup removes the "
+        "partition only if it carries this run's marker",
+    )
+    return True
 
 
 async def _created_despite_failure(
@@ -1065,9 +1102,9 @@ async def _created_despite_failure(
     Absence is confirmed by HSCL8012 (see `partition_not_found`), or by a readback
     that answered with something other than this run's marker. Any other failed
     read, an empty description (a partition whose ownership stamp never landed)
-    or a malformed UUID leaves it unconfirmed. HSCL8012 is the best available
-    evidence rather than proof: IBM documents a stale HMC inventory as one of its
-    causes.
+    or a malformed UUID leaves it unconfirmed; the last has its own value, because
+    the marker was read. HSCL8012 is the best available evidence rather than proof:
+    IBM documents a stale HMC inventory as one of its causes.
 
     A create still in flight, or an SSH view lagging the REST create, can
     answer HSCL8012 for a partition that then appears, so the first HSCL8012
@@ -1096,7 +1133,7 @@ async def _created_despite_failure(
     quoted = _QUOTED_IDENTITY.search(data)
     if quoted is None:
         return ""
-    return quoted[1] if is_uuid(quoted[1]) else _Absence.UNCONFIRMED
+    return quoted[1] if is_uuid(quoted[1]) else _Absence.MALFORMED_UUID
 
 
 async def name_absent(
@@ -1152,9 +1189,10 @@ async def _probe_create_time_assignment(
 ) -> bool:
     """Exercise create-time dedicated assignment, then remove the probe partition.
 
-    Returns False only when a probe partition is known to exist and its cleanup
-    did not complete; the fixture must not be created then, because the fixture's
-    assign would ask for a slot another profile may still list. A failed create
+    Returns False when a probe partition is known to exist and its cleanup did
+    not complete; the fixture must not be created then, because the fixture's
+    assign would ask for a slot another profile may still list. Returns False too
+    when the probe's UUID is malformed, even if it was removed. A failed create
     whose partition cannot be confirmed either way returns True with a recovery
     row: the fixture's own assign then refuses a slot another profile lists.
     That probe is not retried at final cleanup, and its row says so; the
@@ -1176,6 +1214,7 @@ async def _probe_create_time_assignment(
             ]
         },
     )
+    malformed = False
     record_status, reason = judge_create_result(st, data)
     state.record(
         30,
@@ -1186,10 +1225,12 @@ async def _probe_create_time_assignment(
     )
     if st == "PASS":
         fixture.probe_created = True
-        if isinstance(data, dict) and isinstance(data.get("lpar"), dict):
-            fixture.probe_lpar_uuid = data["lpar"].get("UUID") or data["lpar"].get(
-                "uuid"
-            )
+        reply_uuid, _ = _fixture_creation_identity(data, None)
+        malformed = _refuse_malformed_uuid(state, fixture.probe_lpar_name, reply_uuid)
+        # Cleanup deletes by this UUID without comparing it to the marked partition,
+        # so one found in a reply's text is only checked, not kept.
+        if isinstance(data, dict) and not malformed:
+            fixture.probe_lpar_uuid = reply_uuid
     else:
         # A lost response is not a refusal: read back before believing
         # nothing was created.
@@ -1198,21 +1239,19 @@ async def _probe_create_time_assignment(
         )
         if probe_uuid is _Absence.CONFIRMED:
             return True
-        if probe_uuid is _Absence.UNCONFIRMED:
+        if isinstance(probe_uuid, _Absence):
             state.record(
                 30,
                 "create-time probe partition not confirmed absent",
                 "FAIL",
                 "MANUAL RECOVERY REQUIRED (check): the create-time probe reported "
-                f"{st} and no partition {fixture.probe_lpar_name!r} carrying this "
-                f"run's marker {fixture.run_marker!r} could be confirmed on "
-                f"{arm.system_name!r}. A lost response may still have created it "
-                f"holding slot {fixture.drc_index!r}; if it exists with that marker, "
-                "remove the slot from its profile and then delete it. This run "
-                "will not retry cleanup of it: it could not confirm the partition "
-                "is this run's.",
+                f"{st} and "
+                f"{_unconfirmed_partition(probe_uuid, fixture, fixture.probe_lpar_name)}"
+                f". It may hold slot {fixture.drc_index!r}; if it exists with that "
+                "marker, remove the slot from its profile and then delete it. This "
+                "run will not retry cleanup of it.",
             )
-            return True
+            return probe_uuid is _Absence.UNCONFIRMED
         fixture.probe_created = True
         fixture.probe_lpar_uuid = probe_uuid or None
         state.record(
@@ -1252,7 +1291,7 @@ async def _probe_create_time_assignment(
     )
     if cleaned:
         fixture.probe_created = False
-    return cleaned
+    return cleaned and not malformed
 
 
 async def create_dedicated_fixture(
@@ -1273,9 +1312,9 @@ async def create_dedicated_fixture(
         state.skip(
             30,
             "dedicated fixture create",
-            "the create-time probe partition could not be cleaned up, so the "
-            "slot may still be listed by it — the fixture is not created and "
-            "the slot is not assigned again; cleanup retries the probe",
+            "the create-time probe partition could not be cleaned up or its UUID "
+            "is malformed — see its row; the fixture is not created and the slot "
+            "is not assigned again",
         )
         return False
     return await create_fixture_partition(client, state, fixture)
@@ -1286,7 +1325,8 @@ def _fixture_creation_identity(
 ) -> tuple[str | None, Any]:
     """Read identity claims from a structured result or its text representation.
 
-    These claims do not replace the lifecycle's authoritative ownership checks.
+    These claims do not replace the lifecycle's authoritative ownership checks,
+    and the caller refuses a malformed UUID.
     Preserve a previously captured UUID when text carries no new identity.
     """
     lpar_uuid = current_uuid
@@ -1294,12 +1334,12 @@ def _fixture_creation_identity(
     if isinstance(data, dict):
         body = data.get("lpar")
         if isinstance(body, dict):
-            lpar_uuid = body.get("UUID") or body.get("uuid")
+            lpar_uuid = body.get("UUID") or body.get("uuid") or None
         stamped = data.get("ownership_stamped")
     elif isinstance(data, str):
         quoted = _QUOTED_IDENTITY.search(data)
-        if quoted and is_uuid(quoted[1]) and not lpar_uuid:
-            lpar_uuid = quoted[1]
+        if quoted and not lpar_uuid:
+            lpar_uuid = quoted[1] or None
         if "ownership_stamped=True" in data:
             stamped = True
         elif "ownership_stamped=False" in data:
@@ -1349,15 +1389,14 @@ async def create_fixture_partition(
         stray_uuid = await _created_despite_failure(
             client, state, fixture, fixture.lpar_name
         )
-        if stray_uuid is _Absence.UNCONFIRMED:
+        if isinstance(stray_uuid, _Absence) and stray_uuid is not _Absence.CONFIRMED:
             state.record(
                 30,
                 "fixture partition not confirmed absent",
                 "FAIL",
                 "MANUAL RECOVERY REQUIRED (check): the fixture create reported "
-                f"{st} and no partition {fixture.lpar_name!r} carrying this run's "
-                f"marker {fixture.run_marker!r} could be confirmed on "
-                f"{arm.system_name!r}. A lost response may still have created it; "
+                f"{st} and "
+                f"{_unconfirmed_partition(stray_uuid, fixture, fixture.lpar_name)}; "
                 "if it exists with that marker, delete it.",
             )
             state.skip(
@@ -1412,6 +1451,10 @@ async def create_fixture_partition(
             f"ownership_stamped={stamped!r} (parsed from response text)",
         )
 
+    if _refuse_malformed_uuid(state, fixture.lpar_name, fixture.lpar_uuid):
+        fixture.lpar_uuid = None
+        return False
+
     if stamped is not True:
         # When stamped is None the live runner did not parse the response as a
         # dict (firmware returned a non-JSON body). Fall back to reading the
@@ -1462,7 +1505,10 @@ async def create_fixture_partition(
             system_name_or_uuid=arm.system_name,
         )
         if st_get == "PASS" and isinstance(data_get, dict):
-            fixture.lpar_uuid = data_get.get("UUID") or data_get.get("uuid")
+            fixture.lpar_uuid = data_get.get("UUID") or data_get.get("uuid") or None
+        if _refuse_malformed_uuid(state, fixture.lpar_name, fixture.lpar_uuid):
+            fixture.lpar_uuid = None
+            return False
 
     if not fixture.lpar_uuid:
         state.skip(
@@ -1908,7 +1954,7 @@ async def cleanup_dedicated(
             "FAIL",
             f"MANUAL RECOVERY REQUIRED: fixture {fixture.lpar_name!r} on "
             f"{arm.system_name!r} still exists and must be deleted by hand. "
-            f"Its slot assignment was already removed. Error: {str(data)[:400]}",
+            f"This run left no slot assigned to it. Error: {str(data)[:400]}",
         )
     return st
 
