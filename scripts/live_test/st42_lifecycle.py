@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
+from hmcpctl._resource_uuid import resource_uuid_key
+
 from . import evidence, private_files, st42_connection, st42_history, st42_output
 from . import st42_reservation as custody
 from .arms.released_volume_group import run_released_volume_group
@@ -141,7 +143,8 @@ async def recover(path, document, config):
                     or custody.digest(asdict(snapshot)) != row["baseline"]
                     or list(snapshot.native_ids) != row["group"]["native_ids"]
                     or list(snapshot.native_ids) != row["native_ids"]
-                    or row["group"]["uuid"] in snapshot.groups.values()
+                    or resource_uuid_key(row["group"]["uuid"])
+                    in snapshot.groups.values()
                 ):
                     raise ValueError(
                         "ST42 independent disk and group inventories differ from the reserved baseline"

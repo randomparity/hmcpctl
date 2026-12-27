@@ -18,6 +18,7 @@ from hmcpctl.client.core import HMCError, HMCTransportError
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.partition_profile import UOM
 from hmcpctl.ssh.transport import HMCCLIError
+from hmcpctl.xmlutil import parse_feed
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test import packets
@@ -27,6 +28,7 @@ from live_test.arms import vios_ame_source as source
 SYS = "00000000-0000-4000-8000-000000000001"
 V0 = "00000000-0000-4000-8000-000000000002"
 BASE = "https://hmc.test:443/rest/api/uom"
+LETTERED = "abcdef01-0000-4000-8000-"
 
 
 def packet(tmp_path):
@@ -117,6 +119,11 @@ class Wire:
         self.envelope_fault = None
         self.collection_hits = {}
         self.injected = 0
+        self.prefix = "00000000-0000-4000-8000-"
+
+    def listed(self, identity):
+        """The spelling the HMC gives in its Atom identities; links stay lowercase."""
+        return identity.upper() if self.prefix == LETTERED else identity
 
     def profile_ids(self, identity):
         return [
@@ -185,7 +192,7 @@ class Wire:
         )
         if self.fault == "foreign-drift" and self.creates and identity == V0:
             body = body.replace("<DesiredMemory>2048", "<DesiredMemory>4096")
-        return entry("VirtualIOServer", identity, body)
+        return entry("VirtualIOServer", self.listed(identity), body)
 
     def system(self):
         body = (
@@ -219,9 +226,9 @@ class Wire:
                 raise httpx.ReadTimeout("synthetic unknown logout", request=request)
             return httpx.Response(204)
         if request.method == "DELETE":
-            identity = path.rsplit("/", 1)[-1]
+            self.deletes.append(path.rsplit("/", 1)[-1])
+            identity = self.deletes[-1].lower()
             assert identity != V0 and identity in self.nodes
-            self.deletes.append(identity)
             del self.nodes[identity]
             if self.fault == "delete-unknown":
                 raise httpx.ReadTimeout("synthetic unknown delete", request=request)
@@ -252,7 +259,7 @@ class Wire:
             return httpx.Response(200, text="not activated")
         else:
             bits = path.split("/")
-            identity = bits[5]
+            identity = bits[5].lower()
             if len(bits) == 6:
                 body = self.vios(identity)
             elif len(bits) == 7:
@@ -381,7 +388,7 @@ class Wire:
             assert pairs["mem_mode"] == "ded" and pairs["lpar_env"] == "vioserver"
             if self.fault == "refusal":
                 raise HMCCLIError("native refusal", remote_refusal_code="HSCL1234")
-            identity = f"00000000-0000-4000-8000-{self.creates + 2:012x}"
+            identity = f"{self.prefix}{self.creates + 2:012x}"
             self.nodes[identity] = {
                 "name": pairs["name"],
                 "description": pairs["description"],
@@ -1682,3 +1689,63 @@ async def test_unusable_system_evidence_refuses_creation(
     assert wire.creates == 0 and wire.deletes == []
     assert all(method == "GET" for method, _url in wire.http)
     assert all(command.startswith("lscomgmt") for command in wire.commands)
+
+
+def test_packet_requires_the_canonical_system_uuid(tmp_path):
+    p = packet(tmp_path)
+    p["system"]["uuid"] = LETTERED + "0" * 12
+    source.validate_packet(p)
+    p["system"]["uuid"] = p["system"]["uuid"].upper()
+    with pytest.raises(source.Held, match="must be canonical"):
+        source.validate_packet(p)
+
+
+@pytest.mark.asyncio
+async def test_vios_listed_in_another_letter_case_is_still_the_run_s_own(rig):
+    """The digest was computed by the code before #2549."""
+    p, wire, hmc, _output, _before = rig
+    wire.prefix = LETTERED
+    result = await run_capture(rig)
+    own = [LETTERED + f"{n:012x}" for n in (3, 4)]
+    assert wire.deletes == [identity.upper() for identity in own]
+    assert [case["uuid"] for case in result["cases"]] == own
+    stable = [snapshot["stable"] for snapshot in result["snapshots"]]
+    assert (
+        packets.digest(stable)
+        == "783236a2580b0ad9382d92c3d058bffad31296afcc45a0d5dc712b2e9f37cdae"  # pragma: allowlist secret -- digest
+    )
+    for saved, complete in (
+        (own[0], True),
+        (own[0].upper(), True),
+        (own[1], False),
+        (own[0][:-1], False),
+        (None, False),
+    ):
+        result["cases"][0]["uuid"] = saved
+        assert source._history_complete(p, result, hmc.packet_sha) is complete
+
+
+def test_system_and_profile_owner_ignore_only_uuid_letter_case(tmp_path):
+    p = packet(tmp_path)
+    observed = parse_feed(Wire(p).system())[0]
+    uid, other = LETTERED + "0" * 12, LETTERED + "1" * 12
+    observed["UUID"] = uid
+    p["system"]["uuid"] = uid.upper()
+    assert support._system(observed, p)["uuid"] == uid
+    for wrong in (other, uid[:-1], None):
+        p["system"]["uuid"] = wrong
+        with pytest.raises(support.Held):
+            support._system(observed, p)
+
+    hmc = Mock()
+    hmc.config.host, hmc.config.port = "hmc.test", 443
+
+    def links(owner):
+        href = f"{BASE}/VirtualIOServer/{owner}/LogicalPartitionProfile/{V0}"
+        resource = {"PartitionProfiles": {"link": [{"href": href}]}}
+        return support._profile_links(resource, hmc, uid)
+
+    assert links(uid.upper()) == {V0}
+    for owner in (other, uid[:-1], ""):
+        with pytest.raises(support.Held):
+            links(owner)

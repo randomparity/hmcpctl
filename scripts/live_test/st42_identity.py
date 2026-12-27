@@ -160,20 +160,19 @@ def _cli_vios(text):
             raise ValueError("ST42 CLI partition inventory is incomplete")
         name, number, kind, uid = fields
         number = partition_id(number)
-        uid = uid.lower()
         if (
             not name
             or not is_uuid(uid)
             or name in names
             or number in numbers
-            or uid in ids
+            or (key := resource_uuid_key(uid)) in ids
         ):
             raise ValueError("ST42 CLI partition identity is ambiguous")
         names.add(name)
         numbers.add(number)
-        ids.add(uid)
+        ids.add(key)
         if kind == "vioserver":
-            peers[uid] = (name, number)
+            peers[key] = (name, number)
     return peers
 
 
@@ -259,13 +258,14 @@ class Snapshot:
 def _group_inventory(entries, release, native_ids, group):
     groups, assignments, owners, selected = {}, {}, [], None
     neighbors = []
+    pinned = None if group is None else resource_uuid_key(group.uuid)
     for entry in entries:
         uid = entry_identity(entry, "VolumeGroup")
         state = volume_group_state(entry, uid, "ST42 group inventory")
         if state.name in groups or uid in groups.values():
             raise ValueError("ST42 local group inventory is ambiguous")
         groups[state.name] = uid
-        if group and uid == group.uuid:
+        if group and uid == pinned:
             selected = group.verify(entry)
         for alias, identities in state.pv_identities.items():
             if alias in assignments:
@@ -284,7 +284,7 @@ def _group_inventory(entries, release, native_ids, group):
             raise ValueError(
                 "ST42 native disk already has a group owner or scratch name is occupied"
             )
-    elif owners != [group.uuid] or groups.get(release.group) != group.uuid:
+    elif owners != [pinned] or groups.get(release.group) != pinned:
         raise ValueError("ST42 released disk lacks its single pinned native owner")
     if selected is not None:
         volume_group_lifecycle._check_other_backings(

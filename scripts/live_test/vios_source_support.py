@@ -403,8 +403,9 @@ def _numbers(resource: dict, container: str, fields: tuple[str, ...]) -> dict:
 
 def _system(entry: object, p: dict) -> dict:
     identity, resource = _entry(entry, "ManagedSystem")
+    selected = _uuid(p["system"]["uuid"])
     if (
-        identity != p["system"]["uuid"]
+        identity != selected
         or leaf_text(resource.get("SystemName")) != p["system"]["name"]
     ):
         raise Held("selected system identity differs")
@@ -533,11 +534,12 @@ def _profile_links(resource: dict, hmc: CountedHMC, parent: str) -> set[str]:
             or len(bits) != 8
             or bits[1:4] != ["rest", "api", "uom"]
             or bits[4] != "VirtualIOServer"
-            or _uuid(bits[5]) != parent
             or bits[6] != "LogicalPartitionProfile"
         ):
             raise Held("foreign profile link")
-        identity = _uuid(bits[7])
+        owner, identity = _uuid(bits[5]), _uuid(bits[7])
+        if owner != parent:
+            raise Held("foreign profile link")
         if identity in identities:
             raise Held("duplicate profile association")
         identities.add(identity)
