@@ -196,8 +196,8 @@ def boot(monkeypatch: pytest.MonkeyPatch, creation_mock) -> Boot:
     def bound_body(system: str, request: Any, *, wait_seconds: int = 0) -> Any:
         return body(system, request, lambda _c, _host: hmc, wait_seconds=wait_seconds)
 
-    def bound_classifiers(request: Any) -> Any:
-        return classifiers(request, lambda _c, _host: hmc)
+    def bound_classifiers(request: Any, **options: Any) -> Any:
+        return classifiers(request, lambda _c, _host: hmc, **options)
 
     monkeypatch.setattr(provision_tool, "provision_body", bound_body)
     monkeypatch.setattr(provision_tool, "provision_classifiers", bound_classifiers)

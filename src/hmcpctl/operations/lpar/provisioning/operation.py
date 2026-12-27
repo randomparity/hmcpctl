@@ -215,6 +215,12 @@ _LOOK_FIRST = (
     "the partition may still appear. Look for it on the HMC before provisioning again "
     "or resuming"
 )
+_CONFIRM_ABSENT = (
+    "the outcome of the create is unknown and no partition of this name is listed; it may "
+    "still appear. On the HMC, check that the managed system has no partition of this name "
+    "and that no create is still running. Then resume with confirm_partition_absent=true "
+    "(CLI: --confirm-partition-absent), or abandon"
+)
 _BUILD_INTERRUPTED = (
     "the build entry's run was interrupted and its result is unrecorded; hmcpctl "
     "does not run it twice: abandon, decommission the partition, remove any ISO it "
@@ -2100,9 +2106,16 @@ def _confirmed_disk(
 
 
 def provision_classifiers(
-    request: ProvisionRequest, client_factory: ClientFactory = open_client
+    request: ProvisionRequest,
+    client_factory: ClientFactory = open_client,
+    *,
+    partition_absent: bool = False,
 ) -> Mapping[str, engine.Classifier]:
-    """The live checks for provision's effects (ADR 0313 Decision 3)."""
+    """The live checks for provision's effects (ADR 0313 Decision 3).
+
+    *partition_absent* is the caller's statement, for this call only, that an open
+    create left no partition (ADR 0559).
+    """
 
     async def create(ctx: OperationContext, effect: EffectRecord) -> Classification:
         async with client_factory(ctx.connection, ctx.host) as hmc:
@@ -2114,7 +2127,9 @@ def provision_classifiers(
                 return Classification("needs_attention")
             found = _named(await hmc.list_logical_partitions(system_uuid), request.name)
             if not found:
-                return Classification("not_applied")
+                if not partition_absent:
+                    return Classification("needs_attention", reason=_CONFIRM_ABSENT)
+                return Classification("not_applied", this_run_only=True)
             if len(found) > 1:
                 return Classification(
                     "needs_attention", reason="several partitions match"
