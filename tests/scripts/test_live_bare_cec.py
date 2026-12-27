@@ -729,6 +729,22 @@ def test_a_never_confirmed_fixture_goes_to_the_shared_guards(schemas):
     assert any(row["subtask"] == 34 for row in state.results)
 
 
+def test_a_malformed_fixture_uuid_stops_before_the_assignment(schemas):
+    """The shared create refuses it, and the shared guards remove the partition."""
+    world, state = World(), _state(schemas)
+    world.overrides["hmc_create_lpar"] = lambda kwargs: {
+        **world._hmc_create_lpar(kwargs),
+        "lpar": {"UUID": "abcdef00"},
+    }
+
+    _run(world, state)
+
+    assert "hmc_assign_dedicated_pcie_slot" not in world.tools()
+    assert "hmc_power_on_lpar" not in world.tools()
+    (delete,) = world.calls_to("hmc_delete_lpar")
+    assert delete["lpar_name_or_uuid"] == world.name
+
+
 def test_an_empty_refcode_read_is_not_promoted(schemas):
     """A partition with no reference codes reads [], so [] proves nothing."""
     world, state = World(), _state(schemas)
