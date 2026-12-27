@@ -61,7 +61,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -677,8 +676,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.dlpar_sha256 is not None:
         if args.output or args.packet_sha256 or not args.dlpar_sha256:
             parser.error("supply only --results and --dlpar-sha256 for ST39")
+        from live_test.st42_history import read_result
+
         try:
-            guest = json.loads(args.results.read_text(encoding="utf-8"))
+            guest = read_result(args.results)
             if isinstance(guest, dict) and procedures.report_rows(guest):
                 raise ValueError("A results row is unread")
             asyncio.run(
