@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import asyncssh
 import httpx
@@ -30,7 +30,8 @@ from conftest import (
     mock_system_summary,
 )
 
-from hmcpctl.documents.lpar import LparResources
+from hmcpctl.config import HMCConfig
+from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.lpar_io import LparPhysicalIO, SriovLogicalPortAssignment
 from hmcpctl.errors import HMCTLSFingerprintError, HMCTransportError
 from hmcpctl.jobs import JobOutcome, PollSchedule, PowerOnActivation
@@ -50,7 +51,7 @@ from hmcpctl.operations.lpar.assignments import (
     LparPcieAssignments,
     WorkflowStep,
 )
-from hmcpctl.operations.lpar.creation.core import LparCreationResult
+from hmcpctl.operations.lpar.creation.core import CreateAttempt, LparCreationResult
 from hmcpctl.operations.lpar.plan import (
     PlanAdapters,
     PlanRequest,
@@ -75,7 +76,7 @@ from hmcpctl.operations.lpar.provisioning.core import (
 )
 from hmcpctl.server_tools.lpar.provision import delegated_tools, provision_handler
 from hmcpctl.ssh.affinity import MinimumAffinityPolicy
-from hmcpctl.ssh.lpar import CreateSubmissionError
+from hmcpctl.ssh.lpar import CreateSubmissionError, create_lpar_via_cli
 from hmcpctl.ssh.transport import HMCCLIError
 from hmcpctl.tool_catalog import TOOL_SECURITY
 
@@ -2120,6 +2121,13 @@ def _error_response(status: int, message: str) -> httpx.Response:
     )
 
 
+def _undecodable(charset: str) -> httpx.Response:
+    """A successful reply that its *charset* parameter makes impossible to decode."""
+    return httpx.Response(
+        200, content=b"<a/>", headers={"content-type": f"text/xml; {charset}"}
+    )
+
+
 def _process_error(status: int | None, signal=None) -> asyncssh.ProcessError:
     return asyncssh.ProcessError(
         None, "mksyscfg", None, status, signal, status, "", "HSCL1234 failed"
@@ -2207,6 +2215,11 @@ _UNKNOWN = [
     pytest.param({"rest": httpx.Response(503)}, id="http-503"),
     pytest.param({"rest": httpx.Response(200, text="<cut")}, id="unreadable-reply"),
     pytest.param({"rest": httpx.Response(201)}, id="empty-reply"),
+    pytest.param({"rest": _undecodable("charset=idna")}, id="undecodable-body"),
+    # The codec lookup of a name with a NUL raises a plain ValueError.
+    pytest.param(
+        {"rest": _undecodable("charset*=us-ascii''a%00b")}, id="undecodable-charset"
+    ),
     pytest.param({"run": TimeoutError()}, id="cli-timeout"),
     pytest.param({"run": asyncssh.ConnectionLost("lost")}, id="cli-lost"),
     pytest.param({"run": SimpleNamespace(exit_status=None)}, id="cli-no-status"),
@@ -2282,6 +2295,46 @@ def test_a_submission_error_without_a_cause_stays_uncertain(monkeypatch, mock_hm
     operation = _failed_create(monkeypatch, mock_hmc)
 
     assert _create_status(operation) == [("create", "uncertain")]
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{"affinity_group_id": 1}, {"hardware_mem_encryption": True}],
+    ids=["affinity-group", "hardware-memory"],
+)
+def test_a_native_create_that_hides_its_cause_may_exist(monkeypatch, native):
+    monkeypatch.setattr(
+        "hmcpctl.ssh.lpar.run_hmc_command",
+        AsyncMock(side_effect=HMCCLIError("timed out")),
+    )
+    config = HMCConfig.from_mapping({"host": "hmc.test", "user": "test"})
+    attempt = CreateAttempt()
+
+    async def create():
+        with attempt.sending():
+            await create_lpar_via_cli(
+                config, "sys1", PartitionCreationSpec("web01", **native)
+            )
+
+    with pytest.raises(CreateSubmissionError) as raised:
+        asyncio.run(create())
+
+    assert raised.value.__cause__ is None
+    assert attempt.may_exist is True
+
+
+def test_a_value_error_from_the_send_is_not_applied(monkeypatch, mock_hmc):
+    """The SSH transport refuses changed connection settings before it connects."""
+    monkeypatch.setattr(
+        "hmcpctl.ssh.transport._direct.connection_overrides",
+        Mock(side_effect=ValueError("The served SSH destination changed")),
+    )
+
+    operation = _failed_create(monkeypatch, mock_hmc)
+
+    assert operation.outcome == "failed"
+    assert _create_status(operation) == [("create", "not_applied")]
+    assert "(ValueError)" in operation.warnings[0]
 
 
 def test_a_failed_read_before_the_create_is_not_applied(monkeypatch, mock_hmc):

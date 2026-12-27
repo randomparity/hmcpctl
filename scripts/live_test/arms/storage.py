@@ -19,7 +19,7 @@ from hmcpctl.documents.native_records import build_filter
 from hmcpctl.ssh.commands import HMC_NO_RESULTS
 
 from ..observation import Assertion, CallFailure
-from ..results import entries
+from ..results import entries, field, same_resource
 from ..results import resource as get_resource
 
 if TYPE_CHECKING:
@@ -339,11 +339,7 @@ async def _verify_pool_read(
             client, "hmc_get_shared_storage_pool", ssp_uuid=listed
         )
         state.record(3, "hmc_get_shared_storage_pool (listed pool)", st, data)
-        listed_returned = (
-            st == "PASS"
-            and isinstance(data, Mapping)
-            and str(data.get("UUID", "")).casefold() == listed.casefold()
-        )
+        listed_returned = st == "PASS" and same_resource(field(data, "UUID"), listed)
     state.record_verified(
         3,
         "hmc_get_shared_storage_pool",

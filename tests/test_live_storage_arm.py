@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import sys
 from contextlib import nullcontext
@@ -32,8 +33,9 @@ CLIENT = f"{LPAR},{LPAR_UUID.lower()},Not Activated,1"
 SYSTEM_UUID = "00000000-0000-4000-8000-000000000001"
 VIOS = "0000BBBB-0000-4000-8000-000000000002"
 VIOS_ID = 1
-ROOTVG = "vg-root-uuid"
-CONFIGURED_VG = "vg-cfg-uuid"
+ROOTVG = "0000BBBB-0000-4000-8000-000000000001"
+CONFIGURED_VG = "0000BBBB-0000-4000-8000-000000000002"
+POOL_UUID = "0000CCCC-0000-4000-8000-000000000001"
 OTHER_CLIENT = "0000cccc-0000-4000-8000-000000000004"
 OPERATOR_DISK = ("vhost0/vtscsi0", LPAR_UUID, "VirtualDisk", "op-disk")
 VIOS_ROWS = {"3,sys-A-lp3,2"}
@@ -295,6 +297,16 @@ def _observations(state) -> dict[str, list[dict[str, Any]]]:
     for row in state.observations:
         seen.setdefault(row["operation"], []).append(row["observation"])
     return seen
+
+
+def _change_replies(monkeypatch, hmc, change) -> None:
+    """Let *change* rewrite the data of each reply."""
+
+    async def call(_state, client, tool, **kwargs):
+        status, data = await hmc.call(client, tool, **kwargs)
+        return status, change(tool, data)
+
+    monkeypatch.setattr(runner.RunState, "call", call)
 
 
 def _held(state, operation: str) -> list[str]:
@@ -676,6 +688,10 @@ UNSAFE = {
         "baseline volumes",
     ),
     "group replaced": (lambda h: setattr(h, "vg_uuid", ROOTVG), "another UUID"),
+    "group without a UUID": (
+        lambda h: setattr(h, "vg_uuid", "vg-cfg"),
+        "cannot read the free space",
+    ),
     "too little space": (lambda h: setattr(h, "free_mib", 512), "MiB free"),
     "refused mapping read": (
         lambda h: setattr(h, "read_error", HMCError("conflict")),
@@ -969,13 +985,13 @@ async def test_quoted_mapped_disk_refusal_fails(arm, diagnostic):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("target", [LPAR_UUID, "unrelated"])
+@pytest.mark.parametrize("target", [LPAR_UUID, LPAR_UUID.lower(), SYSTEM_UUID])
 async def test_mapped_disk_guard_must_name_the_mapped_partition(arm, target):
     state, hmc = arm
     hmc.guard_lpar = f"https://hmc.example.test/rest/api/uom/LogicalPartition/{target}"
     await _run(state, 0, 40)
     assert ("refused-while-mapped" in _held(state, "storage.delete_disk")) == (
-        target == LPAR_UUID
+        target != SYSTEM_UUID
     )
 
 
@@ -1604,6 +1620,35 @@ async def test_a_clean_run_accepts_both_refusal_forms(arm, target):
 
 
 @pytest.mark.asyncio
+async def test_a_clean_run_accepts_uuids_in_changing_letter_case(arm, monkeypatch):
+    state, hmc = arm
+    before = hmc.snapshot()
+    spelling = itertools.cycle([str.upper, str.lower])
+
+    def respell(tool, data):
+        if tool == "hmc_list_volume_groups":
+            spell = next(spelling)
+            return [{**group, "uuid": spell(group["uuid"])} for group in data]
+        if tool == "hmc_list_storage_mappings":
+            return [
+                row | {"lpar_uuid": row["lpar_uuid"].lower()}
+                if row["id"] == "vhost1/vtscsi1"
+                else row
+                for row in data
+            ]
+        return data
+
+    _change_replies(monkeypatch, hmc, respell)
+
+    await _run(state, 0, 40)
+
+    assert hmc.snapshot() == before
+    assert storage_lifecycle.disk_lifecycle_complete(
+        state.results, state.artifacts.storage_disk_name
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_partial_attach_is_cleaned_up_from_the_listings(arm):
     """The attach tool reports a failed map step as `error`, not as a failure."""
     state, hmc = arm
@@ -1644,7 +1689,7 @@ async def test_st3_compares_the_groups_with_the_vios_own_listing(arm):
 async def test_st3_promotes_listed_clusters_and_reads_back_a_listed_pool(arm):
     state, hmc = arm
     hmc.clusters = [{"UUID": "c-1", "Resource": {"ClusterName": "cluster-A"}}]
-    hmc.pools = [{"UUID": "p-1", "Resource": {"StoragePoolName": "pool-A"}}]
+    hmc.pools = [{"UUID": POOL_UUID, "Resource": {"StoragePoolName": "pool-A"}}]
 
     await _run(state, 0, 3)
 
@@ -1654,6 +1699,31 @@ async def test_st3_promotes_listed_clusters_and_reads_back_a_listed_pool(arm):
         "absent-pool-not-returned",
         "listed-pool-returned",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("returned", "same"), [(POOL_UUID.lower(), True), (ROOTVG, False), (None, False)]
+)
+async def test_st3_matches_the_listed_pool_in_any_letter_case(
+    arm, monkeypatch, returned, same
+):
+    state, hmc = arm
+    hmc.pools = [{"UUID": POOL_UUID, "Resource": {"StoragePoolName": "pool-A"}}]
+    _change_replies(
+        monkeypatch,
+        hmc,
+        lambda tool, data: (
+            {**data, "UUID": returned}
+            if tool == "hmc_get_shared_storage_pool" and data
+            else data
+        ),
+    )
+
+    await _run(state, 0, 3)
+
+    held = _held(state, "cluster.get_pool")
+    assert ("listed-pool-returned" in held) == same
 
 
 @pytest.mark.asyncio

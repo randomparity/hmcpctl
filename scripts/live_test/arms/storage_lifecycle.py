@@ -36,7 +36,7 @@ from hmcpctl.errors import HMCError
 
 from .. import network_mappings
 from ..observation import Assertion, CallFailure
-from ..results import field
+from ..results import field, same_resource
 from .lpar import _discover_system_uuid
 from .storage import (
     adapter_rows,
@@ -277,8 +277,7 @@ def applied_client(listing: object, name: str, uuid: str) -> bool:
     return (
         len(fields) == 4
         and fields[0] == name
-        and is_uuid(fields[1])
-        and fields[1].lower() == uuid.lower()
+        and same_resource(fields[1], uuid)
         and fields[2:] == ["Not Activated", "1"]
     )
 
@@ -331,7 +330,8 @@ class _Scenario:
         if group is None:
             return None
         self.vg = group.uuid
-        return group.free_space_mib
+        # Without a UUID the group cannot be recognized again, so nothing may start.
+        return group.free_space_mib if is_uuid(group.uuid) else None
 
     async def read_listing(self) -> tuple[str, Any]:
         return await self.state.call(
@@ -405,7 +405,10 @@ class _Scenario:
 
         No row, like `inventory`. False when a read fails or is incomplete.
         """
-        if self.vg != baseline.vg or await self.inventory() != baseline.inventory:
+        if (
+            not same_resource(self.vg, baseline.vg)
+            or await self.inventory() != baseline.inventory
+        ):
             return False
         _, listing = await self.read_listing()
         names, complete = _selected_volumes(
@@ -426,7 +429,7 @@ class _Scenario:
                 f"{free} MiB free in the volume group < {DISK_SIZE_MIB} MiB (gap)"
             )
             return None
-        if resolved not in (None, self.vg):
+        if resolved is not None and not same_resource(resolved, self.vg):
             self.skip("the configured volume group now has another UUID")
             return None
         volumes, complete = _selected_volumes(
@@ -444,8 +447,10 @@ class _Scenario:
                 "found, for example a mapping open to any client"
             )
             return None
+        # Cycles compare whole baselines, so the group is kept as a key.
+        vg = resource_uuid_key(self.vg)
         baseline = _Baseline(
-            self.vg, free, frozenset(volumes), mappings, adapters, inventory
+            vg, free, frozenset(volumes), mappings, adapters, inventory
         )
         if not baseline.agrees(self.lpar_uuid, self.config.lp3_name):
             self.skip("the baseline mappings and vSCSI adapters do not agree")
@@ -458,8 +463,7 @@ class _Scenario:
         return [row for row in mappings if row[3] == name]
 
     def names_partition(self, row: tuple[object, ...]) -> bool:
-        lpar = row[1]
-        return isinstance(lpar, str) and lpar.casefold() == self.lpar_uuid.casefold()
+        return same_resource(row[1], self.lpar_uuid)
 
     async def require_applied(self) -> None:
         """A rejected mapping can leave a VIOS adapter even when the disk is removed."""
@@ -673,7 +677,9 @@ class _Lifecycle(_Scenario):
         free = await self.free_mib("post-create")
         created = (
             st == "PASS",
-            after is not None and self.name in after and self.vg == baseline.vg,
+            after is not None
+            and self.name in after
+            and same_resource(self.vg, baseline.vg),
             free is not None and baseline.free_mib - free == DISK_SIZE_MIB,
             after is not None and baseline.volumes <= after,
         )

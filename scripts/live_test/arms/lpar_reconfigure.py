@@ -37,7 +37,7 @@ from hmcpctl.ssh.commands import HMC_NO_RESULTS
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, judge_create_result
-from ..results import entries, resource
+from ..results import entries, resource, same_resource
 from ..results import field as result_field
 from . import storage_lifecycle
 from .lpar_config import (
@@ -190,8 +190,7 @@ async def _disk_mappings(
 async def _mapped_here(client: Client, state: RunState, run: _Run, disk: _Disk) -> bool:
     found = await _disk_mappings(client, state, run, disk)
     return bool(found) and all(
-        str(entry.get("lpar_uuid") or "").lower() == (run.uuid or "").lower()
-        for entry in found
+        same_resource(entry.get("lpar_uuid"), run.uuid) for entry in found
     )
 
 

@@ -2023,6 +2023,73 @@ def test_wrong_preview_adapter_identity_retains_decommission_resources(
     assert not world.calls_to("hmc_delete_virtual_disk")
 
 
+@pytest.mark.parametrize("vios", [VIOS_UUID.lower(), OTHER_UUID, "", None])
+def test_preview_mappings_must_be_on_the_runs_vios(schemas, vios):
+    world = World()
+
+    def change(kwargs, real):
+        data = real(kwargs)
+        if kwargs["dry_run"]:
+            for mapping in data["steps"][1]["result"]["mappings"]:
+                mapping["vios_uuid"] = vios
+        return data
+
+    _wrap(world, "hmc_decommission_lpar", change)
+    state = _run(schemas, world)
+    sent = [k for k in world.calls_to("hmc_decommission_lpar") if not k["dry_run"]]
+    assert bool(sent) == (vios == VIOS_UUID.lower())
+    assert ("dry-run-inventoried" in _held(state, "lpar.decommission")) == bool(sent)
+
+
+def test_preview_refuses_one_mapping_listed_in_two_letter_cases():
+    mappings = [
+        {"vios_uuid": uuid, "mapping_id": "vhost1/vtscsi1"}
+        for uuid in (VIOS_UUID, VIOS_UUID.lower())
+    ]
+    step = {"step": "detach_storage_mappings", "result": {"mappings": mappings}}
+    assert lpar_power._dry_run_mapping_ids({"steps": [step]}, VIOS_UUID) is None
+
+
+def test_the_runs_mapping_is_followed_in_any_letter_case(schemas):
+    world = World()
+
+    def lowercase(kwargs, real):
+        return [row | {"lpar_uuid": row["lpar_uuid"].lower()} for row in real(kwargs)]
+
+    def lowercase_links(kwargs, real):
+        data = real(kwargs)
+        for row in data["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"]:
+            link = row["AssociatedLogicalPartition"]
+            head, _, identity = link["href"].rpartition("/")
+            link["href"] = f"{head}/{identity.lower()}"
+        return data
+
+    _wrap(world, "hmc_list_storage_mappings", lowercase)
+    _wrap(world, "hmc_get_vios_storage_detail", lowercase_links)
+    state = _run(schemas, world)
+    assert "storage-mapping-listed" in _held(state, "provision.lpar")
+    assert _results(state)["lpar.decommission"] == "passed"
+
+
+def test_a_mapping_that_stays_after_the_decommission_is_found_in_any_case(schemas):
+    world = World()
+    kept: list[dict[str, Any]] = []
+
+    def decommission(kwargs, real):
+        if not kwargs["dry_run"]:
+            row = next(m for m in world.mappings if m["id"] == "vhost1/vtscsi1")
+            kept.append(
+                row | {"lpar_uuid": row["lpar_uuid"].lower(), "backing_name": "x"}
+            )
+        answer = real(kwargs)
+        world.mappings.extend(kept)
+        return answer
+
+    _wrap(world, "hmc_decommission_lpar", decommission)
+    state = _run(schemas, world)
+    assert "storage-mapping-absent" not in _held(state, "lpar.decommission")
+
+
 def test_preview_adapter_uuid_case_matches_snapshot(schemas):
     world = World()
 

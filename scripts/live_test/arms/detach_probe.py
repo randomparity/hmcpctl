@@ -13,7 +13,7 @@ from fastmcp import Client
 from hmcpctl.ssh.commands import HMC_NO_RESULTS
 
 from ..observation import CallFailure, judge_create_result
-from ..results import resource
+from ..results import resource, same_resource
 from . import lpar_power as power
 from .storage import scsi_adapter_listing
 
@@ -149,7 +149,8 @@ class _Probe:
     async def context(self, label: str) -> dict[str, Any]:
         run = self.run
         assert run.vios is not None and run.p_uuid is not None
-        if await power._adopt(self.client, self.state, run, run.p_name) != run.p_uuid:
+        found = await power._adopt(self.client, self.state, run, run.p_name)
+        if not same_resource(found, run.p_uuid):
             raise _Stop("scratch UUID or caller-token ownership changed")
         details = await power._get_lpar(self.client, self.state, run, run.p_uuid)
         client_id = str(resource(details).get("PartitionID") or "")
@@ -223,11 +224,7 @@ class _Probe:
         if st != "PASS" or len(candidates) != 1:
             raise _Stop("attach refused or mapping identity not unique")
         row = candidates[0]
-        if (
-            row[1] is None
-            or row[1].lower() != run.p_uuid.lower()
-            or row[2] != "VirtualDisk"
-        ):
+        if not same_resource(row[1], run.p_uuid) or row[2] != "VirtualDisk":
             raise _Stop("mapping does not name the owned scratch client and disk")
         if mapped[0] - {row} != self.original[0]:
             raise _Stop("attach changed unrelated mappings")
