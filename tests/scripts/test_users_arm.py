@@ -559,6 +559,7 @@ async def test_a_scratch_user_with_an_ambiguous_uuid_is_kept_and_reported(
     created = _observations(state)["user.create"]
     assert created["cleanup"] == "failed"
     assert "scratch-profile-listed" not in created["assertions"]
+    assert "no listed profile could be identified" in json.dumps(state.results)
 
 
 @pytest.mark.asyncio

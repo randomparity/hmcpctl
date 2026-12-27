@@ -1831,11 +1831,11 @@ async def test_a_user_list_it_cannot_map_is_not_clean(uuid):
     """A missing, malformed or ambiguous UUID could hide a scratch user."""
     listing = [
         *_users("operator"),
-        {"UUID": uuid, "Resource": {"UserID": {"text": "x"}}},
+        {"UUID": uuid, "Resource": {"UserID": {"text": "hmcpctl-live-0badf00d"}}},
     ]
     call = _caller({"hmc_get_console_info": _CONSOLE, "hmc_list_users": listing})
 
-    with pytest.raises(recovery.StateUnreadable, match="HMC user list"):
+    with pytest.raises(recovery.StateUnreadable, match="list.*hmcpctl-live-0badf00d"):
         await recovery.check_run(call, (), users=True)
 
 

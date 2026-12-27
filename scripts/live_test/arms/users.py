@@ -33,6 +33,7 @@ _DESCRIPTION = "hmcpctl live test user"
 #: the reference's sample value, then a different one so the read-back tells them apart.
 _CREATED_TIMEOUT = 15
 _MODIFIED_TIMEOUT = 5
+_UNIDENTIFIED = "not reached: no listed profile could be identified as this run's user"
 
 
 def is_empty(value: object) -> bool:
@@ -406,11 +407,11 @@ def _record_lifecycle(
     # user was left behind.
     if not run.reads:
         for tool in ("hmc_get_user", "hmc_modify_user"):
-            state.skip(11, tool, "not reached: no user profile was listed")
+            state.skip(11, tool, _UNIDENTIFIED)
     else:
         _record_reads_and_modifies(state, run, cleanup)
     if run.delete[0] == "SKIP":
-        state.skip(11, "hmc_delete_user", "not reached: there was no user to delete")
+        state.skip(11, "hmc_delete_user", _UNIDENTIFIED)
         return
     state.record_verified(
         11,
