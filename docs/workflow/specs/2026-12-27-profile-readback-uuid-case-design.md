@@ -12,7 +12,8 @@ freshness check before a write.
 `_fold_uuid_case` moves from `client_profiles.py` to `documents/partition_profile.py`, unchanged.
 `compare_profiles` gets the keyword `ignore_uuid_case`, off by default. The freshness check, which
 no longer folds by itself, and the three places above pass it. The live test of subtask 46 also
-calls `compare_profiles` and keeps its behavior. ADR 0469 still owns the UUID key.
+calls `compare_profiles` and keeps its behavior. ADR 0469 still owns the UUID key, and a dated note
+in [ADR 0242](../../adr/0242-partition-profile-lifecycle-contract.md) records the exception.
 
 With the keyword, `compare_profiles` first reads both trees as before, which applies the element
 and depth limits. Then it folds copies, and these decide which elements differ. The reported
@@ -20,7 +21,7 @@ and depth limits. Then it folds copies, and these decide which elements differ. 
 elements use none of the space for reported differences.
 
 `_same_identity` compares `AtomID` by `resource_uuid_key`. Each profile read already refuses an
-`AtomID` that is not a UUID or is not the profile's own, so no new error can occur.
+`AtomID` that is malformed or not the profile's own, so no new error can occur.
 
 ### Failure model
 
@@ -31,8 +32,8 @@ elements use none of the space for reported differences.
 - Accepted failure classes
   - A UUID outside `AtomID`, `PartitionUUID`, the Atom `id` and links made of resource types and
     UUIDs compares as text, as in the freshness check.
-- Covered elsewhere: the live tests' comparisons (#2383) and hardware runs (#2279). System
-  profiles are not changed; no issue owns them.
+- Covered elsewhere: live tests' comparisons (#2383), hardware (#2279). System profiles do
+  not change; no issue owns them.
 
 ## Success
 
@@ -42,7 +43,7 @@ elements use none of the space for reported differences.
 2. Another, missing or malformed UUID, and any other difference, gives the present result.
 3. Reported differences contain the original text on both sides.
 4. Requests, the ETag rule, the freshness check and other callers do not change.
-5. The two specs of 2026-12-25 on activation and freshness describe this behavior.
+5. ADR 0242 and the two specs of 2026-12-25 describe this behavior.
 
 ## Validation
 
@@ -53,5 +54,5 @@ elements use none of the space for reported differences.
   fail before the change.
 - Criterion 4, `focused-test`: the freshness tests in `tests/unit/test_client_profiles.py` pass
   unedited, and `compare_profiles` without the keyword still reports letter case.
-- Green command: `uv run --no-sync pytest --no-cov` on these three files.
+- Green command: `uv run --no-sync pytest --no-cov` on these files.
 - Criterion 5, `task-test-not-applicable`: prose that no program reads.
