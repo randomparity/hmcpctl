@@ -10,8 +10,8 @@ list does not explain, and some damaged slot markers, and can then print `CLEAN`
 - `common.row_problem` is the one row check. It names, by position, each row whose subtask is not a
   number that the runner writes (`runner.SUBTASKS` and `st42_history.CHILD_ROWS`), and each row
   that `run.subtasks` does not explain; an empty or unreadable list explains none. It also reports
-  `results` that is missing or not a list. `recorded_calls` skips the first kind. The media check's own message
-  goes.
+  `results` that is missing or not a list. `recorded_calls` skips the first kind. The media check's
+  own message goes.
 - Generic recovery reports the problem and runs its other checks. `recover_document_group`, the
   paging, statistics, ST39 guest, ST46 and ST42 routes print it on stderr, and none exits 0 with
   one. The guest route prints it only after it has reserved the attempt. A stop for missing
