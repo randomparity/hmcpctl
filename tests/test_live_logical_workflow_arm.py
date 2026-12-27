@@ -1000,6 +1000,15 @@ def _inventory_without_the_run_partition(world: WorkflowWorld) -> None:
     _changes(world, "hmc_inventory", change)
 
 
+def _inventory_run_name_on_another_partition(world: WorkflowWorld) -> None:
+    def change(kwargs, answer):
+        for partition in answer["partitions"]:
+            partition["uuid"] = arm.OTHER_UUID
+        return answer
+
+    _changes(world, "hmc_inventory", change)
+
+
 def _inventory_partition_on_another_system(world: WorkflowWorld) -> None:
     def change(kwargs, answer):
         for partition in answer["partitions"]:
@@ -1029,6 +1038,11 @@ def _inventory_without_the_system(world: WorkflowWorld) -> None:
         (_plan_for_another_system, "lpar.plan", "plan-targets-boundary-system"),
         (
             _inventory_without_the_run_partition,
+            "inventory.logical",
+            "run-partition-listed",
+        ),
+        (
+            _inventory_run_name_on_another_partition,
             "inventory.logical",
             "run-partition-listed",
         ),

@@ -743,6 +743,27 @@ async def test_another_system_or_fixture_is_refused(rig, identity):
         await arm.snapshot(rig.hmc, rig.packet)
 
 
+@pytest.mark.asyncio
+async def test_other_partitions_must_stay_as_the_baseline_has_them(rig, monkeypatch):
+    other = {**rig.entry(), "UUID": LETTERED}
+    other["Resource"] = {**other["Resource"], "PartitionName": "other"}
+    original = arm.snapshot
+
+    async def observed(hmc, packet):
+        found = await original(hmc, packet)
+        rows = arm._feed([other], "LogicalPartition")
+        return {**found, "partitions": rows + found["partitions"]}
+
+    monkeypatch.setattr(arm, "snapshot", observed)
+    baseline = await arm.snapshot(rig.hmc, rig.packet)
+    rig.live = True
+    other["UUID"] = LETTERED.upper()
+    assert await arm.fixture(rig.hmc, rig.packet, baseline, LOCAL.upper())
+    other["UUID"] = SYSTEM
+    with pytest.raises(ValueError, match="exact fresh contained"):
+        await arm.fixture(rig.hmc, rig.packet, baseline, LOCAL.upper())
+
+
 def test_saved_partition_uuid_stays_lowercase(rig):
     rig.spellings = cycle([str.upper])
     assert arm._feed([rig.entry()], "LogicalPartition")[0]["uuid"] == LOCAL
