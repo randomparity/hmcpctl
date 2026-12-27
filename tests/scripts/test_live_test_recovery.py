@@ -2127,6 +2127,15 @@ def test_a_lost_name_is_reported_without_a_read(
         assert "system" in out.split("NOT READ", 1)[1]
 
 
+def test_a_lost_name_of_the_pcie_system_is_never_sent(run_real_checks, capsys):
+    document = _document() | {"results": []}
+    names = {"dedicated_pcie_system_name": " \t"}
+    document["config"] |= names | {"dedicated_pcie_lpar_prefix": "live-pcie-"}
+    seen = []
+    assert run_real_checks(document, seen=seen) == 2
+    assert "system name is missing" in capsys.readouterr().out and seen == []
+
+
 @pytest.mark.parametrize("name", ["system_name", "lp3_name"])
 def test_a_round2_or_st65_file_with_a_lost_name_is_refused(name):
     group = recovery.runner.ROUND2_CORE
@@ -3544,6 +3553,11 @@ def test_an_st9_file_from_before_the_network_group_is_not_damaged():
     document["run"] = {"partial": False, "group": None, "subtasks": [9]}
     document["results"] = [_row(9, "hmc_create_virtual_network")]
     assert recovery.network_inputs_from_document(document, [9]) is None
+    # A file that only lost its group keeps the title of the group's create.
+    document["results"] = [_row(9, "hmc_create_virtual_network (create)")]
+    assert recovery.network_inputs_from_document(document, [9]).vlan == 3101
+    del document["config"]
+    assert recovery.network_inputs_from_document(document, [9]).lost
 
 
 @pytest.mark.asyncio

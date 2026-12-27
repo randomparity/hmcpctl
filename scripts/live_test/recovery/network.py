@@ -225,6 +225,7 @@ _NETWORK_WRITES = frozenset(
         "hmc_add_network_adapter",
     }
 )
+_NO_BASELINE = "ST9 wrote without a saved client-adapter baseline"
 _CREATE_ROW = "hmc_create_virtual_network (create)"
 #: How the manual recoveries that ST9 can ask for before its first write end.
 _EARLY_MANUAL = ("before any mutation)", "ST9 took no slot from it)")
@@ -262,12 +263,14 @@ def _lost_rows(run: Any, rows: list, target: bool) -> list[str]:
     if field(run, "group") != network.GROUP or field(run, "partial") is not False:
         return []
     own = [r for r in rows if field(r, "subtask") == network.SUBTASK]
+    titles = [row.get("tool") for row in own]
     if not own:
         lost = "The file lost every row of subtask 9"
     elif (
-        target
+        # ST9 registers this comparison just before the create.
+        (target or "network baseline compare (networks)" in titles)
         and not _stopped(own)
-        and all(row.get("tool") != _CREATE_ROW for row in own)
+        and _CREATE_ROW not in titles
     ):
         lost = "The file shows no network create, nor why ST9 stopped before it"
     else:
@@ -327,7 +330,7 @@ def _core_problems(run: dict, subtasks: list[int], rows: list, wrote: bool):
         ):
             yield f"Saved result {number} is a step this group leaves out: {tool[:80]!r}"
     if wrote and _baseline_row(rows, _ETHERNET_BASELINE) is None:
-        yield "ST9 wrote without a saved client-adapter baseline"
+        yield _NO_BASELINE
 
 
 def _approved_system(config: dict, rows: list, core: bool) -> tuple[str, str]:
@@ -442,6 +445,13 @@ def network_inputs_from_document(
     full = field(run, "group") == network.GROUP
     # Before that group existed, ST9 gave its rows other titles.
     wrote = full and recorded_calls(document, {network.SUBTASK}, _NETWORK_WRITES)
+    # Any create row, whatever its status: a refused create can still have applied.
+    created = any(
+        isinstance(row, dict)
+        and row.get("subtask") == network.SUBTASK
+        and row.get("tool") == _CREATE_ROW
+        for row in rows
+    )
     ran = network.SUBTASK in subtasks
     lost = _lost_names(document)
     if not isinstance(artifacts, dict):
@@ -449,7 +459,7 @@ def network_inputs_from_document(
     if not ran:
         lost.append("subtask 9 in run.subtasks")
     if lost:
-        own = ran and (adapters or full)
+        own = ran and (adapters or full or created)
         if mapping_reads or rest_reads or evidence or problems or own:
             return NetworkInputs(
                 "",
@@ -467,13 +477,6 @@ def network_inputs_from_document(
                 lost=_lost_text(lost),
             )
         return None
-    # Any create row, whatever its status: a refused create can still have applied.
-    created = any(
-        isinstance(row, dict)
-        and row.get("subtask") == network.SUBTASK
-        and row.get("tool") == _CREATE_ROW
-        for row in rows
-    )
     saved = artifacts.get("test_vlan_id")
     vlan = saved if type(saved) is int and (created or wrote or problems) else None
     if wrote and not problems and not (created and vlan is not None):
@@ -482,7 +485,9 @@ def network_inputs_from_document(
             f"ST9 wrote, but the file lost its {what}, so the run's network may not "
             "have been looked for: check by hand"
         )
-    if not (mapping_reads or rest_reads or adapters or evidence or wrote or problems):
+    if wrote and network._ETHERNET not in adapters:
+        problems.append(_NO_BASELINE)
+    if not any((mapping_reads, rest_reads, adapters, evidence, created, problems)):
         return None
     return NetworkInputs(
         str(config.get("system_name")),
@@ -1061,7 +1066,11 @@ async def _network_inventory(call, inputs: NetworkInputs) -> list[Finding]:
         raise StateUnreadable(f"could not list the virtual networks ({status})")
     if inputs.vlan is not None:
         prefix = f"{network.NAME_PREFIX}vlan{inputs.vlan}-"
-        known = "" if inputs.core else ", which was unused before the run"
+        known = (
+            ""
+            if inputs.core or inputs.problems
+            else ", which was unused before the run"
+        )
         unknown = []
         for entry in data:
             resource = entry.get("Resource", entry) if isinstance(entry, dict) else {}

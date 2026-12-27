@@ -15,13 +15,13 @@ network rows (#2595).
   system name before their first read.
 - `row_problem` also reports a missing `results`.
 - Network arm:
-  - A finished file of group `network` exits 2 if it has no row of subtask 9. With a target it also
-    exits 2 if it has neither the create row nor a subtask 9 row of a stop before it: the
-    partition not ready (missing VIOS shares its title but is no stop), an unreadable
-    system, partition or baseline, a refused target, or an early manual recovery. A
-    read titled "after …" voids these, but not a skipped create.
+  - A finished file of group `network` exits 2 if it has no row of subtask 9. With a target or a
+    network comparison it needs the create row or a subtask 9 row of a stop before it: the partition
+    not ready (missing VIOS shares its title but is no stop), an unreadable system, partition or
+    baseline, a refused target, or an early manual recovery. A read titled "after …" voids these,
+    but not a skipped create.
   - A file with a row of a network create or delete or a network adapter add, but without a name,
-    the create row or the test VLAN, is reported as not checked, naming what is missing.
+    the create row, the test VLAN or the adapter baseline, is reported, naming what is missing.
   - A listed network whose VLAN cannot be read is reported, unless its name shows it is not the
     run's.
 - ST39 guest route: a failed second read is reported and exits 2. The attempt stays reserved.
@@ -31,8 +31,8 @@ network rows (#2595).
 1. **Actors and deployments:** a local operator, on a saved file.
 2. **Invariants and assets:** no `CLEAN` for the damage above; no needless exit 2; read-only.
 3. **Accepted:** a file edited to look undamaged; loss of the write rows and later reads that
-   leaves a stop row; a file without a target that lost its write rows, as older
-   versions stopped in more ways; lost `artifacts` outside the network arm.
+   leaves a stop row; a file without a target that lost its write and
+   comparison rows, as older versions stopped in more ways; lost `artifacts` outside the network arm.
 4. **Covered elsewhere:** damaged rows and dispatch lists (#2522), interrupted runs (#2394), printed
    values (#2596), labels (#2597).
 

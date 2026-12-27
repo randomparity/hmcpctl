@@ -771,6 +771,11 @@ LOST: dict[str, tuple[Callable[[dict], Any], str]] = {
         _filter(lambda t: t.startswith("hmc_add_network_adapter")),
         "network",
     ),
+    "all but the comparison": (
+        _filter(lambda t: t == "network baseline compare (networks)"),
+        "shows no network create",
+    ),
+    "adapter baseline": (_filter(lambda t: t != BASELINE), "client-adapter baseline"),
     "VLAN": (lambda doc: doc["artifacts"].pop("test_vlan_id"), "lost its test VLAN"),
     "artifacts": (lambda doc: doc.update(artifacts=None), "no readable artifacts"),
     "config": (
