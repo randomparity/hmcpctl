@@ -444,7 +444,7 @@ UNTRUSTED: dict[str, tuple[Callable[[dict], Any], str]] = {
     "no group": (lambda doc: doc["run"].pop("group"), "group and subtasks"),
     "another group": (_run_fields(group="round2"), "group and subtasks"),
     "other subtasks": (_run_fields(subtasks=[2]), "group and subtasks"),
-    "no completion": (lambda doc: doc["run"].pop("partial"), "whether it completed"),
+    "no completion": (lambda doc: doc["run"].pop("partial"), "completion unconfirmed"),
     "no rows": (lambda doc: doc.update(results=[]), "rows of both subtasks"),
     "bad rows": (lambda doc: doc.update(results="x"), "rows of both subtasks"),
     "no ST9 rows": (

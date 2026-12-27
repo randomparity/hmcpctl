@@ -249,8 +249,6 @@ def _core_problems(run: dict, subtasks: list[int], rows: list, wrote: bool):
         [*network.CORE_TASKS],
     ):
         yield "The saved group and subtasks do not belong together"
-    if type(run.get("partial")) is not bool:
-        yield "The saved run does not say whether it completed"
     seen = [field(row, "subtask") for row in rows]
     if run.get("partial") is False and any(n not in seen for n in network.CORE_TASKS):
         yield "A finished run has no rows of both subtasks"
