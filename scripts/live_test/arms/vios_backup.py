@@ -28,11 +28,12 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import Client
 
+from hmcpctl._resource_uuid import is_uuid
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.native_records import build_filter
 
 from ..observation import Assertion
-from ..results import entries
+from ..results import comparable_record, entries
 from ..results import resource as get_resource
 
 if TYPE_CHECKING:
@@ -62,7 +63,6 @@ _LISTINGS = ("lsmap -all", "lsmap -all -net", "lsmap -all -npiv", "lsdev -virtua
 #: VIOS-side names interpolated into a `viosvrcmd -c "..."` string, which the VIOS
 #: shell parses again: only plain device-name characters are admitted.
 _DEVICE_NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
-_UUID = re.compile(r"[0-9A-Fa-f-]{36}")
 
 MappingKey = tuple[Any, Any, Any, Any]
 
@@ -124,13 +124,18 @@ def has_disk_mapping(mappings: frozenset[MappingKey], target: Target) -> bool:
     )
 
 
+def _mapping_key(mapping: Mapping[str, Any]) -> MappingKey:
+    kind, name = mapping.get("backing_kind"), mapping.get("backing_name")
+    return mapping.get("id"), mapping.get("lpar_uuid"), kind, name
+
+
 def _mapping_keys(data: object) -> frozenset[MappingKey] | None:
     if not isinstance(data, list) or not all(isinstance(m, Mapping) for m in data):
         return None
-    return frozenset(
-        (m.get("id"), m.get("lpar_uuid"), m.get("backing_kind"), m.get("backing_name"))
-        for m in data
-    )
+    listed = {_mapping_key(m) for m in data}
+    keys = {_mapping_key(comparable_record(m, {"lpar_uuid"})) for m in data}
+    # Mappings that differ only in a UUID's letter case are ambiguous, not one mapping.
+    return frozenset(keys) if len(keys) == len(listed) else None
 
 
 def _backup_rows(data: object) -> list[tuple[str, str]] | None:
@@ -279,7 +284,7 @@ class _Arm:
             or not isinstance(backing, str)
             or len(names) != 3
             or not all(_DEVICE_NAME.fullmatch(part) for part in names)
-            or not _UUID.fullmatch(uuid)
+            or not is_uuid(uuid)
         ):
             return self.refuse(
                 "the disk mapping does not name a plain adapter, VTD and backing"

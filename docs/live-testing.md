@@ -194,14 +194,14 @@ either.
 
 With `LIVE_TEST_NETWORK_TARGET_JSON` set (see [the network arm](#the-network-arm)),
 preflight also checks that target for each selection that runs subtask 2: `network`,
-`round2`, `all` and the default of every arm. It reads the HMC, system, partition, switches,
+`network-core`, `round2`, `all` and the default of every arm. It reads the HMC, system, partition, switches,
 trunk adapters and networks, changes nothing, and applies the check subtask 9 uses. Unlike the
 two reports above, this one blocks. If the readings differ from the target, or one cannot be
 read, it prints `preflight refused: not the approved network target:` with the reading and the
 difference, or the tool that failed, and exits 2. It stops at the first failed read. The reads
 use the runner's own system and partition name settings, so a misspelling there fails a read and
 shows as `could not be read`. A misspelled name inside `LIVE_TEST_NETWORK_TARGET_JSON` shows as a
-difference. Correct the setting or the system and run preflight again. `--skip-hardware` cannot
+difference; for `network-core` preflight refuses it before any read and exits 1. Correct the setting or the system and run preflight again. `--skip-hardware` cannot
 check the target: it says `network target NOT checked`, and its exit code says nothing about the
 target.
 
@@ -493,6 +493,7 @@ below. The table does not grant hardware or VIOS access.
 | vios-backup | `uv run --no-sync python scripts/live_vios_backup.py` | subtask 37 |
 | pcm | `uv run --no-sync python scripts/live_pcm.py` | subtask 38 |
 | network | `uv run --no-sync python scripts/live_network.py` | subtasks 2 and 9 |
+| network-core | `uv run --no-sync python scripts/live_network.py --core` | subtasks 2 and 9, Ethernet only; needs `LIVE_TEST_NETWORK_TARGET_JSON` |
 | lpar-config | `uv run --no-sync python scripts/live_lpar_config.py` | subtask 39 |
 | storage-core (release) | `uv run --no-sync python scripts/live_storage.py --core` | subtasks 0, 3 and 40 |
 | storage | `uv run --no-sync python scripts/live_storage.py` | subtasks 0, 3, 40 and 42 |
@@ -881,8 +882,8 @@ The network arm verifies the virtual-network, client-adapter and VIOS-label
 operations (#629). Subtask 2 only reads. With the optional approved target set, it
 ends with that target's reads and one `network target` row, PASS or FAIL with the
 difference. A FAIL there does not stop the run: subtask 9 makes the same check on
-its own reads before it writes. Subtask 9 runs only in this arm; round2
-and `all` skip it. Each round trip reads its own baseline first, re-reads after
+its own reads before it writes. Subtask 9 runs only in this arm and, for its Ethernet
+steps, in [network-core](#the-ethernet-only-group-network-core); round2 and `all` skip it. Each round trip reads its own baseline first, re-reads after
 every change whatever the call returned, and verifies restoration:
 
 - **Preconditions.** Before mutation, the filtered `lssyscfg -r lpar` read must
@@ -966,8 +967,10 @@ every change whatever the call returned, and verifies restoration:
   `scripts/live_network.py` and mandatory read-only recovery commands above; no new arm,
   activation or second adapter create is added.
 - **Refusal tests.** They run only after the round trip above is shown fully removed.
-  Otherwise a `refusal tests` or `remaining round trips` SKIP row says why. Their results
-  do not affect the round trip or its cleanup.
+  If the round trip started and did not get that far, a `refusal tests` or `remaining round
+  trips` SKIP row says so. A refusal before it, such as an unmet precondition or a `network
+  target` FAIL row, has only its own row. The tests' results do not affect the round trip or
+  its cleanup.
   `duplicate_vlan_test` creates the run's network again, tries a second network on the same
   VLAN (expected refused; deleted if not) and removes what it added.
   `unknown_uuid_test` deletes an adapter UUID that does not exist (expected refused). If the
@@ -1004,6 +1007,9 @@ every change whatever the call returned, and verifies restoration:
 A reversal that fails or cannot be confirmed is a FAIL row marked
 `MANUAL RECOVERY REQUIRED`, and nothing after it runs. The arm ends with one
 `network baseline compare` row per baseline it read.
+
+Recovery gives exit 2 if a `refusal tests` row is altered, repeated, out of place or
+contradicts the saved create and delete rows, or if it is missing after a failed create.
 
 For subtask 9, recovery checks the test VLAN (`artifacts.test_vlan_id`) for
 networks and compares the test partition's client network, vSCSI and vFC
@@ -1053,6 +1059,32 @@ A `MANUAL RECOVERY REQUIRED` row that says `ownership not proven` may name an ad
 in place, but only by the UUID its creation reply claimed. Leave that adapter alone unless
 the REST listing shows this UUID now and not at the baseline, and both listings show the
 slot and server end of that reply. The native listing has no UUIDs, so match it by slot.
+
+#### The Ethernet-only group, network-core
+
+`scripts/live_network.py --core` runs the subtask 2 reads and then only the **VLAN** step
+above (#2541). A clean run sends four writes: it creates one network, adds one client network
+adapter to the test partition, deletes that adapter and deletes that network. It runs no
+refusal test, adds no storage adapter and changes no label.
+
+- **Target.** `LIVE_TEST_NETWORK_TARGET_JSON` is required and must name `LIVE_TEST_SYSTEM_NAME`
+  and `LIVE_TEST_LPAR_NAME`. Without that, preflight and the runner refuse before they contact
+  the HMC. With it, fresh reads must still show the target before the first write.
+- **Preflight.** `--group network-core` names the approved VLAN and switch, and says what is
+  not changed.
+- **Results.** The run writes `test-results-network-core.json` and starts only when neither that
+  file nor its `-observations.json` file exists. Keep both private. It exits 1 if any step
+  failed or was skipped.
+- **Recovery.** It looks for networks on the approved VLAN, or named `hmcpctl-live-vlan<id>-*`
+  for it, and compares the client network adapters with the saved baseline. Without a baseline
+  it reports any client network adapter on that VLAN. A network there may belong to someone
+  else, for example if the run was refused because the VLAN was in use: check its name before
+  you delete it. Exit 2 follows for an interrupted run and for a file
+  - whose group and subtasks disagree, or that does not say whether the run completed;
+  - that lost the rows of a subtask, the target or, after a write, the adapter baseline.
+    Without the target, recovery uses the VLAN the run saved;
+  - whose saved test VLAN is not the target's. Recovery looks only at the target's: check both;
+  - with a row that names no subtask or step, or a step this group leaves out.
 
 ### The vmedia arm
 
@@ -2136,7 +2168,7 @@ uv run --no-sync python scripts/live_test_recovery.py --results test-results-ded
 
 After the other arms pass `test-results-<arm>.json` the same way: `vmedia-repository`, `vmedia-boot`,
 `bare-cec`, `round2`, `sriov`, `profiles`, `users`, `vios-backup`, `pcm`,
-`network`, `lpar-config`, `storage`, `vmedia-core`, `dedicated-core`, `lpar-power-core`, `lpar-power`, `provision-boot`,
+`network`, `network-core`, `lpar-config`, `storage`, `vmedia-core`, `dedicated-core`, `lpar-power-core`, `lpar-power`, `provision-boot`,
 `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow`,
 `vg-if-match`, `vdisk-resize` or `vmedia-media-change`.
 
@@ -2160,6 +2192,7 @@ these sets of them:
 | 72 (provision-boot and the native boot-started groups) | everything 41 reads, with the same exit 2 for a damaged file, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
 | 73 (logical-workflow) | everything 41 reads, with the same exit 2 for a damaged file |
 | 2, 9 (network) | a network on the run's test VLAN, the test partition's client adapters off the run's baseline, the serving VIOS's FC-port labels off their originals, and a vFC group label named `hmcl-*` |
+| 2, 9 (network-core) | a network on the approved VLAN or with the run's name prefix for it, and the test partition's client network adapters off the run's baseline |
 
 A complete current round2 run carries a fresh producer baseline. Recovery validates
 its scope against the run, independently recaptures system/VIOS tables and compares

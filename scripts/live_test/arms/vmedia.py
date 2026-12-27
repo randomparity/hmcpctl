@@ -133,7 +133,7 @@ def _owns_repository(state: RunState) -> bool:
         state.artifacts.vmedia_repo_created
         and state.artifacts.vmedia_repo_pending is None
         and vg is not None
-        and state.artifacts.vmedia_vg_uuid == vg
+        and same_resource(state.artifacts.vmedia_vg_uuid, vg)
     )
 
 

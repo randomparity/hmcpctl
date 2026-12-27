@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from live_test.arms import lpar_config
 from live_test.arms import lpar_reconfigure as arm
 
+LPAR_UUID = "0000000A-0000-4000-8000-0000000000B1"
+
 
 class Surface:
     """The MCP tools the arm calls, over one simulated scratch partition."""
@@ -25,6 +27,7 @@ class Surface:
         # Disk side: volumes in the group, the run disk's mapping, client adapters.
         self.volumes: set[str] = {"keep1"}
         self.mapped: str | None = None
+        self.mapped_client: str | None = LPAR_UUID.lower()
         self.saved_vscsi = self.running_vscsi = False
         self.server_slots = {"5,vios-peer,2"}
         self.detach_leaves_mapping = False
@@ -39,7 +42,7 @@ class Surface:
 
     def hmc_create_lpar(self, name, **_kwargs):
         self.name = name
-        return "PASS", {"lpar": {"UUID": "fixture"}, "workflow_completed": True}
+        return "PASS", {"lpar": {"UUID": LPAR_UUID}, "workflow_completed": True}
 
     def hmc_reconfigure_lpar(self, patch=None, continuation="none", **_kwargs):
         if continuation == "abandon":
@@ -143,7 +146,7 @@ class Surface:
         return "PASS", [
             {
                 "id": "vhost6/vtscsi0",
-                "lpar_uuid": "FIXTURE",
+                "lpar_uuid": self.mapped_client,
                 "backing_name": self.mapped,
             }
         ]
@@ -289,6 +292,17 @@ async def test_an_added_disk_lost_at_activation_fails_and_is_still_deleted(clean
     assert held["added-disk-in-default-profile"] is True
     assert held["added-disk-survives-profile-activation"] is False
     assert surface.volumes == {"keep1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", ["0000000A-0000-4000-8000-0000000000B2", None])
+async def test_a_disk_mapped_to_another_partition_is_not_the_runs(cleanup, client):
+    surface = Surface()
+    surface.mapped_client = client
+    state = _state(surface)
+    await arm.exercise_lpar_reconfigure(object(), state)
+    held, _ = _held(state)
+    assert held["added-disk-survives-profile-activation"] is False
 
 
 @pytest.mark.asyncio

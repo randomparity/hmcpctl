@@ -1,6 +1,7 @@
 """Bounded diagnostic probe against production RunState and a fake tool boundary."""
 
 import asyncio
+import itertools
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -240,6 +241,34 @@ def test_remaining_cycle_preserves_baseline_and_original_status(
         assert result["data"]["codes"] == ["REST0126", "HSCL2957"]
     else:
         assert not [row for row in state.results if row["status"] == "FAIL"]
+
+
+def test_probe_follows_its_partition_in_any_letter_case(schemas, output_schemas):
+    world = ProbeWorld()
+    spelling = itertools.cycle([str.upper, str.lower])
+    world.overrides["hmc_get_lpar"] = lambda kwargs: (
+        (answer := world._hmc_get_lpar(kwargs))
+        | {"UUID": next(spelling)(answer["UUID"])}
+    )
+    world.overrides["hmc_list_storage_mappings"] = lambda _: [
+        row | {"lpar_uuid": row["lpar_uuid"].lower()}
+        if row["backing_name"].startswith("lppwr")
+        else row
+        for row in world.mappings
+    ]
+    state = run_probe(world, schemas, output_schemas)
+    assert not [row for row in state.results if row["status"] == "FAIL"]
+    assert not world.partitions and world.volumes == {"hd5", "lv_op"}
+
+
+def test_probe_stops_when_the_disk_is_mapped_to_another_client(schemas, output_schemas):
+    world = ProbeWorld()
+    world.overrides["hmc_list_storage_mappings"] = lambda _: [
+        row | {"lpar_uuid": arm.OTHER_UUID} for row in world.mappings
+    ]
+    state = run_probe(world, schemas, output_schemas)
+    assert any("owned scratch client" in str(row) for row in state.results)
+    assert not world.calls_to("hmc_power_on_lpar")
 
 
 @pytest.mark.parametrize(

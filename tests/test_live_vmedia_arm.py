@@ -2974,3 +2974,22 @@ async def test_guard_refusal_for_foreign_medium_does_not_count(arm):
     await _run(state, 16, 19)
     assert _while_mounted(state)["status"] == "FAIL"
     assert _observations(state)["media.delete"][0]["result"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("claimed", "owned"),
+    [
+        (CONFIGURED_VG, True),
+        (CONFIGURED_VG.lower(), True),
+        (ROOTVG, False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_a_repository_is_owned_only_in_the_configured_group(claimed, owned):
+    state = runner.RunState(config=live_config.LiveTestConfig(), group="vmedia")
+    artifacts = state.artifacts
+    artifacts.vdisk_vg_name = state.config.vdisk_volume_group_name
+    artifacts.vg_uuid = CONFIGURED_VG if claimed else claimed
+    artifacts.vmedia_repo_created, artifacts.vmedia_vg_uuid = True, claimed
+    assert vmedia._owns_repository(state) is owned
