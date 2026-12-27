@@ -2,8 +2,8 @@
 
 ## Problem
 
-`scripts/live_test_recovery.py` can print `CLEAN` for a file that lost its system name, its `results`
-or its network rows (#2595).
+`scripts/live_test_recovery.py` can print `CLEAN` for a file that lost its system name, `results` or
+network rows (#2595).
 
 ## Scope
 
@@ -24,11 +24,11 @@ or its network rows (#2595).
   - A listed network whose VLAN cannot be read is reported, unless its name shows that it is not
     the run's.
 - ST39 guest route: a failed second read is reported and exits 2. The attempt is already reserved.
-- The designs of #2522 and #2545 and the guide are corrected.
+- Corrected: the designs of #2522 and #2545, and the guide.
 
 ### Failure model
 
-1. **Actors and deployments:** a local operator who runs recovery on a saved file.
+1. **Actors and deployments:** a local operator, on a saved file.
 2. **Invariants and assets:** no `CLEAN` for the damage above; no needless exit 2, which holds a
    release window; recovery only reads.
 3. **Accepted:** a file edited to look undamaged; damage that removes the rows of the writes and
