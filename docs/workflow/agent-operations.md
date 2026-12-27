@@ -376,20 +376,25 @@ locally. Hosted CI no longer supplies native arm64 evidence (ADR 0210).
 
 **CI distributes tests and combines coverage per Python version (ADR 0309).**
 Each version runs `UV_NO_SYNC=1 uv run --no-sync prek run --all-files` once
-and, starting at the same time (ADR 0383), four separate test groups:
-`domain-and-unit`, `application`, `procedure-arms` and `tooling`.
+and, starting at the same time (ADR 0383), five separate test groups:
+`domain-and-unit`, `application`, `procedure-arms-pairing`, `procedure-arms-rest` and
+`tooling`.
 [ADR 0387](../adr/0387-rebalance-four-test-groups.md) assigns the broad CLI integration
 suites `tests/app/test_cli_commands.py` and `tests/app/test_cli_e2e.py` to
 `domain-and-unit`. Other application children and the two application-unit files
-remain in `application`; live-test files and script tests retain their existing groups.
+remain in `application`; script tests run in `tooling`.
+[ADR 0558](../adr/0558-split-procedure-arms.md) divides the root `tests/test_live*.py` files:
+`procedure-arms-pairing` runs the four files in `PAIRING_ARMS` in `scripts/run_tests.py`,
+and `procedure-arms-rest` runs all others, new files included. When the two jobs drift
+apart, measure the files from the JUnit artifacts and change that list.
 The selector keeps a catch-all for other tests and complementary application exclusions.
 A paired-runner regression compares actual full-suite node IDs with the disjoint
-four-group union on each normal CI interpreter. The
+five-group union on each normal CI interpreter. The
 [timing evidence](test-group-rebalance-1998.md) records the measured basis and limits.
 `just test-group <group>` retains timings, JUnit and branch data; its success
 means combined coverage is still pending.
 The existing per-version `ci` verification checks require successful producers
-and exactly four matching artifacts, then run `just verify-collected <python>`
+and exactly five matching artifacts, then run `just verify-collected <python>`
 to enforce the configured coverage floor before smoke/build checks and wheel
 retention. Explicit dependency guards fail on failed, skipped or cancelled
 producers. Native coverage reads use isolated copies so unrelated shards cannot
