@@ -259,7 +259,9 @@ Keep `storage` in the verification plan. Check the authorization for
 `scripts/live_storage.py --core` for ST0, ST3 and ST40 only. ST42 stays outside
 the release even when scratch settings are present. No physical volume release
 is needed. Prepare the [inactive client with an applied configuration](#the-storage-arm).
-Both disk cycles, including attach, mapped deletion refusal and cleanup, must pass.
+Its one disk cycle must pass: create, map, the refused mapped deletion, detach and delete, then
+the last comparison with the baseline. The attach cycle is the separate `storage-attach` arm. It is
+no release check.
 The runner never applies a profile.
 
 Preserve prior results outside the checkout before starting. The window uses
@@ -267,8 +269,9 @@ Preserve prior results outside the checkout before starting. The window uses
 Keep it and `test-results-storage-core-observations.json` private. If automatic
 recovery stops, use `scripts/live_test_recovery.py --results test-results-storage-core.json`
 under the recovery procedure below, including after a failed attempt. Only a
-complete `storage-core` matrix can satisfy the plan's `storage` arm. The standalone
-full storage run and its results remain separate.
+complete `storage-core` matrix can satisfy the plan's `storage` arm. A `storage-core` file of an
+earlier version, with both disk cycles, cannot. The standalone `storage` and `storage-attach` runs
+and their results remain separate.
 
 Keep `partition-profiles` in the verification plan. Its release authorization
 must name `partition-profiles-core`, the system, agent, inactive disposable LPAR
@@ -510,8 +513,9 @@ below. The table does not grant hardware or VIOS access.
 | network | `uv run --no-sync python scripts/live_network.py` | subtasks 2 and 9 |
 | network-core (release) | `uv run --no-sync python scripts/live_network.py --core` | subtasks 2 and 9, Ethernet only; needs `LIVE_TEST_NETWORK_TARGET_JSON` |
 | lpar-config | `uv run --no-sync python scripts/live_lpar_config.py` | subtask 39 |
-| storage-core (release) | `uv run --no-sync python scripts/live_storage.py --core` | subtasks 0, 3 and 40 |
-| storage | `uv run --no-sync python scripts/live_storage.py` | subtasks 0, 3, 40 and 42 |
+| storage-core (release) | `uv run --no-sync python scripts/live_storage.py --core` | subtasks 0, 3 and 40; the direct disk cycle |
+| storage-attach | `uv run --no-sync python scripts/live_storage.py --attach` | subtasks 0, 3 and 40; the disk cycle through attach-disk |
+| storage | `uv run --no-sync python scripts/live_storage.py` | subtasks 0, 3, 40 and 42; both disk cycles |
 | lpar-power-core (release) | `uv run --no-sync python scripts/live_lpar_power.py --core` | subtask 41; one directly created partition |
 | lpar-power | `uv run --no-sync python scripts/live_lpar_power.py` | subtask 41 |
 | lpar-reconfigure | `uv run --no-sync python scripts/live_lpar_reconfigure.py` | subtask 70 |
@@ -1313,6 +1317,18 @@ The storage arm verifies the volume-group, virtual-disk, mapping and cluster
 reads and the disk lifecycle (#1348). Subtask 0 resolves the VIOS and the test
 partition as described under *Recorded targets* of the virtual media arm. Subtask 3 reads the inventory before the disk and scratch group cycles.
 
+`storage-core` and `storage-attach` run subtasks 0 and 3 and one disk cycle of subtask 40, without
+subtask 42 (#2603):
+
+| Arm | Disk cycles in subtask 40 | Release |
+|---|---|---|
+| `storage-core` | Lifecycle, then the last comparison | the plan's `storage` arm |
+| `storage-attach` | Attach | cannot qualify |
+| `storage` | Lifecycle, then Attach | cannot qualify |
+
+`storage-attach` needs the same preparation as the others: preflight with `--group storage-attach`,
+the inactive client, and recovery on `test-results-storage-attach.json` afterwards.
+
 - **Inventory (subtask 3).** The volume-group listing is compared with the VIOS's
   own `lsvg`. Clusters and shared storage pools are promoted only when the HMC
   lists some; an empty feed stays a plain row. An absent pool UUID must come back
@@ -1336,7 +1352,12 @@ partition as described under *Recorded targets* of the virtual media arm. Subtas
   HMC adds a vSCSI adapter pair). A delete while it is mapped is expected to be refused. It then
   detaches the mapping, checks the volume survived, deletes it, and compares each read with its
   baseline.
-- **Attach.** Only when every result of the lifecycle held and the baseline is unchanged: the same
+- **Last comparison (`storage-core` only).** When every result of the lifecycle held, ST40 reads
+  the volumes, mappings, adapters and free space again and compares them with the baseline. A
+  difference records a `MANUAL RECOVERY REQUIRED` row and saves the disk name again. It then repeats
+  the client read; a changed client is a SKIP row. Both fail the run.
+- **Attach.** In `storage`, only when every result of the lifecycle held and the baseline is
+  unchanged. In `storage-attach` it is the only cycle. ST40 does the same
   through `hmc_attach_disk_to_lpar`, then detach and delete. The reply must show that the disk was
   created, and the listings must show the disk, mapped only to the test partition. If the reply
   shows that only the map failed and no mapping is listed, ST40 still deletes the disk and the
@@ -1374,9 +1395,9 @@ restores is set, ST40 skips before any request. A clean recovery does not clear 
    `test-results-storage.json`, `test-results-vmedia.json` and `test-results-round2.json` that
    exists.
 
-`storage-core` restores no name from any file. It only refuses to start while its own earlier
-results or observations file exists, so resolve a saved name before you move that file or start
-that arm.
+`storage-core` and `storage-attach` restore no name from any file. Each only refuses to start while
+its own earlier results or observations file exists, so resolve a saved name before you move that
+file or start either arm.
 
 **Scratch volume group (subtask 42, #1370).** In a full storage run, this step
 requires verified passes for create, map, detach, delete and attach. A failed
@@ -2191,7 +2212,7 @@ uv run --no-sync python scripts/live_test_recovery.py --results test-results-ded
 
 After the other arms pass `test-results-<arm>.json` the same way: `vmedia-repository`, `vmedia-boot`,
 `bare-cec`, `round2`, `sriov`, `profiles`, `users`, `vios-backup`, `pcm`,
-`network`, `network-core`, `lpar-config`, `storage`, `vmedia-core`, `dedicated-core`, `lpar-power-core`, `lpar-power`, `provision-boot`,
+`network`, `network-core`, `lpar-config`, `storage`, `storage-attach`, `vmedia-core`, `dedicated-core`, `lpar-power-core`, `lpar-power`, `provision-boot`,
 `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow`,
 `vg-if-match`, `vdisk-resize` or `vmedia-media-change`.
 
@@ -2209,7 +2230,7 @@ these sets of them:
 | 29 (dedicated-core) | nothing on the HMC: the run only read. A completed file is clean when its group, subtask and rows are the read-only route's and it records no fixture; otherwise recovery exits 2 |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
-| 0, 3, 40 (storage-core) or 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
+| 0, 3, 40 (storage-core, storage-attach) or 0, 3, 40, 42 (storage) | a mapping (its virtual target device) backed by an `hpctl<8 hex>` volume, such a volume still in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME`, and a VIOS vSCSI server adapter toward the test partition with no mapping; 0 and 3 only read; ST42 also reports `hpvg<8 hex>` groups or unresolved pending restoration |
 | 78 (vdisk-resize) | everything 40 reads: an `hpctl<8 hex>` volume left in `LIVE_TEST_VDISK_VOLUME_GROUP_NAME` or mapped. The repository growth is permanent and has nothing to witness |
 | 41 (lpar-power-core, lpar-power) | any partition named `hmcpctl-live-pwr-*`, running or not; on each VIOS, any mapping backed by an `lppwr*` volume, any vSCSI adapter serving a `hmcpctl-live-pwr-*` partition, and any `lppwr*` volume left in the configured volume group (read with the one admitted `viosvrcmd … -c 'lsvg -lv <group>'` command). Recovery exits 2 for a file whose group or row label is a list or an object, whose group and subtasks disagree, or that lost its system name or volume group. It still runs every check the file allows. A volume group that no VIOS lists gives a `NOT CHECKED` line |
 | 72 (provision-boot and the native boot-started groups) | everything 41 reads, with the same exit 2 for a damaged file, plus the run's installer medium (`hmcpctl_<12 hex>.iso`) still in the media repository; a run that recorded the provision call but no medium name reads as unreadable, not clean |
@@ -2373,7 +2394,7 @@ two different resources as one because of it.
 | any arm followed by `live_test_baseline.py compare`, as in a release window | the comparison exits 1 and its `DRIFT:` line names `vios`, `vios_groups`, `vios_volumes` or `vios_mappings` |
 | `lpar-power`, `provision-boot`, `native-ubuntu-boot-started`, `native-rocky-boot-started`, `logical-workflow` | the row `system baseline compare` fails with cleanup `failed`, and only a partition UUID in `vios_mappings` differs. In `lpar-power` and `logical-workflow` the decommission assertions `dry-run-changed-nothing` or `storage-mapping-absent` can fail too |
 | `lpar-power` with `--detach-probe` | a `detach probe stop` row that names a changed mapping or inventory. The scratch partition and its disk are kept |
-| `storage`, `storage-core` | `VIOS storage mappings differ from the baseline`, or a stop that keeps the run's disk |
+| `storage`, `storage-core`, `storage-attach` | `VIOS storage mappings differ from the baseline`, or a stop that keeps the run's disk |
 | `vmedia`, `vmedia-core`, `vmedia-media-change` | `VIOS storage mappings differ from the baseline` |
 | `network` | a `network baseline compare` row fails, a cleanup stops with a manual recovery row, or recovery reports client adapters off their baseline |
 | `vios-ame-source`, `vios-boot-source` | only `SOURCE ONLY: stopped` or `SOURCE ONLY: held`. Compare the snapshots in the private output. If the second preflight stops at a changed baseline, it saves no snapshot: see step 1. A stop before the deletion leaves the run's VIOS in place |
