@@ -3780,6 +3780,7 @@ async def test_fixture_stamp_matches_only_the_created_partition(
     [
         ("system", "operating system identity unavailable"),
         ("detail", "feed/detail or full resource observation differs"),
+        ("detail-in-another-case", None),
         ("partitions", "contained identities are ambiguous"),
         ("profiles", "saved profile identity/ETag unavailable"),
     ],
@@ -3806,12 +3807,16 @@ async def test_fixture_observation_refuses_another_or_ambiguous_uuid(
             response = http(request)
             if not request.url.path.endswith(path):
                 return response
-            return httpx.Response(200, text=response.text.replace(uid, OTHER, 1))
+            found = UPPER if refusal is None else OTHER
+            return httpx.Response(200, text=response.text.replace(uid, found, 1))
 
         monkeypatch.setattr(w, "http", another)
     result = await arm.preflight(w.client(), fixture_packet, tmp_path / "preflight")
-    assert result["status"] == "MANUAL_RECOVERY"
-    assert refusal in result["reason"]
+    if refusal is None:
+        assert result["status"] == "READY", result
+    else:
+        assert result["status"] == "MANUAL_RECOVERY"
+        assert refusal in result["reason"]
 
 
 @pytest.mark.asyncio
