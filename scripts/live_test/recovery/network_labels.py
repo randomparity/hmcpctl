@@ -25,7 +25,18 @@ _UPDATE = "hmc_update_vios_vfc_group_label"
 _REMOVE_GROUP = "hmc_remove_vios_vfc_group_label"
 _GROUP_WRITES = (_CREATE, _UPDATE, _REMOVE_GROUP)
 _WRITES = (_SET, _REMOVE, *_GROUP_WRITES)
+_GROUP_PHASES = {
+    "after create",
+    "after duplicate",
+    "after rename",
+    "before remove",
+    "after group remove",
+}
+_PORT_PHASES = {"after set", "after absent port", "after remove", "after restore"}
 _RUN_LABEL = re.compile(re.escape(network.LABEL_PREFIX) + "[0-9a-f]{8}")
+_RUN_NETWORK = re.compile(
+    re.escape(network.NAME_PREFIX) + "vlan([0-9]{1,4})-([0-9a-f]{8})"
+)
 _SAVED_TYPES = (str, dict, list)
 _REFUSED = "device refused probe"
 _UNAVAILABLE = "unverified label inventories or owners"
@@ -604,10 +615,12 @@ def _comparison(row, same):
 
 
 def _occupied(stage, name):
-    if not name:
-        return False
-    lines = _lines(_data(stage.get("names")))
-    rows = network._csv_rows(lines, "name,resource")
+    return bool(name) and _held(_lines(_data(stage.get("names"))), name)
+
+
+def _held(text, name):
+    """Whether a group of another kind has one of the run's two names."""
+    rows = network._csv_rows(text, "name,resource")
     return any(
         row["resource"] != "vfc" and row["name"] in (name, name + "-r")
         for row in rows or []
@@ -930,11 +943,81 @@ def _wrote(inputs, *tools):
     ]
 
 
-def _run_label(inputs, saved, port=None):
-    try:
-        return _generated_name(inputs) or _test_label(inputs, saved, port)
-    except ValueError:
-        return None
+def _warned_labels(inputs):
+    rows = (inputs.history[i] for i in _titled(inputs, "network round trip"))
+    return {name for row in rows if (name := _warned_name(row))}
+
+
+def _attempted(inputs):
+    """Whether a write row, a readback after one, or an unskipped warning is left."""
+    if _wrote(inputs, *_WRITES) or inputs.stages.keys() & (
+        _PORT_PHASES | _GROUP_PHASES
+    ):
+        return True
+    skips = _titled(inputs, _SET)
+    skipped = any(inputs.history[i].get("status") == "SKIP" for i in skips)
+    return not skipped and bool(_warned_labels(inputs))
+
+
+def _grouped(inputs):
+    """Whether ST9 may have written a group. After a failed port summary it did not."""
+    if _wrote(inputs, *_GROUP_WRITES) or inputs.stages.keys() & _GROUP_PHASES:
+        return True
+    summaries = _titled(inputs, _SET)
+    stopped = any(inputs.history[i].get("status") == "FAIL" for i in summaries)
+    return not stopped and bool(_warned_labels(inputs))
+
+
+def _network_names(inputs, *phases):
+    """The names in each readable network listing of these phases."""
+    for phase in phases:
+        for index in _titled(inputs, f"hmc_list_virtual_networks ({phase})"):
+            try:
+                networks = _networks(inputs.history[index])
+            except (KeyError, TypeError, ValueError):
+                continue
+            yield {name for _, name in networks.values()}
+
+
+def _proven_labels(inputs):
+    """The run's label in its warning, and by the network that it alone added."""
+    before = [*_network_names(inputs, "baseline")]
+    phases = "after create", "after duplicate", "before delete"
+    later = set().union(*_network_names(inputs, *phases))
+    added = map(_RUN_NETWORK.fullmatch, later.difference(*before))
+    tags = {m[2] for m in added if m and inputs.vlan in (None, int(m[1]))}
+    proven = tags if before and len(tags) == 1 else set()
+    return _warned_labels(inputs) | {network.LABEL_PREFIX + tag for tag in proven}
+
+
+def _earlier_labels(inputs, saved, vios):
+    """Port labels and group names that were there before the run."""
+    baseline, final = (saved.get(key, Inventory()) for key in ("baseline", "final"))
+
+    def reads(title):
+        same = any(_comparison(inputs.history[i], True) for i in _titled(inputs, title))
+        return (baseline, final) if same else (baseline,)
+
+    ports = reads(f"network baseline compare ({vios} FC-port labels)")
+    labelled = {row["port_label"] for p in ports for row in (p.ports or {}).values()}
+    names = set().union(*(g.names or () for g in reads(_GROUP_CHECK)))
+    return {name.removesuffix("-r") for name in labelled | names}
+
+
+def _run_labels(inputs, saved, fresh, vios):
+    """The proven label, or else the first of its form that a later read adds."""
+    if proven := _proven_labels(inputs):
+        return proven
+    earlier = _earlier_labels(inputs, saved, vios)
+    later = [stage for phase, stage in saved.items() if phase != "baseline"]
+    later = [s for s in later if s.ports is not None or s.names is not None]
+    for stage in later or [fresh or Inventory()]:
+        labelled = [row["port_label"] for row in (stage.ports or {}).values()]
+        for shown in (*labelled, *sorted(stage.names or ())):
+            name = shown.removesuffix("-r")
+            if _RUN_LABEL.fullmatch(name) and name not in earlier:
+                return {name}
+    return set()
 
 
 def _warned_port(inputs, mapping=None):
@@ -961,56 +1044,63 @@ def _probed(inputs, vios, name):
     )
 
 
-def _targets(inputs, saved, fresh, mapping):
+def _targets(inputs, saved, fresh, mapping, run_labels):
     """Each port and group the run wrote, or that a verified read shows its label on."""
-    if not _wrote(inputs, *_WRITES):
+    if not _attempted(inputs):
         return set()
-    baseline = saved.get("baseline", Inventory())
-    port = next(iter(baseline.ports or {}), None) or _warned_port(inputs, mapping)
-    stages = (*saved.values(), fresh or Inventory())
-    labelled = [
-        (key, row["port_label"])
+    current = fresh or Inventory()
+    stages = (*saved.values(), current)
+    ports = {
+        key
         for stage in stages
         for key, row in (stage.ports or {}).items()
-    ]
-    name = _run_label(inputs, saved, port)
-    shown = {name} if name else set()
-    if not (name or port):
-        # Neither the baseline nor a warning is left. Go by the form of the label.
-        shown = {label for _, label in labelled if _RUN_LABEL.fullmatch(label)}
-        name = next(iter(shown)) if len(shown) == 1 else None
-    names = {name, f"{name}-r"} if name else set()
-    ports = {key for key, label in labelled if label in shown}
-    if port:
-        ports.add(port)
-    groups = names if _wrote(inputs, *_GROUP_WRITES) else set()
-    if _probed(inputs, mapping["vios"], name):
+        if row["port_label"] in run_labels
+    }
+    baseline = saved.get("baseline", Inventory()).ports
+    lists = [baseline, *(stage.ports for stage in saved.values())]
+    longest = max(filter(None, lists), key=len, default=current.ports or {})
+    warned = _warned_port(inputs, mapping)
+    if warned:
+        ports.add(warned)
+    # A longer later list means a baseline that lost a port, or a port added since.
+    firsts = [longest] if longest is baseline or not warned else []
+    if not ports:
+        firsts.append(baseline)
+    ports |= {next(iter(rows)) for rows in firsts if rows}
+    if all(_probed(inputs, mapping["vios"], name) for name in run_labels or {None}):
         ports.add(network.ABSENT_PORT)
+    names = {each for name in run_labels for each in (name, f"{name}-r")}
+    groups = names if _grouped(inputs) else set()
     for stage in stages:
         groups = groups | (names & (stage.names or set()))
     return {("ports", key) for key in ports} | {("groups", key) for key in groups}
 
 
+def _printed(kind, key):
+    """A damaged file can hold a port number of any length."""
+    return key[:32] if kind == "ports" else key
+
+
 def _listed(targets):
     parts = []
     for kind, title in (("ports", "ports"), ("groups", "vFC groups")):
-        if keys := sorted(key for each, key in targets if each == kind):
+        if keys := sorted(_printed(*each) for each in targets if each[0] == kind):
             parts.append(f"{title} {keys}")
     return " and ".join(parts)
 
 
 def unverified(inputs, unreadable):
     """Name what the run's own rows say it wrote, when no VIOS can be verified."""
-    if not _wrote(inputs, *_WRITES):
+    if not _attempted(inputs):
         return
-    name = _run_label(inputs, {})
+    names = sorted(_proven_labels(inputs))
     targets = {("ports", port)} if (port := _warned_port(inputs)) else set()
     if _probed(inputs, None, None):
         targets.add(("ports", network.ABSENT_PORT))
-    if name and _wrote(inputs, *_GROUP_WRITES):
-        targets |= {("groups", name), ("groups", f"{name}-r")}
-    label = f"FC-port label {name!r}" if name else ""
-    if what := " and ".join(filter(None, (label, _listed(targets)))):
+    if _grouped(inputs):
+        targets |= {("groups", each) for n in names for each in (n, f"{n}-r")}
+    labels_left = [f"FC-port label {name!r}" for name in names]
+    if what := " and ".join(filter(None, (*labels_left, _listed(targets)))):
         unreadable.append(
             f"Inspect {what}: ST9 may have changed them, but its VIOS is not verified"
         )
@@ -1160,7 +1250,7 @@ def _compare(
             if kind == "groups" and stage.groups and key in stage.groups
             for name in labels._members(stage.groups[key], known)
         }
-        detail = f"serving VIOS {vios!r} {kind} {key!r}"
+        detail = f"serving VIOS {vios!r} {kind} {_printed(kind, key)!r}"
         return f"{detail} observed members {sorted(members)}" if members else detail
 
     _prefix(findings, prefix, describe if owner_verified else None)
@@ -1276,7 +1366,14 @@ async def check(call, inputs, owners, mapping, *, mappings, findings, unreadable
         )
     own = set()
     if saved or fresh:
-        own = _targets(inputs, saved, fresh, first)
+        run_labels = _run_labels(inputs, saved, fresh, first["vios"])
+        own = _targets(inputs, saved, fresh, first, run_labels)
+        for name in sorted(run_labels) if fresh and own else ():
+            if _held(data["names"], name):
+                unreadable.append(
+                    f"Inspect {first['vios']!r} current group names: "
+                    f"a group of another kind holds {name!r} or '{name}-r'"
+                )
     else:
         unverified(inputs, unreadable)
     _compare(

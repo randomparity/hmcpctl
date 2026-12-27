@@ -4,7 +4,8 @@
 [#2437](https://github.com/randomparity/hmcpctl/issues/2437). It extends the step table of
 the [port label design](2026-12-24-st9-port-label-steps-design.md) to the group steps.
 [#2475](https://github.com/randomparity/hmcpctl/issues/2475) adds the [names to
-inspect](#names-to-inspect).
+inspect](#names-to-inspect), and [#2597](https://github.com/randomparity/hmcpctl/issues/2597)
+[corrects them](2026-12-27-st9-label-recovery-names-design.md).
 
 ## Problem
 
@@ -68,8 +69,9 @@ for this system, VIOS and `N`. A write the runner rejected before sending it giv
   the final read and the current read must also agree. After a port stop they must hold the
   same ports, with the port off its original, and none of the three may hold `N` or `R`. After
   a group stop they must hold the same ports and groups, with `N` or `R` among the groups.
-- **2:** anything else. That includes a failed create that left nothing, and a removal whose
-  reply was lost although the group is gone: ST9 did not prove its own cleanup.
+- **2:** a group of another kind holds `N` or `R` in the current read, even if the conditions for
+  0 or 1 hold, and anything else. That includes a failed create that left nothing, and a removal
+  whose reply was lost although the group is gone: ST9 did not prove its own cleanup.
 
 A group of this run cannot exist after a port stop, so recovery names it and exits 2 whichever
 of the three reads shows it. Until now only the final read was checked.
@@ -82,29 +84,38 @@ reported whatever the replay says.
 Each check used to name what it saw itself. A set that timed out and was followed by a failed
 final read therefore gave exit 2 without the names. Now one place collects them.
 
-The run's own targets are:
+ST9 wrote a label if the file holds a row of a label write, a readback that follows one, or the
+arm's label warning without the row that skips the label steps. The run's own targets are then:
 
-- **Port:** the first port of the verified baseline, if any row of a label write survives.
-  Without that baseline it is the port in the run's warning, if the warning is exactly the one
-  the arm prints for this VIOS. A port that shows `N` in a verified read is a target too, and so
-  is `fcs9999` if its call or readback survives without the verified refusal. If neither
-  `N` nor the port is known, a port whose label has the form of a run's label counts as showing
-  it. If there is one such label, it is taken for `N`.
-- **Groups:** `N` and `R`, if any row of a group write survives. After a port stop, only those
-  of the two that a verified read shows.
+- **Port:** the first port of the verified baseline, and the port in the run's warning, if the
+  warning is exactly the one the arm prints for this VIOS. A port that shows `N` in a verified read
+  is a target too. If a later saved read lists more ports, the baseline may have lost its first
+  one, so its first port counts only if the warning and `N` give none. If neither the baseline nor
+  the warning gives a port, the first one of the longest saved list, or else of the current list,
+  is a target. So is `fcs9999` if its call or readback survives without the verified refusal.
+- **Groups:** `N` and `R`, if a row of a group write or a readback that follows one survives, or if
+  the warning does and no failed port summary shows that ST9 stopped before its groups. Otherwise
+  only those of the two that a verified read shows.
 
-A saved stage is a verified read if its owners and slots match the original owners and the first
-saved mapping. A mismatch with a later mapping row is reported, but the stage still counts. The
-current read is verified if its owners and slots are not disputed. The rows of any other read
-are not used.
+A saved stage is a verified read if its owners match the original owners and its slots match the
+first saved mapping. After a failed owner or slot read in the baseline, ST9 skipped the labels,
+and recovery uses that baseline without comparing slots. A mismatch with a later mapping row is
+reported, but the stage still counts. The current read is verified if its owners and slots are not
+disputed. The rows of any other read are not used.
 
-`N` comes from the network rows, the warning or the first readback, as in the replay. From the
-network rows or the warning it carries the run's random tag, so `N` and `R` never name another
-run's label. If a damaged file leaves only a port label to go by, that can be the label of an
-earlier run, and recovery then names that run's port or group. If no VIOS is verified, recovery
-names `N`, the port in the warning, `fcs9999` if its probe was sent and, after a group write,
-`R`. It says that the VIOS is not verified. `N` then comes only from the network rows or the
-warning. For a file without a usable system or partition name, it comes only from the warning.
+`N` comes from the network rows and the warning. Both carry the run's random tag. The label in the
+warning counts even if the rest of its text was altered. A network counts if its name has the form
+of ST9's own, on the saved test VLAN if there is one, if a listing after a create or before a
+delete shows it, and if no readable baseline listing does. One of those must be left. If more than
+one tag remains, the network rows give no `N`. If neither source gives it, `N` is the first label
+or group name of a run's form in the saved reads after the baseline. The current read counts only
+if none of those reads is left. A name that was there before the run does not count: one that the
+baseline shows, or that the final read shows if ST9's comparison row says that it equals the
+baseline.
+
+If no VIOS is verified, recovery names `N`, the port in the warning, `fcs9999` if its probe was sent
+and, after a group write, `R`. It says that the VIOS is not verified. `N` then comes only from the
+network rows or the warning.
 
 - **Exit 0** names nothing.
 - **Exit 1** names what the current read shows, as before. If the `fcs9999` probe was not
@@ -112,9 +123,10 @@ warning. For a file without a usable system or partition name, it comes only fro
 - **Exit 2 from a label check** names every target that no finding names, in one line. It also
   names any other port or group that differs between two verified reads, middle stages included.
 
-The names are added only when another message or a saved difference already gives exit 2, so
-they cannot change the exit code. They ask for inspection and suggest no repair. The messages
-about a failed step no longer repeat them.
+A port name is cut after 32 characters. The names are added only when another message or a saved
+difference already gives exit 2, so they cannot change the exit code. The one exception is a file
+whose label rows are all lost: its warning alone gives exit 2. They ask for inspection and suggest
+no repair. The messages about a failed step no longer repeat them.
 
 ## Damaged subtask values
 
@@ -147,10 +159,11 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
   - A file with several consistent edits can pass.
   - After exit 2, a target may turn out to be unchanged: the write was refused or never sent, or
     its restoration was proven before another check failed.
-  - A file that lost or changed saved rows can leave a name out, even if another row, read or
-    warning still holds it. It can also add a port or group that carries the label of an
-    earlier run. The operator then compares the baseline, the saved port and group
-    reads, the final rows and the warning, if there is one, by hand.
+  - If the baseline, the network rows and the warning are all lost, and no comparison row says
+    that the final read equals the baseline, the label of an earlier run can be taken for `N`.
+    The message asks only for inspection.
+  - A name is left out if it survives only in a read that is not verified or in another kind of
+    row, such as the text of a refusal. So is a port that survives only in an altered warning.
 - **Covered elsewhere:** interrupted runs without a surviving record (#2394).
 
 ## Threat model
@@ -159,7 +172,8 @@ can end in exit 0 before any check runs, still see the damaged row and do not ap
   widened, and no call is added.
 - **Actor:** a damaged or hand-edited file, and an HMC trusted to authenticate.
 - **Control:** exact titles, types and values. Saved text is never run. Messages name the VIOS,
-  the port, the step from the table and group names of the run's own fixed pattern.
+  the step from the table, the run's own port and groups, and any other port or group that
+  differs between two verified reads. A port name is cut after 32 characters.
 - **Out of scope:** a file forged to look sound.
 
 ## Success

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -4568,6 +4569,198 @@ def test_label_names_nothing_after_a_skip(label_run, monkeypatch):
     monkeypatch.setattr(hmc, "_" + _PORTS, lambda args: ("FAIL", None))
     out = recover(2, VIOS, "current ports")
     assert "fcs" not in out and "may have changed" not in out
+
+
+_EARLIER = "hmcl-0000beef"
+
+
+def _changed_by_st9(out):
+    """What the line of names lists."""
+    return re.search(
+        r"Inspect 'vios-A' ((?:ports|vFC groups) \[[^;]*): ST9 may have changed them",
+        out,
+    )[1]
+
+
+def _lose(rows, *titles, network_rows=True):
+    """Drop every row with one of these titles and, if asked, ST9's network rows."""
+    gone = _network_rows(rows) if network_rows else []
+    assert set(titles) <= {row["tool"] for row in rows}
+    rows[:] = [r for r in rows if r["tool"] not in titles and r not in gone]
+
+
+@pytest.mark.parametrize("suffix", ["", "-r"])
+def test_label_current_group_of_another_kind(label_run, monkeypatch, suffix):
+    """Another kind of group took the run's name after ST9 ended."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(other_groups=("spare,msp",))
+    _, _, recover = label_run(hmc)
+    recover(0, "CLEAN")
+    hmc.other_groups += (f"{_LABEL_NAME}{suffix},msp",)
+    recover(2, VIOS, f"another kind holds '{_LABEL_NAME}'")
+
+
+@pytest.mark.parametrize("last", ["test label", "after set", "after create"])
+def test_label_names_of_a_run_cut_off(label_run, monkeypatch, last):
+    """An interrupted run has no summary, final read or warning."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A", "fcs1": _EARLIER})
+    rows, _, recover = label_run(hmc)
+    end = max(i for i, row in enumerate(rows) if row["tool"].endswith(f"{last})"))
+    del rows[end + 1 :]
+    names = _changed_by_st9(recover(2))
+    groups = f" and vFC groups ['{_LABEL_NAME}', '{_LABEL_NAME}-r']"
+    assert names == "ports ['fcs0']" + (groups if last == "after create" else "")
+
+
+def test_label_names_the_written_port_after_another_is_added(label_run, monkeypatch):
+    """The first write was refused, a new port is listed first, and the run was cut off."""
+    hmc = FakeHMC(fc_labels={"fcs1": "prod A"})
+    _label_fault(hmc, 1, "refused")
+
+    def add():
+        hmc.fc_labels = {"fcs0": "", **hmc.fc_labels}
+
+    _at_label_read(monkeypatch, "after set", add)
+    rows, _, recover = label_run(hmc)
+    del rows[
+        1 + max(i for i, r in enumerate(rows) if r["tool"].endswith("after set)")) :
+    ]
+    assert _changed_by_st9(recover(2)) == "ports ['fcs1']"
+
+
+@pytest.mark.parametrize("readback", [True, False])
+@pytest.mark.parametrize("at", _LEFT)
+def test_label_names_without_the_rows_of_a_write(label_run, monkeypatch, at, readback):
+    """Every row of the last kind of write is lost. A readback or the warning is left."""
+    rows, _, recover = _lost_write(label_run, monkeypatch, at, "both")
+    listed = _changed_by_st9(recover(2, "'fcs0'", *_LEFT[at]))
+    writes = _LABEL_WRITES if at == 1 else _LABEL_WRITES[2:]
+    phase = "after set" if at == 1 else "after create"
+    gone = {r["tool"] for r in rows if r["tool"].startswith(writes)}
+    if readback:
+        gone.add("network round trip")
+    else:
+        gone |= {r["tool"] for r in rows if r["tool"].endswith(f"{phase})")}
+    _lose(rows, *gone, network_rows=False)
+    out = recover(2, "'fcs0'", *_LEFT[at])
+    assert not readback or _changed_by_st9(out) == listed
+
+
+@pytest.mark.parametrize("phase", ["after set", "after absent port"])
+def test_label_names_from_any_port_read(label_run, monkeypatch, phase):
+    """Only one port read is left to hold the run's label."""
+    hmc = FakeHMC(fc_labels={"fcs0": "prod A"})
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    _label_fault(hmc, 5, "lost")
+    run = hmc._hmc_run_command
+
+    def fail():
+        setattr(hmc, "_" + _GROUPS, lambda args: ("FAIL", "lost"))
+        hmc._hmc_run_command = lambda args: (
+            ("FAIL", "lost") if args["cmd"].startswith("lslabelvios") else run(args)
+        )
+
+    _at_label_read(monkeypatch, "after create", fail)
+    rows, _, recover = label_run(hmc)
+    fail()
+    listed = _changed_by_st9(recover(2))
+    assert (
+        listed == f"ports ['fcs0'] and vFC groups ['{_LABEL_NAME}', '{_LABEL_NAME}-r']"
+    )
+    other = {"after set", "after absent port"} - {phase}
+    lost = f"{_PORTS} (FC-port labels, {other.pop()})"
+    _lose(rows, "network round trip", lost)
+    assert _changed_by_st9(recover(2)) == listed
+
+
+@pytest.mark.parametrize("lost", ["", "network round trip", "network rows"])
+@pytest.mark.parametrize("at", _LEFT)
+def test_label_names_without_a_partition(label_run, monkeypatch, at, lost):
+    """The network rows or the warning hold the label when no VIOS is verified."""
+    import asyncio
+
+    import live_test_recovery as recovery
+    from live_test.recovery import network as recovery_network
+
+    older = "0000000F-0000-4000-8000-00000000000F"
+    name = f"{network.NAME_PREFIX}vlan3200-0000beef"
+    monkeypatch.setitem(EXISTING, older, (3200, name))
+    rows, _, _ = _lost_write(label_run, monkeypatch, at, "both")
+    if lost:
+        titles = [lost] if lost == "network round trip" else []
+        _lose(rows, *titles, network_rows=not titles)
+    document = {"config": {"system_name": SYSTEM}, "artifacts": {}, "results": rows}
+    inputs = recovery.network_inputs_from_document(document, [9])
+    with pytest.raises(recovery.StateUnreadable) as caught:
+        asyncio.run(recovery_network.check_network(None, inputs))
+    assert f"Inspect FC-port label '{_LABEL_NAME}'" in str(caught.value)
+    assert (f"'{_LABEL_NAME}-r'" in str(caught.value)) == (at == 5)
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_label_names_a_long_port_in_short(label_run, monkeypatch, verified):
+    """A damaged port number cannot flood the report."""
+    rows, saved, recover = _lost_write(label_run, monkeypatch, 1, "both")
+    warning = saved["network round trip"]
+    warning["data"] = warning["data"].replace("'fcs0'", f"'fcs{'1' * 100}'")
+    _lose(rows, f"{_PORTS} (FC-port labels, baseline)")
+    if not verified:
+        _lose(rows, "hmc_get_system", network_rows=False)
+    out = recover(2, "'fcs1111")
+    assert "1" * 40 not in out
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_label_names_no_earlier_label_without_a_warning(label_run, monkeypatch, group):
+    """The first write was refused, so the port still shows an earlier run's label."""
+    labels = {"fcs0": _EARLIER, "fcs1": _EARLIER}
+    hmc = FakeHMC(fc_labels=labels, groups={_EARLIER} if group else set())
+    _label_fault(hmc, 1, "refused")
+    rows, _, recover = label_run(hmc)
+    assert _changed_by_st9(recover(2)) == "ports ['fcs0']"
+    _lose(rows, "network round trip")
+    assert _changed_by_st9(recover(2)) == "ports ['fcs0']"
+
+
+@pytest.mark.parametrize("lost", ["row", "entry", "refused", "refused, no group"])
+def test_label_names_no_earlier_label_without_a_baseline(label_run, monkeypatch, lost):
+    """The baseline of the ports is lost. Other reads still show an earlier label."""
+    monkeypatch.setattr(network.secrets, "token_hex", lambda n: _LABEL_TAG)
+    refused = lost.startswith("refused")
+    labels = {"fcs0": _EARLIER if refused else "", "fcs1": _EARLIER}
+    # Without the group, only the final port read shows that the label is older.
+    groups = set() if lost.endswith("no group") else {_EARLIER}
+    hmc = FakeHMC(fc_labels=labels, groups=groups)
+    if refused:
+        _label_fault(hmc, 1, "refused")
+    rows, saved, recover = label_run(hmc)
+    recover(2 if refused else 1)
+    title = f"{_PORTS} (FC-port labels, baseline)"
+    if lost == "entry":
+        # The baseline then starts with the other port.
+        del saved[title]["data"][0]
+        _lose(rows)
+    elif lost == "row":
+        _lose(rows, title)
+    else:
+        _lose(rows, title, "network round trip")
+    out = recover(2, "'fcs0'")
+    names = _changed_by_st9(out)
+    assert "'fcs1'" not in names and _EARLIER not in names
+    assert (_LABEL_NAME in names) != refused
+
+
+def test_label_names_nothing_after_a_skip_with_a_warning(label_run, monkeypatch):
+    """Another change before the final read gives a run that wrote nothing a warning."""
+    hmc = FakeHMC(fc_labels={"fcs0": "keep", network.ABSENT_PORT: "spare"})
+    change = lambda: hmc.fc_labels.update(fcs0="other")  # noqa: E731
+    _at_label_read(monkeypatch, "final", change)
+    _, saved, recover = label_run(hmc)
+    assert "vFC group labels" in saved["network round trip"]["data"]
+    recover(1, "'fcs0'")
+    monkeypatch.setattr(hmc, "_" + _PORTS, lambda args: ("FAIL", None))
+    assert "may have changed" not in recover(2, "current ports")
 
 
 def test_label_port_foreign_group_after_failed_cleanup(label_run):
