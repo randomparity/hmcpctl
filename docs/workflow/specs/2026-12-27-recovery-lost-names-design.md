@@ -29,7 +29,7 @@ network rows (#2595).
 ### Failure model
 
 1. **Actors and deployments:** a local operator, on a saved file.
-2. **Invariants and assets:** no `CLEAN` for the damage above; no needless exit 2; only reads.
+2. **Invariants and assets:** no `CLEAN` for the damage above; no needless exit 2; read-only.
 3. **Accepted:** a file edited to look undamaged; loss of the write rows and later reads that
    leaves a stop row; a file without a target that lost its write rows, as older
    versions stopped in more ways; lost `artifacts` outside the network arm.
@@ -39,7 +39,7 @@ network rows (#2595).
 ## Success
 
 - Each damaged file exits 2, says what was not checked and prints no `CLEAN`.
-- Undamaged controls keep their exit codes: other selections with subtask 9, skipped VLAN steps,
+- Undamaged controls keep their exit codes: other selections of subtask 9, skipped VLAN steps,
   refused and interrupted runs, older files, `network-core`.
 
 ## Validation
