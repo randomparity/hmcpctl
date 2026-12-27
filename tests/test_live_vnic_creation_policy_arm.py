@@ -3844,6 +3844,77 @@ async def test_fixture_history_matches_the_partition_before_its_stamp(
 
 
 @pytest.mark.asyncio
+async def test_fixture_cleanup_accepts_packets_in_another_letter_case(
+    fixture_wire, fixture_packet, source_packet, tmp_path, monkeypatch
+):
+    """Three packets, three spellings; the stored packet and its digest keep the text."""
+    w, p = fixture_wire, fixture_packet
+    respell(monkeypatch, w, p, ("ABCDEF",))
+    source_packet.update(system_uuid=SYS_UPPER, lpar_uuid=UPPER)
+    assert (await fixture_prepare(w, p, tmp_path))["status"] == "PREPARED"
+    records = await fixture_sources(w, p, source_packet, tmp_path, 1)
+    cleanup = fixture_cleanup_packet(p, tmp_path) | {
+        "system_uuid": "aBcDeF" + SYS_LOWER[6:],
+        "source_declaration": "complete-set",
+        "source_evidence": records,
+    }
+    ready = await arm.preflight(w.client(), cleanup, tmp_path / "cleanup-preflight")
+    assert ready["status"] == "READY", ready
+    assert ready["packet"] == cleanup
+    assert ready["packet_sha256"] == arm.digest(cleanup)
+    cleanup["baseline_sha256"] = ready["baseline_sha256"]
+    result = await arm.capture(w.client(), cleanup, tmp_path / "cleanup")
+    assert result["status"] == "CLEAN", result
+    assert (await arm.recover(w.client(), cleanup, result))["status"] == "CLEAN"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key,value,refusal",
+    [
+        *(
+            (key, bad, "different context" if bad == OTHER else "exact system")
+            for key in ("system_uuid", "lpar_uuid")
+            for bad in NOT_THE_TARGET
+        ),
+        ("owner_token", "Test-owner", "different context"),
+        ("configured_profile", "TEST", "different context"),
+    ],
+)
+async def test_fixture_cleanup_refuses_a_source_packet_of_another_target(
+    fixture_wire, fixture_packet, source_packet, tmp_path, key, value, refusal
+):
+    w, p = fixture_wire, fixture_packet
+    assert (await fixture_prepare(w, p, tmp_path))["status"] == "PREPARED"
+    records = await fixture_sources(w, p, source_packet, tmp_path, 1)
+    path = Path(records[0]["packet"])
+    fixture_input(path, json.loads(path.read_text()) | {key: value})
+    cleanup = fixture_cleanup_packet(p, tmp_path) | {
+        "source_declaration": "complete-set",
+        "source_evidence": records,
+    }
+    with pytest.raises(ValueError, match=refusal):
+        await arm._fixture_inputs(w.client(), cleanup)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("both", [False, True])
+@pytest.mark.parametrize("value", ["abcdef00", "", None, OTHER])
+async def test_fixture_history_refuses_a_packet_of_another_system(
+    fixture_wire, fixture_packet, tmp_path, value, both
+):
+    """An equal value on both sides must still be a UUID, and the prepared one."""
+    w, p = fixture_wire, fixture_packet
+    history = await fixture_prepare(w, p, tmp_path)
+    assert history["status"] == "PREPARED", history
+    changed = p | {"system_uuid": value}
+    if both:
+        history.update(packet=changed, packet_sha256=arm.digest(changed))
+    with pytest.raises(ValueError, match="binding differs|exact system|signature"):
+        arm._fixture_prepared(w.client(), changed, history)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("removed", [UPPER, OTHER, "", None])
 async def test_fixture_delete_result_names_the_captured_partition(
     fixture_packet, monkeypatch, removed

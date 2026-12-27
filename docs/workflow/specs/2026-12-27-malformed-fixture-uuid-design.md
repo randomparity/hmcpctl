@@ -16,8 +16,7 @@ read after the create, writes a FAIL row and is dropped.
 - Fixture: the create step fails, so nothing assigns the slot. Cleanup runs as for a missing
   UUID: it requests the delete by name only if that partition shows this run's marker. Every
   refusal prints a recovery row. An empty UUID counts as missing.
-- Probe: its cleanup checks the marker and removes the slot. The fixture follows only if that
-  succeeds.
+- Probe: its cleanup checks the marker and removes the slot. No fixture is created after it.
 - Failed create: `_Absence` gains a second unconfirmed value: marker read, UUID malformed. Both
   creates state that in their "not confirmed absent" row and delete nothing. The probe is then
   known to exist, so no fixture is created.
@@ -39,7 +38,7 @@ cover each packet's own text; requests use each packet's own spelling.
 
 ## Success
 
-1. A malformed fixture UUID from the three sources above leads to no assignment request.
+1. A malformed UUID of fixture or probe, from the sources above, leads to no assignment request.
 2. Its delete is requested if name and marker match, never with the malformed value. If not, or
    if the HMC still lists that value and the delete fails, a recovery row says so.
 3. After a failed create, the row says that the marker was read and the UUID is malformed.
@@ -51,8 +50,8 @@ cover each packet's own text; requests use each packet's own spelling.
 ## Validation
 
 - `focused-test`, `tests/scripts/test_pcie.py`: the three sources with own and foreign marker
-  (1, 2), a malformed probe UUID and a failed delete (2), failed creates (3). Red: an assignment
-  is sent, no delete follows, or the row lacks the text.
+  (1, 2), a malformed probe UUID and a failed delete (1, 2), failed creates without a delete or
+  fixture (3). Red: an assignment, no delete, or no such text.
 - `focused-test`, `test_live_bare_cec.py`: malformed reply, no assignment or power-on (1).
 - `focused-test`, `tests/test_live_vnic_creation_policy_arm.py`: a cleanup whose packets differ
   in letter case ends CLEAN; bad values are refused (4). The digest pin covers 5.
