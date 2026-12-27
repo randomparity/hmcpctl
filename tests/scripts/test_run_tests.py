@@ -1857,7 +1857,13 @@ def test_hang():
     assert result["handler_restored"]
 
 
-_GROUPS = ("domain-and-unit", "application", "procedure-arms", "tooling")
+_GROUPS = (
+    "domain-and-unit",
+    "application",
+    "procedure-arms-pairing",
+    "procedure-arms-rest",
+    "tooling",
+)
 
 
 def _group_project(root: Path) -> None:
@@ -1878,6 +1884,7 @@ def _group_project(root: Path) -> None:
         "tests/app/nested/test_future.py",
         "tests/scripts/test_tooling.py",
         "tests/test_live_case.py",
+        *run_tests.PAIRING_ARMS,
         "tests/unit/test_tool_registry.py",
         "tests/unit/test_tool_schema_templates.py",
         "tests/domain/test_domain.py",
@@ -1924,10 +1931,12 @@ def test_group_selection_partitions_current_and_future_files(tmp_path: Path) -> 
         collect(run_tests._group_arguments(group, tmp_path)) for group in _GROUPS
     ]
     assert set.union(*members) == baseline
-    assert sum(map(len, members)) == len(baseline) == 11
+    assert sum(map(len, members)) == len(baseline) == 15
     assert any("future_test.py" in item for item in members[0])
     assert len(members[0]) == 4
     assert len(members[1]) == 5
+    assert members[2] == {f"{path}::test_case" for path in run_tests.PAIRING_ARMS}
+    assert members[3] == {"tests/test_live_case.py::test_case"}
     for name in ("test_cli_commands.py", "test_cli_e2e.py"):
         assert f"tests/app/{name}::test_case" in members[0]
     assert "tests/app/test_cli_future.py::test_case" in members[1]
@@ -1980,7 +1989,16 @@ def test_group_selection_partitions_repository_collection() -> None:
     assert sum(map(len, members)) == len(union), "groups overlap"
 
 
-@pytest.mark.parametrize("group", ["unknown", "procedure-arms"])
+def test_pairing_group_fails_when_a_listed_file_is_missing(tmp_path: Path) -> None:
+    _group_project(tmp_path)
+    missing = run_tests.PAIRING_ARMS[-1]
+    (tmp_path / missing).rename(tmp_path / "tests/test_live_renamed.py")
+    result = _group_command(tmp_path, "--group", "procedure-arms-pairing", "--serial")
+    assert result.returncode != 0
+    assert missing in result.stderr
+
+
+@pytest.mark.parametrize("group", ["unknown", "procedure-arms-rest"])
 def test_group_unknown_and_empty_arm_refuse_before_popen(tmp_path, monkeypatch, group):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(run_tests, "GROUP", group, raising=False)
@@ -2074,6 +2092,16 @@ def test_real_group_coverage_union_and_exact_floor(tmp_path, complete):
     assert result.returncode == (0 if complete else 2), result.stdout + result.stderr
     assert ("combined coverage gate passed" in result.stdout) is complete
     assert all(p.read_bytes() == data for p, data in originals.items())
+
+
+@pytest.mark.parametrize("absent", _GROUPS)
+def test_group_coverage_requires_the_artifact_of_each_group(tmp_path, absent):
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    for group in _GROUPS:
+        if group != absent:
+            (tmp_path / f"test-coverage-amd64-py{version}-{group}").mkdir()
+    with pytest.raises(ValueError, match="one selected-version artifact for each"):
+        run_tests._combine_coverage(version, tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -2246,7 +2274,7 @@ def test_group_coverage_native_failure_and_ambient_env(
     assert "combined coverage gate passed" not in captured.out
     assert "coverage" in captured.err
     if failure == "report":
-        assert calls == ["json"] * 4 + ["combine", "report"]
+        assert calls == ["json"] * len(_GROUPS) + ["combine", "report"]
 
 
 def test_group_and_combine_modes_are_exclusive(tmp_path):

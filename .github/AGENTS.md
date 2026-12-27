@@ -10,7 +10,7 @@ Read this also for `justfile` and `.pre-commit-config.yaml` changes.
   `uv run --no-sync prek run --all-files`. Setup installs the hook, not a
   global prek binary. Hooks and CI invoke canonical recipes.
 - Read the [CI execution model](../docs/workflow/agent-operations.md#what-a-green-just-verify-does-not-cover)
-  before changing the graph. Preserve per-version producers, exactly four
+  before changing the graph. Preserve per-version producers, exactly five
   matching coverage artifacts, failure/skip/cancellation guards, isolated native
   coverage reads, combined coverage floors, and downstream wheel/library checks.
 - `just verify` remains a standalone local check. A successful shard still
