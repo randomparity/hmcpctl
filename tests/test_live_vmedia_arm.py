@@ -1428,8 +1428,7 @@ async def test_a_stale_restored_identity_stops_every_write(
 
     assert _mutations(hmc) == []
     assert value is None or "test-results-round2.json" in str(state.results)
-    by_hand = f"check the test partition with UUID {value} by hand"
-    named = by_hand in str(state.results)
+    named = "by hand, whatever recovery reports" in str(state.results)
     assert named is (key == "lp3_uuid" and value is not None)
     # Recovery can confirm a file without a partition UUID, but not one without a VIOS.
     assert key == "vios_uuid" or "always exits 2" not in str(state.results)
@@ -2119,6 +2118,7 @@ async def test_one_wrong_discovery_read_does_not_claim_the_operators_repository(
     assert not state.artifacts.vmedia_repo_created
     assert state.artifacts.vmedia_repo_pending is None
     assert "before create" in str(_failed(state))
+    assert "the read after the delete failed" not in str(state.results)
 
 
 @pytest.mark.asyncio

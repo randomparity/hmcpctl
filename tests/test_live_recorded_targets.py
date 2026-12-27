@@ -146,7 +146,7 @@ async def test_st0_stops_when_something_is_left_on_another_target(
     assert "on the file of the run that made it" in message
     assert "only copied the record proves nothing when it is CLEAN" in message
     assert "the earlier run's file" not in message
-    by_hand = message.find(f"check the test partition with UUID {FIRST} by hand")
+    by_hand = message.find(f"with UUID {FIRST} by hand")
     assert (by_hand != -1) is (target == "lp3_uuid")
     assert by_hand < message.index("When nothing is left")
     assert getattr(state.artifacts, target) == FIRST
