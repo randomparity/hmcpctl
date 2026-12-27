@@ -2014,9 +2014,7 @@ def test_a_group_procedure_never_passes_over_an_unusable_row(
     arm = import_module(f"live_test.arms.{module}")
     task = recovery.runner.SUBTASK_GROUPS[group][0]
 
-    async def recovered(*_):
-        return {"status": "clean"}
-
+    recovered = AsyncMock(return_value={"status": "clean"})
     monkeypatch.setattr(arm, "recover_document", recovered)
     monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
     path = tmp_path / "results.json"
@@ -2033,6 +2031,8 @@ def test_a_group_procedure_never_passes_over_an_unusable_row(
         assert ("results row 2: " in captured.err) == (code == 2)
         attested = "CLEAN: " in captured.out or "PAGING clean" in captured.out
         assert not (code == 2 and attested)
+    # The profile contract reserves its one attempt in there; statistics reserves none.
+    assert recovered.await_count == (1 if module == "memory_statistics" else 4)
 
 
 def test_a_paging_difference_is_reported_beside_an_unusable_row(
@@ -2079,6 +2079,20 @@ def test_the_st46_and_st42_routes_name_an_unusable_row(
     captured = capsys.readouterr()
     assert "results row 1: the subtask" in captured.out + captured.err
     assert "CLEAN" not in captured.out
+
+
+def test_an_unusable_row_leaves_the_st46_attempt_held(tmp_path, capsys):
+    from live_test import profile_evidence as profiles
+
+    path = tmp_path / profiles.arm.CORE_RESULT
+    run = {"group": profiles.arm.CORE_GROUP, "subtasks": [46], "partial": False}
+    path.write_text(json.dumps({"run": run, "results": [_row("46", "x")]}))
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "results row 1: the subtask" in capsys.readouterr().err
+    assert json.loads((tmp_path / profiles.RECEIPT).read_text()) == {"held": True}
+    path.write_text(json.dumps({"run": run, "results": [_row(46, "x")]}))
+    assert recovery.main(["--results", str(path)]) == 2
+    assert "ERROR: cannot read" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("rows", [None, {}, "x"])
