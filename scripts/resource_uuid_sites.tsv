@@ -13,35 +13,10 @@
 #2382	scripts/live_test/arms/storage_lifecycle.py	_Lifecycle.mapped_disk_refusal	pattern	1	r"'(?:https?://[^/'\\s]+)?/rest/api/uom/(?:ManagedSystem/[\\da-fA-F-]{36}/)?"\n            rf"LogicalPartition/(?i:{re.escape(self.lpar_uuid)})'"
 #2382	scripts/live_test/arms/storage_lifecycle.py	_Scenario.names_partition	fold	1	self.lpar_uuid.casefold()
 #2382	scripts/live_test/arms/storage_lifecycle.py	applied_client	fold	1	uuid.lower()
-#2382	scripts/live_test/arms/vios_ame_source.py	_history_matches	compare	1	actual.get("uuid") != identity
-#2382	scripts/live_test/arms/vios_ame_source.py	validate_packet	compare	1	_uuid(s["uuid"]) != s["uuid"]
 #2382	scripts/live_test/arms/vios_backup.py	<module>	pattern	1	r"[0-9A-Fa-f-]{36}"
 #2382	scripts/live_test/arms/vios_backup.py	_Arm.preconditions	pattern	1	_UUID.fullmatch(uuid)
 #2382	scripts/live_test/arms/vios_backup.py	_mapping_keys	key	1	frozenset(\n        (m.get("id"), m.get("lpar_uuid"), m.get("backing_kind"), m.get("backing_name"))\n        for m in data\n    )
-#2382	scripts/live_test/arms/vios_boot_source.py	_cleanup	compare	1	ident["vios_uuid"] in restored["stable"]["vios"]
-#2382	scripts/live_test/arms/vios_boot_source.py	_detail_identity	compare	1	observed != ident["vios_uuid"]
-#2382	scripts/live_test/arms/vios_boot_source.py	_detail_identity	key	1	b1["vios"][ident["vios_uuid"]]
-#2382	scripts/live_test/arms/vios_boot_source.py	_history_matches	compare	1	ident["vios_uuid"] not in b0["vios"]
-#2382	scripts/live_test/arms/vios_boot_source.py	parse_native_header	compare	1	_uuid(cells["uuid"]) != _uuid(identity["vios_uuid"])
-#2382	scripts/live_test/arms/vios_boot_source.py	recover	compare	1	document["fixture"]["vios_uuid"] not in current["stable"]["vios"]
-#2382	scripts/live_test/arms/vios_boot_source.py	validate_packet	compare	1	_uuid(s["uuid"]) != s["uuid"]
 #2382	scripts/live_test/arms/vmedia.py	_owns_repository	compare	1	state.artifacts.vmedia_vg_uuid == vg
-#2382	scripts/live_test/st42_identity.py	_cli_vios	compare	1	uid in ids
-#2382	scripts/live_test/st42_identity.py	_cli_vios	fold	1	uid.lower()
-#2382	scripts/live_test/st42_identity.py	_cli_vios	key	1	ids.add(uid)
-#2382	scripts/live_test/st42_identity.py	_cli_vios	key	1	peers[uid]
-#2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	groups.get(release.group) != group.uuid
-#2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	owners != [group.uuid]
-#2382	scripts/live_test/st42_identity.py	_group_inventory	compare	1	uid == group.uuid
-#2382	scripts/live_test/st42_lifecycle.py	recover	compare	1	row["group"]["uuid"] in snapshot.groups.values()
-#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	compare	1	vg_uuid.lower() != self.group.uuid
-#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	compare	1	vios_uuid.lower() != self.target.vios_uuid
-#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	fold	1	vg_uuid.lower()
-#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_group	fold	1	vios_uuid.lower()
-#2382	scripts/live_test/st42_native.py	ReleasedClient._guarded_peers	fold	1	system_uuid.casefold()
-#2382	scripts/live_test/st42_native.py	_canonical_route	fold	1	part.lower()
-#2382	scripts/live_test/vios_source_support.py	_profile_links	compare	1	_uuid(bits[5]) != parent
-#2382	scripts/live_test/vios_source_support.py	_system	compare	1	identity != p["system"]["uuid"]
 #2383	scripts/live_test/arms/dedicated_pcie.py	_created_despite_failure	pattern	1	r"'UUID':\\s*'([0-9A-Fa-f-]{36})'"
 #2383	scripts/live_test/arms/dedicated_pcie.py	_fixture_creation_identity	pattern	1	r"'UUID':\\s*'([0-9A-Fa-f-]{36})'"
 #2383	scripts/live_test/arms/dedicated_pcie.py	cleanup_dedicated	compare	1	final.lpar_uuid != fixture.lpar_uuid
@@ -135,3 +110,5 @@ tests/test_live_st42_reservation.py::test_claim_survives_replacement_and_missing
 tests/test_live_st42_reservation.py::test_claim_survives_replacement_and_missing_observations	Output receipt carries a generated ownership token with fixed spelling.	scripts/live_test/st42_output.py	_receipt	parse	1	uuid.UUID(row["owner"])
 tests/test_live_st42_reservation.py::test_later_attempt_archives_receipt_and_original_still_recovers	The exact generated attempt token identifies a receipt archive filename.	scripts/live_test/st42_reservation.py	_archive	compare	1	str(uuid.UUID(attempt)) != attempt
 tests/test_live_st42_reservation.py::test_later_attempt_archives_receipt_and_original_still_recovers	The exact generated attempt token identifies a receipt archive filename.	scripts/live_test/st42_reservation.py	_archive	parse	1	uuid.UUID(attempt)
+tests/test_live_vios_ame_source_arm.py::test_packet_requires_the_canonical_system_uuid	An operator packet must spell its one system UUID canonically: a format check, not a match.	scripts/live_test/arms/vios_ame_source.py	validate_packet	compare	1	_uuid(s["uuid"]) != s["uuid"]
+tests/test_live_vios_boot_source_arm.py::test_packet_requires_the_canonical_system_uuid	An operator packet must spell its one system UUID canonically: a format check, not a match.	scripts/live_test/arms/vios_boot_source.py	validate_packet	compare	1	_uuid(s["uuid"]) != s["uuid"]

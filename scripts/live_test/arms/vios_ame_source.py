@@ -665,8 +665,9 @@ def _history_matches(p: dict, document: dict, packet_sha: str) -> bool:
         ):
             return False
         identity = support._candidate(observed, expected, before)
+        saved = _uuid(actual.get("uuid"))
         if (
-            actual.get("uuid") != identity
+            saved != identity
             or actual.get("initial_marker_readback", "").splitlines()
             != [expected["description"]]
             or support._foreign(observed["stable"], identity)
