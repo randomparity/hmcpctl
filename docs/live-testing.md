@@ -956,8 +956,10 @@ every change whatever the call returned, and verifies restoration:
   `scripts/live_network.py` and mandatory read-only recovery commands above; no new arm,
   activation or second adapter create is added.
 - **Refusal tests.** They run only after the round trip above is shown fully removed.
-  Otherwise a `refusal tests` or `remaining round trips` SKIP row says why. Their results
-  do not affect the round trip or its cleanup.
+  If the round trip started and did not get that far, a `refusal tests` or `remaining round
+  trips` SKIP row says so. A refusal before it, such as an unmet precondition or a `network
+  target` FAIL row, has only its own row. The tests' results do not affect the round trip or
+  its cleanup.
   `duplicate_vlan_test` creates the run's network again, tries a second network on the same
   VLAN (expected refused; deleted if not) and removes what it added.
   `unknown_uuid_test` deletes an adapter UUID that does not exist (expected refused). If the
@@ -994,6 +996,9 @@ every change whatever the call returned, and verifies restoration:
 A reversal that fails or cannot be confirmed is a FAIL row marked
 `MANUAL RECOVERY REQUIRED`, and nothing after it runs. The arm ends with one
 `network baseline compare` row per baseline it read.
+
+Recovery gives exit 2 if a `refusal tests` row is altered, repeated, out of place or
+contradicts the saved create and delete rows, or if it is missing after a failed create.
 
 For subtask 9, recovery checks the test VLAN (`artifacts.test_vlan_id`) for
 networks and compares the test partition's client network, vSCSI and vFC
