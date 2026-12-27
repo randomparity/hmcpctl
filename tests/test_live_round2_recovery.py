@@ -393,7 +393,9 @@ async def test_recovery_compares_scratch_against_original(
     async def call(tool, **kwargs):
         recovery.guard_read_only(tool, kwargs)
         if tool == "hmc_list_lpars":
-            entries = [hardware.responses["hmc_get_lpar"]]
+            entries = [
+                {**hardware.responses["hmc_get_lpar"], "UUID": LPAR_UUID.upper()}
+            ]
             if after:
                 entries.append(
                     {"UUID": hardware.scratch, "Resource": {"PartitionName": scratch}}
@@ -823,6 +825,8 @@ class Round2Core:
             self.scratch = "foreign-lpar-name"
         if fault == "original-uuid":
             self.scratch = _st1_responses()["hmc_get_lpar"]["UUID"]
+        if fault == "original-uuid-case":
+            self.scratch = LPAR_UUID.upper()
         self.waits = []
         self.job = {"Resource": {"JobID": "power", "Status": "COMPLETED_OK"}}
         self.shutdown = {"Resource": {"JobID": "shutdown", "Status": "COMPLETED_OK"}}
@@ -1115,6 +1119,7 @@ async def test_round2_core_evidence(monkeypatch, fault):
         "interrupt",
         "bad-uuid",
         "original-uuid",
+        "original-uuid-case",
         "substitution",
         "mismatch",
     ],
@@ -1192,3 +1197,49 @@ def test_round2_core_requires_fresh_exact_selection(tmp_path):
     result.with_name("test-results-round2-core-observations.json").touch()
     with pytest.raises(ValueError):
         runner._prepare_selection(None, group, str(result))
+
+
+@pytest.mark.asyncio
+async def test_round2_core_matches_uuids_in_another_letter_case(monkeypatch):
+    class Respelled(Round2Core):
+        async def call(self, client, tool, **kwargs):
+            status, data = await super().call(client, tool, **kwargs)
+            if "hmc_create_lpar" not in self.calls:
+                return status, data
+            if tool == "hmc_get_lpar":
+                data = {**data, "UUID": data["UUID"].upper()}
+            if tool == "hmc_list_lpars":
+                (entry,) = data["entries"]
+                data["entries"] = [{**entry, "UUID": entry["UUID"].upper()}]
+            return status, data
+
+    hardware = Respelled()
+    hardware.scratch = "0000000a-abcd-4000-8000-000000000009"
+    hardware.responses["hmc_create_lpar"]["lpar"]["UUID"] = hardware.scratch
+    state = await core_run(monkeypatch, hardware)
+    assert not [row for row in state.results if row["status"] != "PASS"]
+    assert "hmc_delete_lpar" in hardware.calls
+    assert state.artifacts.scratch_uuid is None
+
+
+@pytest.mark.parametrize(
+    ("found", "saved", "name", "matches"),
+    [
+        (MIXED.upper(), MIXED, "lpar-A", True),
+        (NIL, MIXED, "lpar-A", False),
+        ("malformed", "malformed", "lpar-A", False),
+        (None, None, "lpar-A", False),
+        (MIXED, MIXED, "LPAR-A", False),
+    ],
+)
+def test_core_partition_matches_uuid_key_and_exact_name(found, saved, name, matches):
+    entry = {"UUID": found, "Resource": {"PartitionName": name}}
+
+    def match(*entries):
+        listing = {"entries": list(entries), "unreadable_systems": []}
+        return inventory.core_partitions_match(
+            listing, "lpar-A", saved, "scratch", scratch_present=False
+        )
+
+    assert match(entry) is matches
+    assert not match(entry, entry)

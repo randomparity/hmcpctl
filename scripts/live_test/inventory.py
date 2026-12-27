@@ -12,7 +12,7 @@ from hmcpctl.documents.native_records import build_filter
 from hmcpctl.resource_identity import is_uuid
 from hmcpctl.tool_catalog import TOOL_SECURITY
 
-from .results import entries
+from .results import entries, same_resource
 from .results import resource as get_resource
 
 if TYPE_CHECKING:
@@ -77,7 +77,11 @@ def core_partitions_match(
             scratch_count += 1
         if resource["PartitionName"] == name:
             matches.append(core_partition_uuid(entry, name))
-    return matches == [identity] and scratch_count == int(scratch_present)
+    return (
+        len(matches) == 1
+        and same_resource(matches[0], identity)
+        and scratch_count == int(scratch_present)
+    )
 
 
 async def _capture_lpar_properties(client: Client, state: RunState) -> None:

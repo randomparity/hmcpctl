@@ -20,6 +20,7 @@ from hmcpctl.resource_identity import resolve_system_uuid
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion, grade_assertions
+from ..results import same_resource
 from .lpar_config import (
     NAME_PREFIX,
     TOKEN_PREFIX,
@@ -74,7 +75,7 @@ async def _read(client: Client, state: RunState, run: _Run) -> dict[str, Any]:
     if (
         status != "PASS"
         or not isinstance(resource, dict)
-        or _uuid_of(data) != run.uuid
+        or not same_resource(_uuid_of(data), run.uuid)
         or leaf_text(resource.get("PartitionName")) != run.name
         or leaf_text(resource.get("PartitionType")) != "AIX/Linux"
         or leaf_text(resource.get("PartitionState")) != "not activated"

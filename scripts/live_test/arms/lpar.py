@@ -24,7 +24,7 @@ from ..observation import (
     CallFailure,
     judge_create_result,
 )
-from ..results import field
+from ..results import field, same_resource
 from .metrics import confirms_core_job, core_job_id
 
 if TYPE_CHECKING:
@@ -141,7 +141,7 @@ async def _confirm_core_scratch(
         )
         or not isinstance(identity, str)
         or not is_uuid(identity)
-        or identity.casefold() == str(state.artifacts.lp3_uuid).casefold()
+        or same_resource(identity, state.artifacts.lp3_uuid)
     ):
         state.record(
             8,
@@ -160,7 +160,7 @@ async def _confirm_core_scratch(
     if (
         status == "PASS"
         and isinstance(data, dict)
-        and (data.get("uuid") or data.get("UUID")) == identity
+        and same_resource(data.get("uuid") or data.get("UUID"), identity)
     ):
         return True
     state.record(
