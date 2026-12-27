@@ -17,6 +17,13 @@ class Finding:
     remedy: str
 
 
+@dataclass(frozen=True)
+class NotChecked(Finding):
+    """What a check did not look for: reported, but neither residue nor damage."""
+
+    remedy: str = ""
+
+
 class StateUnreadable(RuntimeError):
     """Raised when a check could not read the state it is there to judge.
 

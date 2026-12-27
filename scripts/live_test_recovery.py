@@ -36,15 +36,16 @@ data or scope mismatches fail closed. Every other
 subtask the run dispatched is listed as NOT WITNESSED, to be checked by hand
 (docs/live-testing.md, step 4).
 
-Exit 0 means every dispatched subtask was witnessed and nothing is stranded,
+Exit 0 means every dispatched subtask was witnessed and nothing is stranded in
+what was checked (a NOT CHECKED line names what was not),
 or a complete unarmed ST58 record was classified SKIPPED with no fixture work.
 That SKIPPED disposition is not independent baseline or live verification.
 Exit 1 means something is, and the output names it with the command that
 clears it. Exit 2 means some state could not be read, or the run dispatched a
 subtask this script does not witness, which is not the same as clean. An incomplete
 run also exits 2 whatever the checks found. A PARTIAL header indicates an
-interruption, early stop or unconfirmed completion. The round2 core group
-requires explicit `run.partial=false` to confirm completion.
+interruption, early stop or unconfirmed completion. Only an explicit
+`run.partial=false` confirms completion.
 
 **This never remediates.** It issues no mutating call: a remediator acting on
 a partial read strands exactly what the arm's cleanup guards exist to refuse.
@@ -111,6 +112,7 @@ from live_test.recovery.baseline import (
 from live_test.recovery.common import (
     VOLUME_LISTING,
     Finding,
+    NotChecked,
     StateUnreadable,
 )
 from live_test.recovery.memory import (
@@ -274,6 +276,24 @@ def dispatched_subtasks(document: Any) -> list[int] | None:
     if not isinstance(subtasks, list) or any(type(n) is not int for n in subtasks):
         return None
     return subtasks
+
+
+def _undispatched_rows(document: dict[str, Any], subtasks: list[int]) -> str | None:
+    """Why no check can be chosen for a file whose runner rows have no dispatch list.
+
+    The runner numbers its rows. The activation-source arm labels them with text and
+    records no dispatch, so its files are not judged here.
+    """
+    rows = document.get("results")
+    if subtasks or not any(
+        isinstance(row, dict) and type(row.get("subtask")) is int
+        for row in (rows if isinstance(rows, list) else [])
+    ):
+        return None
+    return (
+        "the file has subtask rows but its run.subtasks is empty, so nothing chose the "
+        "checks; check the system by hand for what the subtasks in its rows can leave"
+    )
 
 
 async def check_run(
@@ -509,6 +529,8 @@ def _recover_generic_document(
             return _recover_pending_group(document, storage_error)
         return 2
     unread: list[str] = [storage_error] if storage_error else []
+    if message := _undispatched_rows(document, subtasks):
+        unread.append(message)
     saved = document
     if message := lpar_power_custody_problem(document, subtasks):
         unread.append(message)
@@ -650,7 +672,7 @@ def _finish_generic_recovery(document, checks, unwitnessed, unread, *, users):
     if unread or unwitnessed or reporting.is_partial(document):
         print("The system was NOT confirmed clean.", file=sys.stderr)
         return 2
-    return 1 if findings else 0
+    return int(any(not isinstance(finding, NotChecked) for finding in findings))
 
 
 def _guest_settings():

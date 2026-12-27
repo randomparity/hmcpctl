@@ -5,15 +5,18 @@ from __future__ import annotations
 from typing import Any
 
 from ..inventory import ROUND2_CORE
-from .common import Finding
+from .common import Finding, NotChecked
 
 
 def is_partial(document: dict[str, Any]) -> bool:
-    """Core requires explicit completion. Older groups may predate the marker."""
+    """Whether the file does not confirm that its run completed."""
+    return is_unmarked(document) or document["run"]["partial"] is not False
+
+
+def is_unmarked(document: dict[str, Any]) -> bool:
+    """Whether the file has no completion marker, as files from before #1336 do."""
     run = document.get("run")
-    if not isinstance(run, dict):
-        return False
-    return run.get("partial", run.get("group") == ROUND2_CORE) is not False
+    return not isinstance(run, dict) or "partial" not in run
 
 
 def report(
@@ -24,9 +27,12 @@ def report(
 ) -> None:
     run = value if isinstance(value := document.get("run"), dict) else {}
     artifacts = document.get("artifacts")
+    notes = [finding for finding in findings if isinstance(finding, NotChecked)]
+    findings = [finding for finding in findings if finding not in notes]
     partial = is_partial(document)
+    unconfirmed = is_unmarked(document) or (partial and run.get("group") == ROUND2_CORE)
     phase = "interrupted" if partial else "finished"
-    if partial and run.get("group") == ROUND2_CORE:
+    if unconfirmed:
         phase = "completion unconfirmed at"
     print(
         f"{'PARTIAL ' if partial else ''}recovery check for the "
@@ -45,6 +51,8 @@ def report(
         print(f"  clear with:  {finding.remedy}")
     for message in unread:
         print(f"NOT READ  {message}")
+    for note in notes:
+        print(f"NOT CHECKED  {note.what}: {note.detail}")
     if unwitnessed:
         print(
             f"NOT WITNESSED  subtasks {', '.join(map(str, unwitnessed))}: check what "
@@ -55,7 +63,7 @@ def report(
             "\nThis script issues no mutating call. Run the commands above "
             "yourself, then re-run this check."
         )
-    if partial and run.get("group") == ROUND2_CORE:
+    if unconfirmed:
         print(
             "PARTIAL  Inspect the saved rows and independent checks before proceeding "
             "(docs/live-testing.md). An interrupted call may have no row."
@@ -66,4 +74,8 @@ def report(
             "inspect its partial evidence and independent checks (docs/live-testing.md)"
         )
     elif not findings and not unwitnessed and not unread:
-        print("CLEAN  nothing this run dispatched was left behind")
+        print(
+            "CLEAN  nothing left behind was found in what was checked"
+            if notes
+            else "CLEAN  nothing this run dispatched was left behind"
+        )
