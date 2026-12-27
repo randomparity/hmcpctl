@@ -24,6 +24,7 @@ from live_test.artifacts import LiveTestArtifacts  # noqa: E402
 from live_test.config import LiveTestConfig  # noqa: E402
 from live_test.observation import CLEANUP, Assertion, CallFailure, plain_data  # noqa: E402
 from live_test.recovery import pcie as pcie_recovery  # noqa: E402
+from live_test.redaction import redact_failure_text  # noqa: E402
 from live_test.runner import RunState  # noqa: E402
 
 #: The arm's own settings. Everything else on `LiveTestConfig` keeps its
@@ -271,7 +272,9 @@ def _happy_responses(
         token = marker_holder.get("marker", "")
         return f"[hmcpctl owner:hmcpctl created:2026-09-02] [caller {token}]"
 
-    def get_lpar(_kwargs: dict[str, Any], index: int) -> dict[str, Any] | None:
+    def get_lpar(kwargs: dict[str, Any], index: int) -> dict[str, Any] | None:
+        if _is_probe_name(kwargs):
+            return {"UUID": _PROBE_UUID}
         value = uuids[min(index, len(uuids) - 1)] if uuids is not None else uuid_value
         return {"UUID": value} if value else None
 
@@ -1005,6 +1008,50 @@ async def test_probe_carrying_a_foreign_token_is_never_deleted_and_blocks_the_fi
     assert not any(t == "hmc_create_lpar" and not _is_probe(k) for t, k in state.calls)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "read"),
+    [
+        ({"UUID": _PROBE_UUID.upper()}, None),
+        ({"UUID": _OTHER_UUID}, _OTHER_UUID),
+        ({"UUID": "abcdef00"}, "abcdef00"),
+        ({}, "None"),
+        ("no structured reply", "None"),
+        (_CONNECTION_LOST, "None"),
+    ],
+    ids=["other-case", "different", "malformed", "missing", "text", "unreadable"],
+)
+async def test_probe_cleanup_requires_the_saved_uuid_in_any_letter_case(
+    monkeypatch: pytest.MonkeyPatch, reply: Any, read: str | None
+) -> None:
+    """A mismatch sends no slot removal and no delete, and blocks the fixture."""
+    holder: dict[str, str] = {}
+    responses = _happy_responses(holder, probe_exists=True)
+    _probe_create_succeeds(responses)
+    fixture_reply = responses["hmc_get_lpar"]
+    responses["hmc_get_lpar"] = lambda kwargs, index: (
+        reply if _is_probe_name(kwargs) else fixture_reply(kwargs, index)
+    )
+    state = await _run_arm(
+        monkeypatch, responses, holder, statuses={"hmc_create_lpar": "PASS"}
+    )
+
+    matched = read is None
+    removals = [c for c in state.commands() if "io_slots-" in c and "-createtime" in c]
+    assert len(removals) == matched
+    assert _deleted(state) == ([_PROBE_UUID, _FIXTURE_UUID] if matched else [])
+    assert state.tools().count("hmc_create_lpar") == (2 if matched else 1)
+    rows = [r for r in state.results if "probe uuid mismatch" in r[1]]
+    assert [r[2] for r in rows] == ([] if matched else ["FAIL", "FAIL"])
+    name = f"live-{holder['marker']}-createtime"
+    for row in rows:
+        # The results file keeps the redacted row, which cuts the command's `//0`.
+        stored = redact_failure_text(row[3])
+        for text in ("MANUAL RECOVERY REQUIRED", name, _DRC, _PROBE_UUID, read):
+            assert text in stored
+        assert "two slashes and 0" in stored
+
+
 def _fixture_absent_after_delete(responses: dict[str, Any]) -> None:
     """Answer HSCL8012 for the fixture once its delete has been issued."""
     describe = responses["hmc_get_lpar_description"]
@@ -1373,7 +1420,7 @@ async def test_a_malformed_probe_uuid_stops_the_arm(
 async def test_a_probe_uuid_in_a_text_reply_is_no_delete_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cleanup checks the marker by name and compares no UUID, so the name is safer."""
+    """That UUID is not saved, so cleanup deletes by the name whose marker it checked."""
     holder: dict[str, str] = {}
     responses = _happy_responses(holder, probe_exists=True)
     _probe_create_succeeds(responses)
