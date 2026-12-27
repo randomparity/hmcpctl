@@ -69,9 +69,9 @@ for this system, VIOS and `N`. A write the runner rejected before sending it giv
   the final read and the current read must also agree. After a port stop they must hold the
   same ports, with the port off its original, and none of the three may hold `N` or `R`. After
   a group stop they must hold the same ports and groups, with `N` or `R` among the groups.
-- **2:** anything else. That includes a failed create that left nothing, and a removal whose
-  reply was lost although the group is gone: ST9 did not prove its own cleanup. It also includes
-  a group of another kind that holds `N` or `R` in the current read.
+- **2:** a group of another kind holds `N` or `R` in the current read, even if the conditions for
+  0 or 1 hold, and anything else. That includes a failed create that left nothing, and a removal
+  whose reply was lost although the group is gone: ST9 did not prove its own cleanup.
 
 A group of this run cannot exist after a port stop, so recovery names it and exits 2 whichever
 of the three reads shows it. Until now only the final read was checked.
@@ -90,9 +90,9 @@ arm's label warning without the row that skips the label steps. The run's own ta
 - **Port:** the first port of the verified baseline, and the port in the run's warning, if the
   warning is exactly the one the arm prints for this VIOS. If a later saved read lists more ports,
   the baseline is not complete, and its first port does not count. A port that shows `N` in a
-  verified read is a target too. If none of these gives a port, it is the first one of the longest
-  saved list, or else of the current list. `fcs9999` is a target if its call or readback survives
-  without the verified refusal.
+  verified read is a target too. If neither the baseline nor the warning gives a port, the first
+  one of the longest saved list, or else of the current list, is a target. So is `fcs9999` if its
+  call or readback survives without the verified refusal.
 - **Groups:** `N` and `R`, if a row of a group write or a readback that follows one survives, or if
   the warning does and no failed port summary shows that ST9 stopped before its groups. Otherwise
   only those of the two that a verified read shows.
@@ -103,10 +103,12 @@ and recovery uses that baseline without comparing slots. A mismatch with a later
 reported, but the stage still counts. The current read is verified if its owners and slots are not
 disputed. The rows of any other read are not used.
 
-`N` comes from the network rows and the warning. A network counts if it has the form of ST9's own
-name, a later listing shows it and a readable baseline listing does not. Both carry the run's
-random tag. If neither is left, `N` is the first label or group name of a run's form in the saved
-reads after the baseline, or in the current read if no saved one is left. A name that was there
+`N` comes from the network rows and the warning. Both carry the run's random tag. A network counts
+if its name has the form of ST9's own, on the saved test VLAN if there is one, if a listing after a
+create or before a delete shows it, and if no readable baseline listing does. One of those must be
+left. If more than one tag remains, the network rows give no `N`. If neither source gives it, `N`
+is the first label or group name of a run's form in the saved reads after the baseline. The current
+read counts only if none of those reads is left. A name that was there
 before the run does not count: one that the baseline shows, or that the final read shows if ST9's
 comparison row says that it equals the baseline.
 

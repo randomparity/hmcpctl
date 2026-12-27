@@ -52,5 +52,6 @@ All are `focused-test` in `tests/test_live_network_arm.py`, seen to fail first:
   port number of 100 digits.
 - C3: the warning lost after a refused first write; the baseline port row, or its first entry,
   lost.
-- C5: the existing label tests pass unchanged.
+- C5: the existing label tests pass unchanged. A run cut off after the set call, its readback or
+  the create readback keeps its exit code and names.
 - C4: `task-test-not-applicable`: prose. The link check and the review cover it.
