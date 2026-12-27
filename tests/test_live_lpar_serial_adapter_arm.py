@@ -7,6 +7,7 @@ import json
 import sys
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from itertools import cycle
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -22,6 +23,7 @@ from live_test.arms import lpar_serial_adapter as arm
 
 SYSTEM = "11111111-1111-4111-8111-111111111111"
 LOCAL = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+LETTERED = "aaaaaaaa-1111-4111-8111-111111111111"
 
 
 def packet():
@@ -129,12 +131,14 @@ def rig(tmp_path, monkeypatch):
         description="",
         fault=None,
         output=tmp_path / "result.json",
+        spellings=cycle([str]),
+        deleted=[],
     )
     tmp_path.chmod(0o700)
 
     def entry():
         return {
-            "UUID": LOCAL,
+            "UUID": next(r.spellings)(LOCAL),
             "ResourceType": arm.kind(p),
             "Resource": {
                 "PartitionName": p["name"],
@@ -190,7 +194,7 @@ def rig(tmp_path, monkeypatch):
         }
 
     async def get(kind, identity):
-        assert kind == arm.kind(p) and identity == LOCAL
+        assert kind == arm.kind(p) and identity.lower() == LOCAL
         return entry()
 
     async def command(config, text, **kwargs):
@@ -243,7 +247,7 @@ def rig(tmp_path, monkeypatch):
         return None if r.fault == "stamp" else r.description
 
     async def delete(identity):
-        assert identity == LOCAL
+        r.deleted.append(identity)
         r.effects.append("delete")
         if r.fault == "delete":
             raise OSError("lost delete response")
@@ -291,6 +295,7 @@ async def test_finite_three_environment_procedure_and_read_only_recovery(
     result = await rig.execute()
     assert result["complete"] is True
     assert result["phase"] == "complete"
+    assert rig.deleted == [LOCAL]
     assert rig.effects == (
         ["create", "delete"]
         if environment == "Virtual IO Server"
@@ -699,3 +704,66 @@ async def test_observation_collection_bound_precedes_effects(rig, monkeypatch, s
 
 def test_shared_candidate_root_is_the_physical_checkout():
     assert arm.files.ROOT == Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ("AIX/Linux", "Virtual IO Server"))
+async def test_run_and_recovery_accept_uuids_in_another_letter_case(rig, environment):
+    """Every read of the fixture and the system may change the spelling."""
+    rig.packet.update(partition_type=environment, system_uuid=LETTERED)
+    rig.spellings = cycle([str, str.upper])
+    system = rig.hmc.get_managed_system
+    spellings = cycle([str.upper, str])
+
+    async def respelled(identity):
+        return {**await system(identity), "UUID": next(spellings)(LETTERED)}
+
+    rig.hmc.get_managed_system = respelled
+    result = await rig.execute()
+    assert result["complete"] is True
+    assert rig.deleted == [result["created_uuid"]]
+    assert rig.deleted[0].lower() == LOCAL
+    await arm.recover(rig.hmc, rig.packet, result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [LETTERED, "malformed", None])
+async def test_another_system_or_fixture_is_refused(rig, identity):
+    baseline = await arm.snapshot(rig.hmc, rig.packet)
+    rig.live = True
+    assert await arm.fixture(rig.hmc, rig.packet, baseline, LOCAL.upper())
+    with pytest.raises(ValueError, match="exact fresh contained"):
+        await arm.fixture(rig.hmc, rig.packet, baseline, identity)
+    old = {**baseline, "partitions": arm._feed([rig.entry()], "LogicalPartition")}
+    with pytest.raises(ValueError, match="exact fresh contained"):
+        await arm.fixture(rig.hmc, rig.packet, old, LOCAL.upper())
+    system = await rig.hmc.get_managed_system(SYSTEM)
+    rig.hmc.get_managed_system = AsyncMock(return_value={**system, "UUID": identity})
+    with pytest.raises(ValueError, match="system identity unavailable"):
+        await arm.snapshot(rig.hmc, rig.packet)
+
+
+@pytest.mark.asyncio
+async def test_other_partitions_must_stay_as_the_baseline_has_them(rig, monkeypatch):
+    other = {**rig.entry(), "UUID": LETTERED}
+    other["Resource"] = {**other["Resource"], "PartitionName": "other"}
+    original = arm.snapshot
+
+    async def observed(hmc, packet):
+        found = await original(hmc, packet)
+        rows = arm._feed([other], "LogicalPartition")
+        return {**found, "partitions": rows + found["partitions"]}
+
+    monkeypatch.setattr(arm, "snapshot", observed)
+    baseline = await arm.snapshot(rig.hmc, rig.packet)
+    rig.live = True
+    other["UUID"] = LETTERED.upper()
+    assert await arm.fixture(rig.hmc, rig.packet, baseline, LOCAL.upper())
+    other["UUID"] = SYSTEM
+    with pytest.raises(ValueError, match="exact fresh contained"):
+        await arm.fixture(rig.hmc, rig.packet, baseline, LOCAL.upper())
+
+
+def test_saved_partition_uuid_stays_lowercase(rig):
+    rig.spellings = cycle([str.upper])
+    assert arm._feed([rig.entry()], "LogicalPartition")[0]["uuid"] == LOCAL

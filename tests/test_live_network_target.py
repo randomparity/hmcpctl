@@ -499,8 +499,9 @@ async def _recovery_reads_clean(hmc: FakeHMC, state) -> bool:
     [
         (_put("console", value=None), {}, "HMC console: ", True),
         (_put("console", "UUID", value=FOREIGN), {}, "HMC console: UUID", True),
-        (lambda seen: None, {"system_uuid": FOREIGN}, "system: UUID", True),
-        (lambda seen: None, {"system_name": "other"}, "system: name", True),
+        # Recovery reads only the approved system, which is not the run's here.
+        (lambda seen: None, {"system_uuid": FOREIGN}, "system: UUID", False),
+        (lambda seen: None, {"system_name": "other"}, "system: name", False),
         (lambda seen: None, {"partition_name": "other"}, "partition state: ", True),
         (lambda seen: None, {"partition_uuid": FOREIGN}, "partition listing: ", True),
         (_put("lpars", value=None), {}, "partition listing: ", True),

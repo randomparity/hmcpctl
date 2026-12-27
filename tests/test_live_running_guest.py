@@ -2036,3 +2036,84 @@ async def test_unknown_rest_drift(unknown_guest, stage, posts):
     g.raw_fault = stage + "-runtime-sharing"
     assert await g.run() == 1
     assert g.raw_calls.count("POST") == posts
+
+
+def test_fixture_requires_canonical_uuids(guest):
+    for key in ("uuid", "system_uuid"):
+        lettered = fixture_data() | {key: "cccccccc" + SOURCE[8:]}
+        guest.arm._validate_fixture(lettered)
+        lettered[key] = lettered[key].upper()
+        with pytest.raises(ValueError, match="lowercase canonical UUIDs"):
+            guest.arm._validate_fixture(lettered)
+
+
+@pytest.mark.asyncio
+async def test_round_trip_with_uuids_in_another_letter_case(guest):
+    """The partition feed and the guest's own entry spell the UUIDs differently."""
+    g = guest
+    g.entry["UUID"] = SOURCE.upper()
+    original = g.rest_inventory
+
+    async def respelled(method, path, **kwargs):
+        response = await original(
+            method, path.replace(SOURCE.upper(), SOURCE), **kwargs
+        )
+        if path.endswith("/LogicalPartition"):
+            text = response.text.replace(SOURCE, SOURCE.upper())
+            text = text.replace(SCRATCH_UUID, SCRATCH_UUID.lower())
+            response = httpx.Response(200, text=text, request=response.request)
+        return response
+
+    g.rest_inventory = g.b.hmc._request_with_uuid_path_arguments = respelled
+    await g.preflight()
+    saved = json.loads(g.path.with_name("preflight.json").read_text())
+    assert saved["baseline"]["peer"]["uuid"] == SOURCE.upper()
+    assert await g.run() == 0
+    await g.recover()
+    assert g.scratch.deleted and len(g.writes) == 4
+
+
+@pytest.mark.asyncio
+async def test_other_partitions_in_the_feed_are_not_the_guest(guest):
+    feed = guest.guest_feed
+    other = guest.partition("other", xml.OTHER)
+    guest.guest_feed = lambda fault: [*feed(fault), other]
+    await guest.preflight()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found", [SYSTEM, "malformed", None])
+async def test_another_contained_partition_is_not_the_guest(guest, monkeypatch, found):
+    contained = AsyncMock(return_value=("LogicalPartition", found))
+    monkeypatch.setattr(guest.arm, "contained_partition", contained)
+    with pytest.raises(ValueError, match="requires the contained guest"):
+        await guest.arm._guest_peer(guest.b.hmc, fixture_data())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found", [SYSTEM, "malformed", None])
+async def test_snapshot_of_another_guest_is_refused(guest, monkeypatch, found):
+    read = guest.arm._guest_peer
+
+    async def substituted(hmc, f):
+        return {**await read(hmc, f), "uuid": found}
+
+    monkeypatch.setattr(guest.arm, "_guest_peer", substituted)
+    monkeypatch.setattr(guest.arm, "_corroborate", AsyncMock())
+    with pytest.raises(ValueError, match="guest identity or scratch inventory"):
+        await guest.preflight()
+
+
+@pytest.mark.asyncio
+async def test_scratch_reply_naming_the_guest_in_another_case(guest, monkeypatch):
+    lookup = AsyncMock(return_value=None)
+    submit = AsyncMock(return_value={"UUID": SOURCE.upper()})
+    monkeypatch.setattr(guest.arm._api_lifecycle, "_creation_lookup", lookup)
+    monkeypatch.setattr(guest.arm._api_lifecycle, "_submit", submit)
+    state = SimpleNamespace(
+        dlpar_attempt={"fixture": fixture_data()}, hmc_config=guest.hmc
+    )
+    run = SimpleNamespace(name=guest.scratch.name or "scratch")
+    with pytest.raises(ValueError, match="creation identity ambiguous"):
+        await guest.arm.create_scratch(state, run, lpar_config.RESOURCES)
+    lookup.assert_awaited_once()

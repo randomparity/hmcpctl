@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client.core import HMCClient
 from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.lpar_io import LparPhysicalIO
@@ -38,6 +39,7 @@ from live_test.config import LiveInputError
 from live_test.packet_profile import load_profile
 
 from .. import private_files as files
+from ..results import same_resource
 
 
 class _SerialCapacity(TypedDict):
@@ -211,7 +213,7 @@ def _feed(rows, resource_kind):
             raise ValueError("ST63 feed identity unavailable")
         result.append(
             {
-                "uuid": identity.lower(),
+                "uuid": resource_uuid_key(identity),
                 "kind": resource_kind,
                 "name": r["PartitionName"],
                 "partition_id": int(native),
@@ -252,7 +254,7 @@ async def snapshot(hmc: HMCClient, packet: dict[str, Any]) -> _SerialSnapshot:
     r = (system or {}).get("Resource", {})
     system_name = render_mtms(r)
     if (
-        str((system or {}).get("UUID", "")).lower() != packet["system_uuid"].lower()
+        not same_resource((system or {}).get("UUID"), packet["system_uuid"])
         or not system_name
         or leaf_text(r.get("State")) != "operating"
     ):
@@ -352,15 +354,15 @@ def pair_oracle(raw, name, native):
 
 async def fixture(hmc, packet, baseline, identity):
     current = await snapshot(hmc, packet)
-    matching = [e for e in current["partitions"] if e["uuid"] == identity.lower()]
+    matching = [e for e in current["partitions"] if same_resource(e["uuid"], identity)]
     if (
         len(matching) != 1
-        or identity.lower() in {e["uuid"] for e in baseline["partitions"]}
+        or any(same_resource(e["uuid"], identity) for e in baseline["partitions"])
         or matching[0]["name"] != packet["name"]
         or matching[0]["kind"] != kind(packet)
         or matching[0]["type"] != packet["partition_type"]
         or matching[0]["state"] != "not activated"
-        or [e for e in current["partitions"] if e["uuid"] != identity.lower()]
+        or [e for e in current["partitions"] if not same_resource(e["uuid"], identity)]
         != baseline["partitions"]
         or [p for p in current["profiles"] if p["lpar_name"] != packet["name"]]
         != baseline["profiles"]
@@ -371,7 +373,7 @@ async def fixture(hmc, packet, baseline, identity):
     entry = await hmc.get_uom(kind(packet), identity)
     r = (entry or {}).get("Resource", {})
     if (
-        str((entry or {}).get("UUID", "")).lower() != identity.lower()
+        not same_resource((entry or {}).get("UUID"), identity)
         or r.get("PartitionName") != packet["name"]
         or leaf_text(r.get("PartitionID")) != str(matching[0]["partition_id"])
         or r.get("PartitionType") != packet["partition_type"]

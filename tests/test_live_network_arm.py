@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -2802,11 +2802,15 @@ async def test_st9_mapping_reads(monkeypatch, mock_hmc, index, fault):
         async def unavailable(tool, **kwargs):
             return "FAIL", None
 
-        with pytest.raises(recovery.StateUnreadable) as exc:
-            await recovery.check_network(unavailable, inputs)
-        assert [item.what for item in exc.value.findings] == [
-            "vSCSI mappings off baseline"
-        ]
+        # An approved system that cannot be read hides no saved drift either.
+        for system in ("", SYSTEM_ID):
+            with pytest.raises(recovery.StateUnreadable) as exc:
+                await recovery.check_network(
+                    unavailable, replace(inputs, system_uuid=system)
+                )
+            assert [item.what for item in exc.value.findings] == [
+                "vSCSI mappings off baseline"
+            ]
     elif (
         unreadable
         or (fault == "backing" and index == 1)
