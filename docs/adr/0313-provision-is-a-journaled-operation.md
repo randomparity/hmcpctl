@@ -2,6 +2,8 @@
 
 ## Status
 
+> **Partially superseded by [0559](0559-confirm-absence-before-a-second-create.md)** (2026-12-27): `resume` creates a partition again only when the caller confirms that it does not exist (Decision 3), and a precondition refused during that `resume` needs attention instead of ending `failed` (Decision 9).
+
 > **Partially superseded by [0557](0557-provision-create-completion.md)** (2026-12-26): a create that finds no partition by name is `not_applied` only when its refusal is proven.
 
 > **Partially superseded by [0346](0346-conservative-name-addressed-profile-save-recovery.md)** (2026-11-10): name-addressed profile-save absence and replay.

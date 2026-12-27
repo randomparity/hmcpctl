@@ -796,7 +796,8 @@ async def _repository_unconfirmed(call, inputs: LparResidueInputs) -> Finding | 
         "media repository unconfirmed",
         f"volume group {vg} on VIOS {vios} has a media repository, and the file does not "
         "show that it is the run's. A create that failed or was interrupted may have made "
-        "it, an interrupted delete may have left it, or it was made after the run",
+        "it, a delete that was interrupted or gave no clear result may have left it, or it "
+        "was made after the run",
         f"hmcpctl storage list-optical-media {_q(vios)} --vg {_q(vg)} "
         f"--system {_q(inputs.system_name)}; find out who made it before you delete it",
     )

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from hmcpctl import _api_inventory as inventory
 from hmcpctl import _api_lifecycle, _api_xml
+from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.client import _tls
 from hmcpctl.client.client_lpars import _observe_partition, _PartitionObservation
 from hmcpctl.client.core import HMCClient
@@ -37,6 +38,7 @@ from hmcpctl.ssh import processors as native
 
 from .. import capture, evidence, packets, private_files
 from ..config import hmc_identity
+from ..results import same_resource
 from . import memory_move, processor_move
 from .processor_move import strict_quantity
 
@@ -118,7 +120,7 @@ def _validate_fixture(f):
         f["exclusive"] is not True
         or f["disposable"] is not True
         or f["max_writes"] != 4
-        or f["uuid"] == f["system_uuid"]
+        or same_resource(f["uuid"], f["system_uuid"])
         or is_uuid(f["name"])
         or f["target_mib"] <= f["original_mib"]
         or Decimal(f["target_units"]) - Decimal(f["original_units"]) != Decimal("0.10")
@@ -142,9 +144,12 @@ def _distinct(config, f):
 
         reserved.append(product_netboot.fixture(config.netboot_fixture).partition)
     prefix = config.dedicated_pcie_lpar_prefix.strip()
-    aliases = {f["name"].casefold(), f["uuid"], str(f["partition_id"])}
+    aliases = {f["name"].casefold(), str(f["partition_id"])}
     if (
-        any(value.casefold() in aliases for value in reserved)
+        any(
+            value.casefold() in aliases or same_resource(value, f["uuid"])
+            for value in reserved
+        )
         or f["name"].casefold().startswith("hmcpctl-live-")
         or (prefix and f["name"].startswith(prefix))
     ):
@@ -227,7 +232,7 @@ async def _guest_peer(hmc, f):
     system = f["system_name"]
     system_uuid = await resolve_system_uuid(hmc, f["system_uuid"])
     kind, uuid = await contained_partition(hmc, system_uuid, f["uuid"])
-    if kind != "LogicalPartition" or uuid.lower() != f["uuid"]:
+    if kind != "LogicalPartition" or not same_resource(uuid, f["uuid"]):
         raise ValueError("ST39 requires the contained guest")
     entry = await hmc.get_logical_partition(uuid)
     row = await native.read_lpar_processor_quantities(
@@ -259,7 +264,7 @@ async def _snapshot(f, hmc_config):
         await _corroborate(hmc, f, peer, seen["detail"])
     names = sorted(inventory.splitlines())
     if (
-        peer["uuid"].lower() != f["uuid"]
+        not same_resource(peer["uuid"], f["uuid"])
         or peer["name"] != f["name"]
         or peer["partition_id"] != f["partition_id"]
         or f["name"] not in names
@@ -378,12 +383,14 @@ async def create_scratch(state, run, resources):
         if await _api_lifecycle._creation_lookup(hmc, system, run.name):
             raise ValueError("ST39 scratch already exists")
         result = await _api_lifecycle._submit(hmc, system, document, run.name)
-        if not result or result["UUID"].lower() == f["uuid"]:
+        if not result or resource_uuid_key(result["UUID"]) == resource_uuid_key(
+            f["uuid"]
+        ):
             raise ValueError("ST39 scratch creation identity ambiguous")
         fresh = await _api_lifecycle._creation_lookup(hmc, system, run.name)
         if (
             not fresh
-            or fresh["UUID"].lower() != result["UUID"].lower()
+            or not same_resource(fresh["UUID"], result["UUID"])
             or fresh["Resource"]["PartitionState"].casefold() != "not activated"
             or run.system != f["system_name"]
         ):
@@ -745,7 +752,7 @@ async def _members(hmc, system, f, require_owner):
         if not row.uuid or not row.name or row.name.casefold() in names:
             raise ValueError("ST39 requires unambiguous partition identities")
         names.add(row.name.casefold())
-        guest = row.uuid.casefold() == f["uuid"]
+        guest = same_resource(row.uuid, f["uuid"])
         if inventory.optional_element(resource, UOM_NS, "PartitionID") is not None:
             number = strict_quantity(
                 _api_xml.scalar(resource, "PartitionID"), whole=True

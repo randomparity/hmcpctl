@@ -526,6 +526,47 @@ def test_resume_not_applied_rewrites_once(monkeypatch):
     assert record.outcome == "completed"
 
 
+async def _allow_this_run(_ctx, _effect):
+    return Classification("not_applied", this_run_only=True)
+
+
+def test_a_run_only_verdict_allows_one_write():
+    _crashed()
+    writer = Writer()
+    record = _submit(
+        body=_body(writer),
+        continuation="resume",
+        classifiers={"test.k0": _allow_this_run},
+    )
+    assert writer.calls == 1
+    assert (record.outcome, record.effects[0].status) == ("completed", "applied")
+
+
+@pytest.mark.parametrize("stop", ["before the write", "refused", "written twice"])
+def test_a_run_only_verdict_keeps_the_effect_open_unless_the_write_lands(stop):
+    _crashed()
+    writes = []
+
+    async def write():
+        writes.append(stop)
+        raise engine.EffectNotApplied("refused")
+
+    async def body(ctx):
+        if stop == "before the write":
+            raise engine.OperationFailed("a precondition failed")
+        if stop == "written twice":
+            with pytest.raises(engine.OperationFailed, match="earlier step0"):
+                await ctx.effect("step0", "test.k0", "lpar:x", write)
+        await ctx.effect("step0", "test.k0", "lpar:x", write)
+
+    record = _submit(
+        body=body, continuation="resume", classifiers={"test.k0": _allow_this_run}
+    )
+    assert (record.state, record.outcome) == ("paused", "needs_attention")
+    assert record.effects[0].status == "uncertain"
+    assert len(writes) == (0 if stop == "before the write" else 1)
+
+
 @pytest.mark.parametrize(
     "classifier",
     [

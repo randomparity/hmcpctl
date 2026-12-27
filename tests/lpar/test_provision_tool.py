@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_type_hints
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import asyncssh
@@ -29,11 +30,12 @@ from conftest import (
     mock_change_location,
     mock_system_summary,
 )
+from pydantic import TypeAdapter, ValidationError
 
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar import LparResources, PartitionCreationSpec
 from hmcpctl.documents.lpar_io import LparPhysicalIO, SriovLogicalPortAssignment
-from hmcpctl.errors import HMCTLSFingerprintError, HMCTransportError
+from hmcpctl.errors import HMCError, HMCTLSFingerprintError, HMCTransportError
 from hmcpctl.jobs import JobOutcome, PollSchedule, PowerOnActivation
 from hmcpctl.operations.affinity.rest import (
     AffinityAssessmentResult,
@@ -2628,6 +2630,147 @@ def test_resume_reclassifies_and_continues(monkeypatch, mock_hmc):
     assert (done.operation.state, done.operation.outcome) == ("terminal", "configured")
     assert done.workflow_completed is True
     assert create_route.call_count == 1
+
+
+_CREATED = httpx.Response(201, text=CREATED_LPAR_FEED)
+
+
+def _uncertain_create(monkeypatch, mock_hmc, *later):
+    """Provision with a create that times out unlisted; *later* answers its repeats."""
+    _hmc_env(monkeypatch)
+    _mock_preconditions(mock_hmc)
+    create = _mock_execution_steps(mock_hmc)
+    create.mock(side_effect=[httpx.ReadTimeout("slow"), *later])
+
+    def feed(_request):
+        listed = create.call_count > 1 and later[create.call_count - 2] is _CREATED
+        text = _created_feed() if listed else OTHER_LPAR_FEED
+        return httpx.Response(200, text=text)
+
+    mock_hmc.routes["partitions"].side_effect = feed
+    paused = hmc_provision_lpar(**_provision_args(request_id="unsure"))
+    assert _create_status(paused.operation) == [("create", "uncertain")]
+    return create, paused.operation
+
+
+def _resume(**extra):
+    return hmc_provision_lpar(
+        request_id="unsure",
+        continuation="resume",
+        exclusive_writer_window=True,
+        **extra,
+    ).operation
+
+
+def _saved_request(operation) -> tuple[str, str]:
+    with store.session() as conn:
+        row = store.get_operation(conn, operation.operation_id)
+    return row["request_json"], row["digest"]
+
+
+@pytest.mark.parametrize("status", ["uncertain", "intended"])
+def test_resume_repeats_an_open_create_only_when_confirmed(
+    monkeypatch, mock_hmc, status
+):
+    create, paused = _uncertain_create(monkeypatch, mock_hmc, _CREATED)
+    if status == "intended":
+        effect = paused.effects[0]
+        with store.session() as conn, store.write_transaction(conn):
+            store.record_intent(
+                conn, paused.operation_id, "create", effect.kind, effect.target
+            )
+    saved = _saved_request(paused)
+
+    held = _resume()
+
+    assert (held.state, held.outcome) == ("paused", "needs_attention")
+    assert _create_status(held) == [("create", status)]
+    assert "no create is still running" in held.warnings[0]
+    assert held.warnings[0].endswith("or abandon")
+    assert create.call_count == 1
+
+    done = _resume(confirm_partition_absent=True)
+
+    assert (done.state, done.outcome) == ("terminal", "configured")
+    assert create.call_count == 2
+    assert _saved_request(done) == saved
+
+
+@pytest.mark.parametrize("stop", ["precondition", "system", "refused", "unknown"])
+def test_a_confirmation_counts_for_one_resume(monkeypatch, mock_hmc, stop):
+    answers = {"refused": httpx.Response(400), "unknown": httpx.ReadTimeout("slow")}
+    later = [answers[stop]] if stop in answers else []
+    create, _ = _uncertain_create(monkeypatch, mock_hmc, *later, _CREATED)
+    module = "hmcpctl.operations.lpar.provisioning.operation"
+    failing = {
+        "precondition": ("_preflight_provision_request", [HMCError("unread")]),
+        # The live check resolves the system first, then the body does.
+        "system": ("resolve_system_uuid", [SYSTEM_UUID, HMCError("unread")]),
+    }
+    with monkeypatch.context() as patched:
+        if stop in failing:
+            name, effects = failing[stop]
+            patched.setattr(f"{module}.{name}", AsyncMock(side_effect=effects))
+        stopped = _resume(confirm_partition_absent=True)
+    sent = 1 + len(later)
+    assert (stopped.state, stopped.outcome) == ("paused", "needs_attention")
+    assert _create_status(stopped) == [("create", "uncertain")]
+    assert create.call_count == sent
+    if stop == "refused":
+        assert "outcome of the earlier create is still unknown" in stopped.warnings[0]
+
+    assert "confirm_partition_absent" in _resume().warnings[0]
+    assert create.call_count == sent
+
+    assert _resume(confirm_partition_absent=True).outcome == "configured"
+    assert create.call_count == sent + 1
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_resume_adopts_a_late_partition(monkeypatch, mock_hmc, confirmed):
+    create, _ = _uncertain_create(monkeypatch, mock_hmc)
+    mock_hmc.routes["partitions"].side_effect = lambda _request: httpx.Response(
+        200, text=_created_feed()
+    )
+
+    assert _resume(confirm_partition_absent=confirmed).outcome == "configured"
+    assert create.call_count == 1
+
+
+def test_a_create_proven_not_applied_resumes_without_a_confirmation(
+    monkeypatch, mock_hmc
+):
+    create, paused = _uncertain_create(monkeypatch, mock_hmc, _CREATED)
+    with store.session() as conn, store.write_transaction(conn):
+        store.record_outcome(conn, paused.operation_id, "create", "not_applied", None)
+
+    assert _resume().outcome == "configured"
+    assert create.call_count == 2
+
+
+@pytest.mark.parametrize("continuation", ["none", "abandon", "boot"])
+def test_the_confirmation_is_refused_outside_resume(monkeypatch, continuation):
+    monkeypatch.setattr(
+        "hmcpctl.server_tools.lpar.provision.build_config",
+        Mock(side_effect=AssertionError("configuration was read")),
+    )
+    with pytest.raises(ValueError, match="needs continuation=resume"):
+        hmc_provision_lpar(
+            **_provision_args(request_id="unsure"),
+            continuation=continuation,
+            confirm_partition_absent=True,
+        )
+    assert not _store_root().exists()
+
+
+@pytest.mark.parametrize("value", ["true", 1])
+def test_the_confirmation_accepts_only_a_boolean(value):
+    handler = provision_handler(TOOL_SECURITY, lambda _name: True, lambda *_args: None)
+    schema = TypeAdapter(
+        get_type_hints(handler, include_extras=True)["confirm_partition_absent"]
+    )
+    with pytest.raises(ValidationError, match="valid boolean"):
+        schema.validate_python(value)
 
 
 def _withhold_save(name):

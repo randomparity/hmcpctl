@@ -1,45 +1,9 @@
-#2383	scripts/live_test/arms/ethernet_update.py	configured	key	1	inventory[packet["adapter_uuid"]]
-#2383	scripts/live_test/arms/ethernet_update.py	snapshot	compare	1	packet["adapter_uuid"] not in inventory
-#2383	scripts/live_test/arms/ethernet_update.py	snapshot	compare	1	str(console.get("UUID", "")).casefold() != packet["hmc_uuid"]
-#2383	scripts/live_test/arms/ethernet_update.py	snapshot	fold	1	str(console.get("UUID", "")).casefold()
-#2383	scripts/live_test/arms/ethernet_update.py	snapshot	key	1	inventory.get(packet["adapter_uuid"])
-#2383	scripts/live_test/arms/ethernet_update.py	validate_snapshot	compare	1	value["hmc_uuid"] != bound["hmc_uuid"]
-#2383	scripts/live_test/arms/ethernet_update.py	validate_snapshot	key	1	inventory.get(bound["adapter_uuid"])
-#2383	scripts/live_test/arms/ethernet_update.py	validate_submission	fold	1	identity.casefold()
-#2383	scripts/live_test/arms/logical_workflow.py	_same_uuid	fold	1	found.lower()
-#2383	scripts/live_test/arms/logical_workflow.py	_same_uuid	fold	1	wanted.lower()
-#2383	scripts/live_test/arms/logical_workflow.py	_same_uuid	wrapper	1	def _same_uuid(found: object, wanted: str | None) -> bool:\n    return (\n        isinstance(found, str)\n        and wanted is not None\n        and found.lower() == wanted.lower()\n    )
-#2383	scripts/live_test/arms/lpar.py	_confirm_core_scratch	compare	1	(data.get("uuid") or data.get("UUID")) == identity
-#2383	scripts/live_test/arms/lpar.py	_confirm_core_scratch	fold	1	identity.casefold()
-#2383	scripts/live_test/arms/lpar.py	_confirm_core_scratch	fold	1	str(state.artifacts.lp3_uuid).casefold()
-#2383	scripts/live_test/arms/lpar_affinity_group.py	_read	compare	1	_uuid_of(entry) != run.uuid
-#2383	scripts/live_test/arms/lpar_linux_roles.py	_read	compare	1	_uuid_of(data) != run.uuid
-#2383	scripts/live_test/arms/lpar_serial_adapter.py	_feed	fold	1	identity.lower()
-#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	compare	1	e["uuid"] != identity.lower()
-#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	compare	1	e["uuid"] == identity.lower()
-#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	fold	1	str((entry or {}).get("UUID", "")).lower()
-#2383	scripts/live_test/arms/lpar_serial_adapter.py	fixture	key	1	e["uuid"]
-#2383	scripts/live_test/arms/lpar_serial_adapter.py	snapshot	fold	1	packet["system_uuid"].lower()
-#2383	scripts/live_test/arms/lpar_serial_adapter.py	snapshot	fold	1	str((system or {}).get("UUID", "")).lower()
 #2383	scripts/live_test/arms/network.py	_Arm.delete_run_networks	compare	1	network_uuid in baseline
 #2383	scripts/live_test/arms/network.py	_Arm.delete_run_networks	key	1	remaining[network_uuid]
 #2383	scripts/live_test/arms/network.py	_by_uuid	key	1	_uuid(entry)
 #2383	scripts/live_test/arms/network.py	_network_fixture	fold	1	identity.casefold()
 #2383	scripts/live_test/arms/network.py	_network_keys	fold	1	value.casefold()
 #2383	scripts/live_test/arms/network.py	_network_keys	fold	2	value.casefold()
-#2383	scripts/live_test/arms/running_guest.py	_distinct	key	1	f["uuid"]
-#2383	scripts/live_test/arms/running_guest.py	_guest_peer	compare	1	uuid.lower() != f["uuid"]
-#2383	scripts/live_test/arms/running_guest.py	_guest_peer	fold	1	uuid.lower()
-#2383	scripts/live_test/arms/running_guest.py	_members	compare	1	row.uuid.casefold() == f["uuid"]
-#2383	scripts/live_test/arms/running_guest.py	_members	fold	1	row.uuid.casefold()
-#2383	scripts/live_test/arms/running_guest.py	_snapshot	compare	1	peer["uuid"].lower() != f["uuid"]
-#2383	scripts/live_test/arms/running_guest.py	_snapshot	fold	1	peer["uuid"].lower()
-#2383	scripts/live_test/arms/running_guest.py	_validate_fixture	compare	1	f["uuid"] == f["system_uuid"]
-#2383	scripts/live_test/arms/running_guest.py	_validate_fixture	compare	1	packets._uuid(f[key]) != f[key]
-#2383	scripts/live_test/arms/running_guest.py	create_scratch	compare	1	result["UUID"].lower() == f["uuid"]
-#2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	1	fresh["UUID"].lower()
-#2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	1	result["UUID"].lower()
-#2383	scripts/live_test/arms/running_guest.py	create_scratch	fold	2	result["UUID"].lower()
 tests/lpar/test_netboot.py::test_st77_real_product_sequence	Recovery binds an exact generated boot attempt token.	scripts/live_test/arms/product_netboot.py	recovery_input	compare	1	str(UUID(attempt)) != attempt
 tests/lpar/test_netboot.py::test_st77_real_product_sequence	Recovery binds an exact generated boot attempt token.	scripts/live_test/arms/product_netboot.py	recovery_input	parse	1	UUID(attempt)
 tests/scripts/test_live_capture_export.py::test_uuid_tokens_keep_case_and_are_consistent	Redaction replaces arbitrary UUID substrings with consistent tokens preserving case.	scripts/live_capture_export.py	<module>	pattern	1	r"\\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\b"
@@ -53,6 +17,7 @@ tests/scripts/test_live_netboot_handoff.py::test_invalid_discovery_binding	Disco
 tests/scripts/test_live_netboot_handoff.py::test_invalid_discovery_binding	Discovery binding requires the exact canonical attempt token.	scripts/live_test/netboot_handoff.py	DiscoveryBinding.__post_init__	parse	1	UUID(self.attempt)
 tests/test_live_runner.py::test_job_get_consumers_grade_normalized_outcomes_strictly	Stable JobID is opaque and exact even when the local parameter is named job_uuid.	scripts/live_test/arms/metrics.py	job_assertions	compare	1	core_job_id(outcome.job) == job_uuid
 tests/test_live_runner.py::test_job_get_consumers_grade_normalized_outcomes_strictly	Stable JobID is opaque and exact even when the local parameter is named job_uuid.	scripts/live_test/arms/metrics.py	job_assertions	compare	1	outcome.job_id == job_uuid
+tests/test_live_running_guest.py::test_fixture_requires_canonical_uuids	An operator fixture must spell its two UUIDs canonically: a format check, not a match.	scripts/live_test/arms/running_guest.py	_validate_fixture	compare	1	packets._uuid(f[key]) != f[key]
 tests/test_live_st42_reservation.py::test_claim_survives_replacement_and_missing_observations	Output receipt carries a generated ownership token with fixed spelling.	scripts/live_test/st42_output.py	_receipt	compare	1	str(uuid.UUID(row["owner"])) != row["owner"]
 tests/test_live_st42_reservation.py::test_claim_survives_replacement_and_missing_observations	Output receipt carries a generated ownership token with fixed spelling.	scripts/live_test/st42_output.py	_receipt	parse	1	uuid.UUID(row["owner"])
 tests/test_live_st42_reservation.py::test_later_attempt_archives_receipt_and_original_still_recovers	The exact generated attempt token identifies a receipt archive filename.	scripts/live_test/st42_reservation.py	_archive	compare	1	str(uuid.UUID(attempt)) != attempt

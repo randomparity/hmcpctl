@@ -94,11 +94,13 @@ def _partition(description: str | None = None, uuid: str = LPAR) -> dict:
     return {"UUID": uuid, "Resource": resource}
 
 
-def _classify(hmc: FakeHMC, key: str, target: str, *, request=REQUEST, ctx=None):
+def _classify(
+    hmc: FakeHMC, key: str, target: str, *, request=REQUEST, ctx=None, **options
+):
     effect = EffectRecord(key, EFFECT_KINDS[key], target, "uncertain", None)
-    classifier = provision_classifiers(request, lambda _connection, _host: hmc)[
-        effect.kind
-    ]
+    classifier = provision_classifiers(
+        request, lambda _connection, _host: hmc, **options
+    )[effect.kind]
     context = ctx or SimpleNamespace(
         inline=False,
         host="hmc.test",
@@ -123,11 +125,23 @@ def _ledger_elsewhere(key: str, kind: str, identity: dict) -> None:
 
 def test_create_classifies_by_name_on_the_system():
     hmc = FakeHMC()
-    assert _classify(hmc, "create", f"system:{SYSTEM}").status == "not_applied"
+    absent = _classify(hmc, "create", f"system:{SYSTEM}")
+    assert absent.status == "needs_attention"
+    assert "confirm_partition_absent=true" in absent.reason
+    assert "--confirm-partition-absent" in absent.reason
+    confirmed = _classify(hmc, "create", f"system:{SYSTEM}", partition_absent=True)
+    assert (confirmed.status, confirmed.this_run_only) == ("not_applied", True)
     hmc.partitions = [_partition(STAMP)]
-    verdict = _classify(hmc, "create", f"system:{SYSTEM}")
-    assert verdict.status == "applied"
-    assert verdict.identity == {"lpar_uuid": LPAR, "name": "lpar-a", "resumed": True}
+    for confirmation in (False, True):
+        verdict = _classify(
+            hmc, "create", f"system:{SYSTEM}", partition_absent=confirmation
+        )
+        assert verdict.status == "applied"
+        assert verdict.identity == {
+            "lpar_uuid": LPAR,
+            "name": "lpar-a",
+            "resumed": True,
+        }
 
 
 @pytest.mark.parametrize(

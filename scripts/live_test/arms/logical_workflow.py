@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 from hmcpctl.xmlutil import leaf_text
 
 from ..observation import Assertion
-from ..results import entries, resource
+from ..results import entries, resource, same_resource
 from ..results import field as result_field
 from . import lpar_config, lpar_power
 from .bare_cec import _power_operations_authorized
@@ -152,7 +152,7 @@ async def _inventory(client: Client, state: RunState, run: lpar_power.Run) -> No
         op,
         "run-partition-listed",
         any(
-            _same_uuid(p.get("uuid"), run.p_uuid) and p.get("name") == run.p_name
+            same_resource(p.get("uuid"), run.p_uuid) and p.get("name") == run.p_name
             for p in partitions
         ),
     )
@@ -179,7 +179,7 @@ async def _inventory(client: Client, state: RunState, run: lpar_power.Run) -> No
         "plan-targets-boundary-system",
         isinstance(system_uuid, str)
         and any(
-            _same_uuid(_field(c, "targets", "system", "uuid"), system_uuid)
+            same_resource(_field(c, "targets", "system", "uuid"), system_uuid)
             for c in _list(run.data.get("lpar.plan"), "candidates")
         ),
     )
@@ -368,14 +368,6 @@ def _field(data: object, *path: str) -> Any:
     return data
 
 
-def _same_uuid(found: object, wanted: str | None) -> bool:
-    return (
-        isinstance(found, str)
-        and wanted is not None
-        and found.lower() == wanted.lower()
-    )
-
-
 async def _handoff_call(
     client: Client,
     state: RunState,
@@ -422,7 +414,7 @@ async def _place_hold(client: Client, state: RunState, run: lpar_power.Run) -> b
         "hold-placed",
         run.data["hold_id"] is not None
         and _field(data, "hold", "consumer_label") == label
-        and _same_uuid(
+        and same_resource(
             _field(data, "document", "identity", "partition_uuid"), run.p_uuid
         ),
     )
@@ -462,7 +454,7 @@ async def _invoke_cases(client: Client, state: RunState, run: lpar_power.Run) ->
         "dispatches-a-read-as-direct",
         st == "PASS"
         and _field(data, "name") == "hmc_inspect_lpar"
-        and _same_uuid(_field(data, "result", "uuid"), run.p_uuid)
+        and same_resource(_field(data, "result", "uuid"), run.p_uuid)
         and _field(data, "result", "resources", "desired_memory_mib")
         == PATCH["memory_mib"],
     )

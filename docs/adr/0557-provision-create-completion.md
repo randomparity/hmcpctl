@@ -2,6 +2,8 @@
 
 ## Status
 
+> **Partially superseded by [0559](0559-confirm-absence-before-a-second-create.md)** (2026-12-27): `resume` no longer takes an empty lookup as proof that a create was not applied, and a refused confirmed repeat stays `uncertain` (Decision 1).
+
 Accepted (2026-12-26) for [#2565](https://github.com/randomparity/hmcpctl/issues/2565). Supersedes
 the last sentence of Decision 4 in
 [ADR 0313](0313-provision-is-a-journaled-operation.md). The rest of that record stands.
