@@ -209,21 +209,23 @@ def _named_scope(config: dict) -> bool:
     )
 
 
-#: The ST9 rows an Ethernet-only run can record.
-_CORE_STEPS = re.compile(
-    r"hmc_(?:get_(?:console_info|system|lpar)|list_(?:virtual_networks|lpars|vios"
-    r"|virtual_switches)|(?:create|delete)_virtual_network|add_network_adapter"
-    r"|delete_adapter)(?: \((?!.*(?:duplicate|owners|unknown)).*\))?"
-    r"|hmc_run_command \((?:test partition|partition state, .*)\)"
-    rf"|hmc_list_adapters \({network._ETHERNET}, .*\)"
-    r"|network (?:target|preconditions|round trip|partition \(.*\))"
-    rf"|network baseline compare \((?:networks|.* {network._ETHERNET})\)"
-    r"|remaining round trips"
-)
-#: The subtask 2 rows of any run: reads, and the verdict on the approved target.
-_INVENTORY_STEPS = re.compile(
-    r"hmc_(?:list|get)_.*|hmc_run_command \(.*|network target"
-)
+_ETHERNET_BASELINE = f"hmc_list_adapters ({network._ETHERNET}, baseline)"
+#: The rows an Ethernet-only run can record. Subtask 2 only reads.
+_CORE_STEPS = {
+    network.INVENTORY_SUBTASK: re.compile(
+        r"hmc_(?:list|get)_.*|hmc_run_command \(.*|network target"
+    ),
+    network.SUBTASK: re.compile(
+        r"hmc_(?:get_(?:console_info|system|lpar)|list_(?:virtual_networks|lpars|vios"
+        r"|virtual_switches)|(?:create|delete)_virtual_network|add_network_adapter"
+        r"|delete_adapter)(?: \((?!.*(?:duplicate|owners|unknown)).*\))?"
+        r"|hmc_run_command \((?:test partition|partition state, .*)\)"
+        rf"|hmc_list_adapters \({network._ETHERNET}, .*\)"
+        r"|network (?:target|preconditions|round trip|partition \(.*\))"
+        rf"|network baseline compare \((?:networks|.* {network._ETHERNET})\)"
+        r"|remaining round trips"
+    ),
+}
 _CORE_WRITES = (
     "hmc_create_virtual_network (",
     "hmc_delete_virtual_network (",
@@ -257,17 +259,11 @@ def _core_problems(run: dict, subtasks: list[int], rows: list, wrote: bool):
         if type(subtask) is not int or not isinstance(tool, str):
             yield f"Saved result {number} does not name its subtask and step"
         elif run.get("group") == network.CORE_GROUP and not (
-            subtask == network.SUBTASK
-            and _CORE_STEPS.fullmatch(tool)
-            or subtask == network.INVENTORY_SUBTASK
-            and _INVENTORY_STEPS.fullmatch(tool)
+            subtask in _CORE_STEPS and _CORE_STEPS[subtask].fullmatch(tool)
         ):
             yield f"Saved result {number} is a step this group leaves out: {tool[:80]!r}"
     if wrote and _baseline_row(rows, _ETHERNET_BASELINE) is None:
         yield "ST9 wrote without a saved client-adapter baseline"
-
-
-_ETHERNET_BASELINE = f"hmc_list_adapters ({network._ETHERNET}, baseline)"
 
 
 def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:

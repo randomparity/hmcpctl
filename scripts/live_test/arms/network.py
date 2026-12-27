@@ -3,8 +3,8 @@
 ST2 reads the virtual-network inventory, the test partition's client adapters and
 the VIOS Fibre Channel labels, and records each non-empty read through
 `record_verified`. With an approved target set, it also records whether fresh reads
-show that target. ST9 runs only in the `network` and `network-core` arms. On the test partition, while
-it is Not Activated, it round-trips a test VLAN with a client network adapter, a
+show that target. ST9 runs only in the `network` and `network-core` arms. On the
+test partition, while it is Not Activated, it round-trips a test VLAN with a client network adapter, a
 vSCSI and a vFC client adapter paired to the VIOS serving the partition, and that
 VIOS's FC-port and vFC group labels. `network-core` stops after the VLAN and the
 client network adapter, and needs the approved target.
@@ -2520,6 +2520,21 @@ class _Arm:
             )
         return restored
 
+    async def other_exercises(
+        self, used: tuple[int, int] | None, boundary: _Boundary
+    ) -> None:
+        """All that the full arm runs after the Ethernet round trip on *used*."""
+        if used is None:
+            self.skip("refusal tests", "the Ethernet round trip did not complete")
+        else:
+            await self.duplicate_vlan_test(*used)
+            await self.unknown_uuid_test()
+        if boundary.vios:
+            await self.storage_owners()
+            await self.client_round_trip("VirtualSCSIClientAdapter", boundary)
+            await self.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
+            await self.label_round_trips(boundary)
+
 
 async def mutate_virtual_networking(client: Client, state: RunState) -> None:
     print("\n=== ST9: Virtual network and adapter round trips ===")
@@ -2540,18 +2555,8 @@ async def mutate_virtual_networking(client: Client, state: RunState) -> None:
         if boundary is None or not await arm.resolve_rest_targets(boundary):
             return
         used = await arm.vlan_round_trip()
-        if core:
-            pass
-        elif used is None:
-            arm.skip("refusal tests", "the Ethernet round trip did not complete")
-        else:
-            await arm.duplicate_vlan_test(*used)
-            await arm.unknown_uuid_test()
-        if boundary.vios:
-            await arm.storage_owners()
-            await arm.client_round_trip("VirtualSCSIClientAdapter", boundary)
-            await arm.client_round_trip("VirtualFibreChannelClientAdapter", boundary)
-            await arm.label_round_trips(boundary)
+        if not core:
+            await arm.other_exercises(used, boundary)
     except _Stop as stop:
         arm.skip("remaining round trips", f"stopped after {stop.reason}")
     except network_target.Refused as error:
