@@ -146,7 +146,39 @@ async def test_st0_stops_when_something_is_left_on_another_target(
     assert "on the file of the run that made it" in message
     assert "only copied the record proves nothing when it is CLEAN" in message
     assert "the earlier run's file" not in message
+    by_hand = message.find(f"with UUID {FIRST} by hand")
+    assert (by_hand != -1) is (target == "lp3_uuid")
+    assert by_hand < message.index("When nothing is left")
     assert getattr(state.artifacts, target) == FIRST
+
+
+async def test_a_rerun_on_the_same_vios_keeps_the_recorded_volume_groups(run):
+    saved = run[0].artifacts
+    saved.vios_uuid, saved.storage_disk_name = SECOND, "hpctl12345678"
+    saved.vg_uuid, saved.vdisk_vg_name, saved.vmedia_vg_uuid = "a", "b", "c"
+    await st0(None, run[0])
+    assert saved.vios_uuid == SECOND
+    assert (saved.vg_uuid, saved.vdisk_vg_name, saved.vmedia_vg_uuid) == ("a", "b", "c")
+
+
+@pytest.mark.parametrize(
+    ("listed", "why"),
+    [
+        ({}, "lists no VIOS"),
+        ({FIRST: ["rootvg"], SECOND: ["rootvg"]}, "0 of the system's 2 VIOSs"),
+        ({FIRST: None, SECOND: [GROUP]}, "volume groups of VIOS 1"),
+    ],
+)
+async def test_the_stop_names_why_no_vios_was_found(run, listed, why):
+    state, vioses, _ = run
+    vioses.clear()
+    vioses.update(listed)
+    state.artifacts.vios_uuid = SECOND
+    state.artifacts.storage_disk_name = "hpctl12345678"
+    with pytest.raises(vmedia.RecordedTargetConflict) as stop:
+        await st0(None, state)
+    assert "found none (no VIOS is recorded: " in str(stop.value)
+    assert why in str(stop.value)
 
 
 async def test_st1_keeps_a_recorded_vios_and_stops_for_a_lost_partition(run):
@@ -156,8 +188,9 @@ async def test_st1_keeps_a_recorded_vios_and_stops_for_a_lost_partition(run):
     assert state.artifacts.vios_uuid == FIRST
 
     state.artifacts.lp3_uuid, state.artifacts.vmedia_powered_on = None, True
-    with pytest.raises(vmedia.RecordedTargetConflict, match="test partition"):
+    with pytest.raises(vmedia.RecordedTargetConflict, match="test partition") as stop:
         await st1(None, state)
+    assert "with UUID" not in str(stop.value)
 
 
 async def test_a_rerun_that_st0_stops_leaves_the_earlier_files(
