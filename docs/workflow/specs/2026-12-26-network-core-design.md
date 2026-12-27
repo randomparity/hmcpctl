@@ -65,14 +65,17 @@ A release plan still names the arm `network`, with its 2 witnesses. The plan kee
 preflight, recovery and evidence of `network-core` and `test-results-network-core.json`. The full
 group stays selectable outside a window.
 
-**Approval.** The window no longer refuses the target setting. It needs it, as preflight does. The
-authorization text for the arm holds the preflight lines, the HMC connection and the whole
-target: HMC, system, partition, switch and VLAN. The text and its files are private. Three
-comparisons bind the run to it:
+**Approval.** The window no longer refuses the target setting. It needs it, and names it when it is
+missing. The authorization list for the arm holds the HMC host and account and the preflight lines, as
+for other arms, and one more entry: the whole target as JSON, with its keys in a fixed order. The
+authorization and its files are private. Three comparisons bind the run to that entry. Each builds
+the entry from the parsed target and requires an equal one in the list, never a part of one:
 
-- Before dispatch, the window reads `.env` again and stops when the connection or target differs.
-- After recovery, the target saved in the results must be the one in the authorization, or the
-  attempt has no complete proof. This covers a change of `.env` after the dispatch check.
+- Before dispatch, the window reads the target from `.env` again and stops when it differs. The HMC
+  connection is the one loaded at preparation; the target's HMC UUID identifies the HMC.
+- After recovery, the target saved in the results must be the approved one. If not, the window says
+  so on the terminal without the values, and the attempt has no complete proof. This covers a
+  change of `.env` after the dispatch check.
 - The offline replay of an attempt makes the same comparison with the authorization that was granted.
 
 **Evidence.** The filtered matrix holds no target value, so `hardware_matrix.py matrix` checks the
@@ -115,6 +118,7 @@ its proofs with every assertion and the right cleanup. `qualify` refuses a matri
   - A results file edited by hand so that its target and all its reads agree passes the evidence
     check. It passes the window's comparison only if the edit kept the approved target. The window
     pins the file's digest once it has retained it.
+  - A connection setting added to `.env` after preparation is not noticed, as for other arms.
   - A target written with other letter case in a UUID asks for a fresh authorization.
 - **Covered elsewhere:** interrupted runs (#2394), finding the
   system by UUID in recovery (#2545), hardware runs (#2279).
@@ -154,7 +158,7 @@ For the release window (#2542):
 - W1: a window with the arm runs only `network-core`, and needs the target. The refusal is gone.
 - W2: preflight, dispatch, retained files, replay and recovery name one group, one file and one
   target. A target changed before dispatch stops the arm. One changed after it, or in the replayed
-  file, leaves no proof.
+  file, leaves no proof, also when its VLAN is a prefix of the approved one.
 - W3: the evidence check refuses a substituted target, another VLAN or switch, a missing or extra row
   or proof, a skip, a listing falsely called empty, another cleanup, a test network left recorded, and
   absent files. `qualify` refuses the full group.
