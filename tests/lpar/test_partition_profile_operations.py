@@ -15,6 +15,7 @@ from lpar.test_partition_profiles import A, field, profile
 from resource_uuid_cases import INVALID_UUIDS, MIXED, NON_STRING_UUIDS
 
 from hmcpctl.client.client_parse import parse_hmc_feed
+from hmcpctl.client.client_profiles import NativeProfile
 from hmcpctl.client.core import HMCClient
 from hmcpctl.config import HMCConfig
 from hmcpctl.documents.partition_profile import N, ProfilePatch, compare_profiles
@@ -1742,6 +1743,99 @@ async def test_delete_accepts_replies_that_change_uuid_case(service, changed):
         assert "content/identity changed" in outcome.error
     else:
         assert outcome.requested_change == outcome.preservation == "verified"
+
+
+@pytest.fixture
+def respelled(service, monkeypatch):
+    """A service that answers in uppercase UUIDs after its first write or job."""
+    monkeypatch.setitem(globals(), "P", MIXED)
+    monkeypatch.setitem(globals(), "F", "b" + MIXED[1:])
+    state = NativeService()
+    state.nested, state.other = "c" + MIXED[1:], None
+    atom = field(state.docs[F], "IOConfigurationInstance/Metadata/Atom")
+    ET.SubElement(atom, N + "AtomID").text = state.nested
+
+    def request(method, path, **kwargs):
+        written = any(call[0] != "GET" for call in state.calls)
+        reply = state.request(method, path, **kwargs)
+        if method != "GET" or not written:
+            return reply
+        text = reply.text
+        for uuid in (P, F, state.nested):
+            text = text.replace(uuid, uuid.upper())
+        if state.other is not None:
+            text = text.replace(state.nested.upper(), state.other)
+        return httpx.Response(200, text=text, headers=reply.headers)
+
+    state.hmc._request_with_uuid_path_arguments.side_effect = request
+    return state
+
+
+async def write_or_copy(state, operation):
+    scope = {"system_name_or_uuid": S, "exclusive_writer_window": True}
+    if operation == "update":
+        patch = ProfilePatch(desired_memory=1024)
+        return await update_partition_profile(
+            state.hmc, P, "source", "e1", patch, **scope
+        )
+    if operation == "default":
+        return await set_default_partition_profile(state.hmc, P, "source", **scope)
+    return await save_current_partition_profile(
+        state.hmc, P, "source", overwrite=ProfileOverwrite("e1"), **scope
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "writes"),
+    [("update", ["POST"]), ("default", ["JOB"]), ("overwrite", ["PUT", "JOB"])],
+)
+async def test_readback_ignores_uuid_letter_case(respelled, operation, writes):
+    outcome = await write_or_copy(respelled, operation)
+    assert outcome.error is None and outcome.differences == ()
+    assert outcome.requested_change == outcome.preservation == "verified"
+    calls = [call for call in respelled.calls if call[0] != "GET"]
+    assert [method for method, *_ in calls] == writes
+    assert all(f"/LogicalPartition/{P}/" in path for _, path, _ in calls)
+    for method, path, kwargs in calls:
+        if method == "POST":
+            assert path.endswith(F) and F in kwargs["content"]
+        if method in {"POST", "PUT"}:
+            assert respelled.nested in kwargs["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["update", "default", "overwrite"])
+@pytest.mark.parametrize("other", ["D" + MIXED[1:].upper(), MIXED.upper()[:-1], ""])
+async def test_readback_reports_another_uuid(respelled, operation, other):
+    respelled.other = other
+    outcome = await write_or_copy(respelled, operation)
+    (difference,) = outcome.differences
+    assert difference.before["text"] == respelled.nested
+    assert difference.after["text"] == other
+    if operation == "overwrite":
+        assert "recovery copy differs" in outcome.error
+        assert not outcome.recovery_verified
+        assert "JOB" not in [method for method, *_ in respelled.calls]
+    else:
+        assert outcome.requested_change == "verified"
+        assert outcome.preservation == "drifted"
+
+
+@pytest.mark.parametrize(
+    ("atom_id", "same"), [(MIXED.upper(), True), ("b" + MIXED[1:], False)]
+)
+def test_saved_profile_identity_ignores_only_letter_case(atom_id, same):
+    from hmcpctl.operations.lpar.profiles.core import _same_identity
+
+    before, after = profile(), profile()
+    field(before, "Metadata/Atom/AtomID").text = MIXED
+    field(after, "Metadata/Atom/AtomID").text = atom_id
+    left, right = (
+        NativeProfile(MIXED, "source", "1", "e1", root, "", {})
+        for root in (before, after)
+    )
+    assert _same_identity(left, right) is same
 
 
 @pytest.mark.asyncio

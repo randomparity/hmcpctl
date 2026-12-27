@@ -13,11 +13,18 @@ from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
+from .._resource_uuid import (
+    RESOURCE_UUID_FIELDS,
+    is_uuid,
+    resource_link_key,
+    resource_uuid_key,
+)
 from .lpar import _REST_SHARING_MODES, SHARING_MODES, SharingMode
 
 UOM = "http://www.ibm.com/xmlns/systems/power/firmware/uom/mc/2012_10/"
 ATOM = "http://www.w3.org/2005/Atom"
 N = "{" + UOM + "}"
+_UUID_TAGS = {N + field for field in RESOURCE_UUID_FIELDS} | {f"{{{ATOM}}}id"}
 _MAX_PROFILE_BYTES = 32 * 1024 * 1024
 ADAPTERS = frozenset(
     {
@@ -746,21 +753,43 @@ def _records(root: ET.Element, recovery: bool) -> dict[str, dict[str, Any]]:
     return records
 
 
+def _fold_uuid_case(root: ET.Element) -> None:
+    """Ignore letter case in the resource UUIDs of a tree that is only compared."""
+    for node in root.iter():
+        if "href" in node.attrib:
+            node.set("href", resource_link_key(node.attrib["href"]))
+        if node.tag in _UUID_TAGS:
+            head, urn, uuid = (node.text or "").rpartition("urn:uuid:")
+            if not head and is_uuid(uuid):
+                node.text = urn + resource_uuid_key(uuid)
+
+
 def compare_profiles(
-    before: ET.Element, after: ET.Element, *, recovery: bool = False
+    before: ET.Element,
+    after: ET.Element,
+    *,
+    recovery: bool = False,
+    ignore_uuid_case: bool = False,
 ) -> ProfileComparison:
     try:
         left, right = _records(before, recovery), _records(after, recovery)
     except ValueError:
         return ProfileComparison(False, False, True, ())
+    left_key, right_key = left, right
+    if ignore_uuid_case:
+        # Copy only after _records has bounded both trees; report the original text.
+        folded = deepcopy(before), deepcopy(after)
+        for root in folded:
+            _fold_uuid_case(root)
+        left_key, right_key = (_records(root, recovery) for root in folded)
     differences = []
     size = 0
     changed = False
     truncated = False
     for path in dict.fromkeys((*left, *right)):
-        a, b = left.get(path), right.get(path)
-        if a == b:
+        if left_key.get(path) == right_key.get(path):
             continue
+        a, b = left.get(path), right.get(path)
         changed = True
         kind: Literal["added", "removed", "changed"] = (
             "added" if a is None else "removed" if b is None else "changed"
