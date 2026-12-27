@@ -1072,6 +1072,7 @@ refusal test, adds no storage adapter and changes no label.
   - whose group and subtasks disagree, or that does not say whether the run completed;
   - that lost the rows of a subtask, the target or, after a write, the adapter baseline.
     Without the target, recovery uses the VLAN the run saved;
+  - whose saved test VLAN is not the target's. Recovery looks only at the target's: check both;
   - with a row that names no subtask or step, or a step this group leaves out.
 
 ### The vmedia arm

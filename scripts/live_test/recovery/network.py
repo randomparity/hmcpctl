@@ -286,7 +286,8 @@ def _core_inputs(document: dict, subtasks: list[int]) -> NetworkInputs:
     except ValueError as error:
         problems.append(str(error))
     if saved not in (None, vlan):
-        problems.append("The saved test VLAN is not the approved target's VLAN")
+        text = f"The saved test VLAN {str(saved)[:80]!r} is not the target's {vlan}"
+        problems.append(f"{text}: check both")
     mappings = (network_mappings.BASELINE, network_mappings.AFTER)
     rest_reads = tuple(row for row in rows if _rest_observation(row))
     return NetworkInputs(

@@ -465,7 +465,7 @@ UNTRUSTED: dict[str, tuple[Callable[[dict], Any], str]] = {
     ),
     "another VLAN": (
         lambda doc: doc["artifacts"].update(test_vlan_id=12),
-        "not the approved target's VLAN",
+        f"VLAN '12' is not the target's {APPROVED['vlan_id']}: check both",
     ),
     "another partition": (
         lambda doc: doc["config"].update(lp3_name="other"),

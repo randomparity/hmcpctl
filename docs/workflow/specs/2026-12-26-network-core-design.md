@@ -45,7 +45,7 @@ Exit 2 follows, with the checks still run where the file allows, when the file
 - has no readable target for its own system and partition. Then the test VLAN that the run saved
   counts. A `network` file that lost its group is read this way too, with every adapter baseline
   it saved;
-- saved a test VLAN other than the target's;
+- saved a test VLAN other than the target's. Recovery names both, and looks at the target's;
 - shows a write, but no saved client-adapter baseline.
 
 **The `refusal tests` row.** For the `network` group, recovery now checks this row whether or not
