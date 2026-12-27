@@ -1225,12 +1225,12 @@ async def _probe_create_time_assignment(
     )
     if st == "PASS":
         fixture.probe_created = True
-        fixture.probe_lpar_uuid, _ = _fixture_creation_identity(data, None)
-        malformed = _refuse_malformed_uuid(
-            state, fixture.probe_lpar_name, fixture.probe_lpar_uuid
-        )
-        if malformed:
-            fixture.probe_lpar_uuid = None
+        reply_uuid, _ = _fixture_creation_identity(data, None)
+        malformed = _refuse_malformed_uuid(state, fixture.probe_lpar_name, reply_uuid)
+        # Cleanup deletes by this UUID without comparing it to the marked partition,
+        # so one found in a reply's text is only checked, not kept.
+        if isinstance(data, dict) and not malformed:
+            fixture.probe_lpar_uuid = reply_uuid
     else:
         # A lost response is not a refusal: read back before believing
         # nothing was created.

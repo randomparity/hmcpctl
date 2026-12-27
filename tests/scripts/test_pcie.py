@@ -1369,6 +1369,23 @@ async def test_a_malformed_probe_uuid_stops_the_arm(
 
 
 @pytest.mark.asyncio
+async def test_a_probe_uuid_in_a_text_reply_is_no_delete_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cleanup checks the marker by name and compares no UUID, so the name is safer."""
+    holder: dict[str, str] = {}
+    responses = _happy_responses(holder, probe_exists=True)
+    _probe_create_succeeds(responses)
+    _create_returns(responses, "text", _OTHER_UUID, probe=True)
+    state = await _run_arm(
+        monkeypatch, responses, holder, statuses={"hmc_create_lpar": "PASS"}
+    )
+
+    probe, fixture = _deleted(state)
+    assert probe.endswith("-createtime") and fixture == _FIXTURE_UUID
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("probe", [True, False], ids=["probe", "fixture"])
 async def test_a_failed_create_names_the_marker_and_the_malformed_uuid(
     monkeypatch: pytest.MonkeyPatch, probe: bool
