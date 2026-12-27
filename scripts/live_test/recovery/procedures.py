@@ -14,6 +14,14 @@ from typing import Any
 
 from hmcpctl.config import HMCConfig
 from live_test import runner
+from live_test.recovery.common import row_problem
+
+
+def report_rows(document: dict[str, Any]) -> bool:
+    """Name the rows a procedure would pass over, and say whether there are any."""
+    if problem := row_problem(document):
+        print(f"NOT READ  {problem}", file=sys.stderr)
+    return bool(problem)
 
 
 def _paging_recovery(path: Path) -> int:
@@ -35,16 +43,21 @@ def _paging_recovery(path: Path) -> int:
         if len(raw) > 1024 * 1024:
             raise ValueError("Paging recovery results exceed 1 MiB")
         document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_members)
+        unread = isinstance(document, dict) and report_rows(document)
         if not runner._bootstrap_config():
             raise ValueError("Paging recovery credentials unavailable")
         result = asyncio.run(paging_switchover.recover_document(HMCConfig(), document))
     except Exception as error:  # noqa: BLE001 - uncertain evidence never confirms recovery
         print(f"paging recovery unconfirmed: {type(error).__name__}", file=sys.stderr)
         return 2
+    # An unread row leaves a match unproven, but not a difference.
+    status = result["status"]
+    if unread and status == "clean":
+        status = "unverified"
     print(
-        f"PAGING {result['status']}: read-only original-baseline comparison; historical forward result unchanged"
+        f"PAGING {status}: read-only original-baseline comparison; historical forward result unchanged"
     )
-    return {"clean": 0, "drift": 1, "unverified": 2}[result["status"]]
+    return 2 if unread else {"clean": 0, "drift": 1, "unverified": 2}[status]
 
 
 def _statistics_recovery(path: Path) -> int:
@@ -71,6 +84,8 @@ def _statistics_recovery(path: Path) -> int:
             or document.get("run", {}).get("group") != memory_statistics.GROUP
         ):
             raise ValueError("Statistics recovery requires its named run")
+        if report_rows(document):
+            return 2
         if not runner._bootstrap_config():
             raise ValueError("Statistics recovery credentials unavailable")
         asyncio.run(memory_statistics.recover_document(HMCConfig(), document))
@@ -197,6 +212,7 @@ def recover_document_group(
     run = document.get("run")
     group = run.get("group") if isinstance(run, dict) else None
     if group == "lpar-memory-statistics":
+        report_rows(document)
         print(
             "statistics recovery requires --memory-statistics for bounded raw admission",
             file=sys.stderr,
@@ -239,6 +255,7 @@ def recover_document_group(
     if protocol is None:
         return None
     module_name, credentials_label, error_label, success = protocol
+    unread = report_rows(document)
     module = import_module(f"live_test.arms.{module_name}")
     if not runner._bootstrap_config():
         print(f"{credentials_label}: credentials unavailable", file=sys.stderr)
@@ -257,7 +274,7 @@ def recover_document_group(
             "is not true or false",
             file=sys.stderr,
         )
-    if storage_unresolved or unmarked:
+    if storage_unresolved or unmarked or unread:
         print(f"OBSERVED: {success.removeprefix('CLEAN: ')}")
         return 2
     print(success)
