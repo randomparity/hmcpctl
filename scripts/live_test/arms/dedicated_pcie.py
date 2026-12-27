@@ -1227,8 +1227,8 @@ async def _probe_create_time_assignment(
         fixture.probe_created = True
         reply_uuid, _ = _fixture_creation_identity(data, None)
         malformed = _refuse_malformed_uuid(state, fixture.probe_lpar_name, reply_uuid)
-        # Cleanup deletes by this UUID without comparing it to the marked partition,
-        # so one found in a reply's text is only checked, not kept.
+        # One found in a reply's text is only checked, not kept: cleanup then deletes
+        # by the name whose marker it checked.
         if isinstance(data, dict) and not malformed:
             fixture.probe_lpar_uuid = reply_uuid
     else:
@@ -1674,36 +1674,46 @@ async def reassign_dedicated_slot(
 async def _cleanup_probe_partition(
     client: Client, state: RunState, fixture: _DedicatedFixture
 ) -> bool:
-    """Delete the create-time probe partition, on its own caller token.
+    """Delete the create-time probe partition, on its own caller token and UUID.
 
     Returns True only when the probe was deleted. Independent of the fixture's
     own guards: a refusal here records recovery evidence and returns, and must
     not stop the fixture from being cleaned up. The probe was created with
     `caller_token=fixture.run_marker`, so a partition of that name carrying a
-    different token is not this run's.
+    different token is not this run's. Without a saved UUID the token decides alone.
     """
     arm = fixture.config
-    st_desc, data_desc = await state.call(
-        client,
-        "hmc_get_lpar_description",
-        system_name_or_uuid=arm.system_name,
-        lpar_name_or_uuid=fixture.probe_lpar_name,
+    probe = replace(
+        fixture, lpar_name=fixture.probe_lpar_name, lpar_uuid=fixture.probe_lpar_uuid
     )
-    probe_token = (
-        parse_lpar_ownership_caller_token(data_desc)
-        if st_desc == "PASS" and isinstance(data_desc, str)
-        else None
-    )
-    if probe_token != fixture.run_marker:
+    removal = f"`{_change_io_slots_command(probe, add=False)}`"
+    observed = await _read_dedicated_state(client, state, probe)
+    if observed.caller_token != fixture.run_marker:
         state.record(
             34,
             "dedicated cleanup: probe run-marker mismatch",
             "FAIL",
             "MANUAL RECOVERY REQUIRED: the create-time probe partition "
             f"{fixture.probe_lpar_name!r} on {arm.system_name!r} does not "
-            f"carry this run's caller token (read {probe_token!r}, expected "
+            f"carry this run's caller token (read {observed.caller_token!r}, expected "
             f"{fixture.run_marker!r}); it was NOT deleted. Inspect it and "
             "remove it by hand once identified.",
+        )
+        return False
+    if probe.lpar_uuid is not None and not same_resource(
+        observed.lpar_uuid, probe.lpar_uuid
+    ):
+        state.record(
+            34,
+            "dedicated cleanup: probe uuid mismatch",
+            "FAIL",
+            "MANUAL RECOVERY REQUIRED: the create-time probe partition "
+            f"{probe.lpar_name!r} on {arm.system_name!r} carries this run's caller "
+            f"token, but its UUID was read as {observed.lpar_uuid!r} (None: missing or "
+            f"unreadable), not as the saved {probe.lpar_uuid!r}. No slot was removed "
+            "and it was NOT deleted. Check which partition each UUID names. Once "
+            f"{probe.lpar_name!r} is confirmed as this run's probe: if its profile lists "
+            f"slot {fixture.drc_index!r}, run {removal}, then delete it.",
         )
         return False
 
@@ -1712,11 +1722,7 @@ async def _cleanup_probe_partition(
     # has nothing to remove — issuing `io_slots-` then would fail and strand
     # the partition instead. An unreadable profile proves neither, so it
     # refuses both the removal and the delete.
-    probe = replace(
-        fixture, lpar_name=fixture.probe_lpar_name, lpar_uuid=fixture.probe_lpar_uuid
-    )
-    removal = f"`{_change_io_slots_command(probe, add=False)}`"
-    before = await _read_profile_io_slots(client, state, probe)
+    before = observed.profile_io_slots
     if before is None:
         state.record(
             34,
@@ -1749,7 +1755,7 @@ async def _cleanup_probe_partition(
             )
             return False
 
-    # Act on the identity, not the name, for the same reason Guard C does.
+    # Act on the UUID compared above, if one was saved: the name could resolve anew.
     st, data = await state.call(
         client,
         "hmc_delete_lpar",
