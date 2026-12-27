@@ -18,7 +18,8 @@ from live_test.artifacts import decode_artifacts
 
 SYSTEM = "sys-R1"
 VIOS = "vios-R1-uuid"
-VG = "vg-R1-uuid"
+VG = "0000BBBB-0000-4000-8000-000000000001"
+OTHER_VG = "0000BBBB-0000-4000-8000-000000000002"
 MUTATIONS = {
     "hmc_create_virtual_disk",
     "hmc_extend_virtual_disk",
@@ -61,7 +62,7 @@ class FakeHMC:
     listing_faults: dict[int, str] = field(default_factory=dict)
     listings: int = 0
     vg_uuid: str = VG
-    vg_changes_on_extend: bool = False
+    vg_after_extend: str | None = None
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def _listing(self) -> str:
@@ -117,8 +118,7 @@ class FakeHMC:
             return "FAIL", _failure(
                 "HMCError: extend_virtual_disk may have been applied"
             )
-        if self.vg_changes_on_extend:
-            self.vg_uuid = "vg-R2-uuid"
+        self.vg_uuid = self.vg_after_extend or self.vg_uuid
         previous = self.volumes[name] // 1024
         if not self.extend_leaves_size:
             self.free_mib -= size_gib * 1024 - self.volumes[name]
@@ -411,7 +411,7 @@ async def test_a_volume_group_that_changes_after_the_extend_stops_the_delete(
 ):
     state, hmc = _state(monkeypatch, repository_resize_gib=11)
     _fix_run_disk_name(monkeypatch)
-    hmc.vg_changes_on_extend = True
+    hmc.vg_after_extend = OTHER_VG
 
     await _run(state)
 
@@ -422,6 +422,30 @@ async def test_a_volume_group_that_changes_after_the_extend_stops_the_delete(
     _assert_inspection_only(state)
     # The configured name now lists another group, so the advice names the first one.
     assert f"in volume group {VG} on VIOS {VIOS}" in _manual(state)[0]["note"]
+
+
+@pytest.mark.asyncio
+async def test_the_disk_is_deleted_when_only_the_groups_letter_case_changes(
+    monkeypatch,
+):
+    state, hmc = _state(monkeypatch)
+    hmc.vg_after_extend = VG.lower()
+
+    await _run(state)
+
+    assert _observation(state, "storage.extend_disk")["cleanup"] == "passed"
+    assert set(hmc.volumes) == {"op-disk"}
+    assert _manual(state) == []
+
+
+@pytest.mark.asyncio
+async def test_a_group_without_a_uuid_creates_no_disk(monkeypatch):
+    state, hmc = _state(monkeypatch)
+    hmc.vg_uuid = "vg-R1"
+
+    await _run(state)
+
+    assert _mutations(hmc) == []
 
 
 def _assert_kept_and_stopped(state, hmc) -> None:
