@@ -37,6 +37,12 @@ is produced; #2643 owns the later manual release checklist and policy.
    may use its existing unrelated `password_env` variable. REST logon retains the
    client's implicit-port fallback from 443 to 12443; approve both or explicitly
    set the existing profile `port` to the single approved port. Native reads use SSH.
+   Existing SSH configuration remains enabled. Effective destination, route and
+   options can differ by SSH client and from profile values. Before approval,
+   review the authorized native client's settings and route for this account;
+   another client's resolution is not proof. The script neither inspects nor
+   refuses SSH configuration. Native identity checks happen after authentication
+   and can discover a destination mismatch only after the initial native read.
 3. After approval, run this one file with exact names and the approved profile host:
 
    ```sh

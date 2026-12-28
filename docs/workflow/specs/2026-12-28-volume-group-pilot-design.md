@@ -49,7 +49,9 @@ must not echo supplied identifiers. No raw results are written by the script.
   complete inventory/capacity comparison and exact attribution.
 - Accepted failures: concurrent hardware drift or unsupported native vocabulary causes
   failure when observed; sequential reads can miss changes between samples. This
-  pilot has no release qualification or recovery authority.
+  pilot has no release qualification or recovery authority. Operator-managed SSH
+  settings can alter destination/route; prior operator review is required and
+  native identity mismatch may be detected only after authentication/read.
 - Covered elsewhere: explicit hardware approval and private manual evidence operator/#2633;
   release criteria #2643/#2279. Write interruption/recovery belongs to #2632/#2633.
 
@@ -58,7 +60,9 @@ must not echo supplied identifiers. No raw results are written by the script.
 - Trust boundaries: operator/environment/profile → connections; native and facade replies
   → parser/comparison; private errors → terminal.
 - Untrusted parties: malformed remote responses and ambient overrides; operator/profile
-  authorization and host trust provisioning are trusted preconditions.
+  authorization, managed SSH settings and host trust provisioning are trusted
+  preconditions. Preserve client-specific SSH configuration without inspecting,
+  refusing or disabling it; another SSH client's resolution is not evidence.
 - Controls: preconnection override rejection, endpoint confirmation, strict trust,
   shell quoting/name validation, bounded native outputs/timeouts, UUID/parent checks,
   safe constant result messages and captured library logs.
