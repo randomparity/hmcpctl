@@ -1,0 +1,330 @@
+"""Offline pilot proof; synthetic labs, native layout from test_storage_growth.LSVG."""
+
+import argparse
+import dataclasses
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
+import check_volume_groups as pilot
+
+from hmcpctl import api
+
+SHA = "a" * 40
+SYSTEM = "11111111-1111-1111-1111-111111111111"
+VIOS = "22222222-2222-2222-2222-222222222222"
+GROUP = "33333333-3333-3333-3333-333333333333"
+
+
+@pytest.fixture(
+    params=[("lab-alpha", "frame-a", "io-a", 3), ("lab-bravo", "frame-b", "io-b", 7)]
+)
+def lab(request, monkeypatch):
+    for name in list(os.environ):
+        if name.upper().startswith("HMC_") or name.upper() in pilot.OVERRIDES:
+            monkeypatch.delenv(name)
+    profile, system, vios, number = request.param
+    # The second lab has different resource UUIDs, not only different names.
+    shift = 0 if number == 3 else 4
+    identities = [str(int(n[0]) + shift) + n[1:] for n in (SYSTEM, VIOS, GROUP)]
+    system_id, vios_id, group_id = identities
+    cfg = api.HMCConfig.from_mapping(
+        {
+            "host": profile + ".example",
+            "user": "tester",
+            "password": "synthetic",  # pragma: allowlist secret - offline fixture only
+            "verify_ssl": True,
+            "port": 443,
+        }
+    )
+    args = argparse.Namespace(
+        profile=profile, system=system, vios=vios, hmc_host=cfg.host, approve_read=True
+    )
+    monkeypatch.setattr(pilot, "load_profile", MagicMock(return_value=cfg))
+    monkeypatch.setattr(pilot, "tested_commit", lambda: SHA)
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    constructor = MagicMock(return_value=client)
+    monkeypatch.setattr(api, "HMCClient", constructor)
+    snapshot = api.ResourceSnapshot(system_id, system, "operating", {})
+    partition = api.ResourceSnapshot(
+        vios_id,
+        vios,
+        "running",
+        {"Resource": {"PartitionID": {"text": str(number), "@kb": "ROR"}}},
+        system_id,
+    )
+    monkeypatch.setattr(api, "get_system", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(
+        api, "list_vios", AsyncMock(return_value=api.ResourceListing((partition,), ()))
+    )
+    group = api.VolumeGroup(group_id, "rootvg", 558.5, 448.5, None)
+    monkeypatch.setattr(api, "list_volume_groups", AsyncMock(return_value=(group,)))
+    outputs = [
+        f"{system_id},{system}\n",
+        f"{vios_id},{vios},{number},vioserver\n",
+        "rootvg\n",
+        (
+            "VOLUME GROUP: rootvg  VG IDENTIFIER: synthetic\n"
+            "VG STATE: active  PP SIZE: 512 megabyte(s)\n"
+            "VG PERMISSION: read/write  TOTAL PPs: 1117 (571904 megabytes)\n"
+            "MAX LVs: 1024  FREE PPs: 897 (459264 megabytes)\n"
+        ),
+    ]
+    native = AsyncMock(side_effect=outputs)
+    monkeypatch.setattr(pilot, "run_hmc_command", native)
+    return args, cfg, outputs, native, constructor
+
+
+def invocation(args):
+    return [
+        "--profile",
+        args.profile,
+        "--system",
+        args.system,
+        "--vios",
+        args.vios,
+        "--hmc-host",
+        args.hmc_host,
+        "--approve-read",
+    ]
+
+
+def test_pass(lab, capsys):
+    args, cfg, _, native, constructor = lab
+    assert pilot.main(invocation(args)) == 0
+    assert (
+        capsys.readouterr().out
+        == f"storage.list_volume_groups commit={SHA} PASS cleanup=not-needed\n"
+    )
+    constructor.assert_called_once_with(cfg)
+    assert native.await_count == 4
+    for call in native.await_args_list:
+        assert call.kwargs == {"include_stderr": True, "max_output_bytes": 1048576}
+    api.list_volume_groups.assert_awaited_once_with(
+        constructor.return_value,
+        args.vios,
+        system_name_or_uuid=api.get_system.return_value.uuid,
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "HMC_HOST",
+        "hMc_PrOfIlE",
+        "HMC_PASSWORD",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "https_proxy",
+        "ALL_PROXY",
+        "HTTP_PROXY",
+    ],
+)
+def test_overrides_fail_before_profile_or_connection(lab, monkeypatch, name, capsys):
+    args, _, _, native, constructor = lab
+    monkeypatch.setenv(name, "private-override")
+    assert pilot.main(invocation(args)) == 2
+    pilot.load_profile.assert_not_called()
+    constructor.assert_not_called()
+    native.assert_not_awaited()
+    assert "private-override" not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("problem", ["host", "tls", "ssh", "approval", "profile-error"])
+def test_preconditions(lab, problem):
+    args, cfg, _, _, constructor = lab
+    if problem == "host":
+        args.hmc_host = "other.example"
+    elif problem in {"tls", "ssh"}:
+        setattr(cfg, "verify_ssl" if problem == "tls" else "ssh_verify_host_key", False)
+    elif problem == "approval":
+        args.approve_read = False
+    else:
+        pilot.load_profile.side_effect = RuntimeError("private-profile")
+    assert (
+        pilot.main(invocation(args)[:-1] if not args.approve_read else invocation(args))
+        == 2
+    )
+    constructor.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "system",
+        "parent",
+        "vios",
+        "vios-duplicate",
+        "unreadable",
+        "id-missing",
+        "id-swapped",
+        "id-duplicate",
+        "role",
+        "native-system",
+    ],
+)
+def test_wrong_targets_never_issue_vios_command(lab, problem):
+    args, _, outputs, native, _ = lab
+    listing = api.list_vios.return_value
+    row = listing.entries[0]
+    if problem == "system":
+        api.get_system.return_value = None
+    elif problem in {"parent", "vios", "id-missing"}:
+        changes = {
+            "parent": {"system_uuid": GROUP},
+            "vios": {"name": "other"},
+            "id-missing": {"raw": {"Resource": {}}},
+        }[problem]
+        api.list_vios.return_value = dataclasses.replace(
+            listing, entries=(dataclasses.replace(row, **changes),)
+        )
+    elif problem == "vios-duplicate":
+        api.list_vios.return_value = dataclasses.replace(listing, entries=(row, row))
+    elif problem == "unreadable":
+        api.list_vios.return_value = dataclasses.replace(
+            listing, unreadable_systems=("unreadable",)
+        )
+    elif problem == "id-swapped":
+        outputs[1] = outputs[1].replace(",3,", ",4,").replace(",7,", ",8,")
+    elif problem == "id-duplicate":
+        outputs[1] += outputs[1].replace(args.vios, "other")
+    elif problem == "role":
+        outputs[1] = outputs[1].replace("vioserver", "aixlinux")
+    else:
+        outputs[0] = outputs[0].replace(api.get_system.return_value.uuid, GROUP)
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+    assert all("viosvrcmd" not in call.args[1] for call in native.await_args_list)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "empty",
+        "duplicate",
+        "uuid-duplicate",
+        "missing",
+        "negative",
+        "nonfinite",
+        "free-high",
+        "mismatch",
+        "native-duplicate",
+        "native-empty",
+        "units",
+        "field-duplicate",
+        "unreadable",
+        "stderr",
+    ],
+)
+def test_bad_inventory(lab, problem, capsys):
+    args, _, outputs, native, _ = lab
+    group = api.list_volume_groups.return_value[0]
+    if problem == "empty":
+        api.list_volume_groups.return_value = ()
+    elif problem in {"duplicate", "uuid-duplicate"}:
+        if problem == "uuid-duplicate":
+            outputs[2] = "rootvg datavg\n"
+        api.list_volume_groups.return_value = (
+            group,
+            dataclasses.replace(
+                group, name=group.name if problem == "duplicate" else "datavg"
+            ),
+        )
+    elif problem in {"missing", "negative", "nonfinite", "free-high", "mismatch"}:
+        field, value = {
+            "missing": ("capacity_gib", None),
+            "negative": ("free_space_gib", -1),
+            "nonfinite": ("capacity_gib", float("nan")),
+            "free-high": ("free_space_gib", 900),
+            "mismatch": ("free_space_gib", 448),
+        }[problem]
+        api.list_volume_groups.return_value = (
+            dataclasses.replace(group, **{field: value}),
+        )
+    elif problem == "native-duplicate":
+        outputs[2] += outputs[2]
+    elif problem == "native-empty":
+        outputs[2] = ""
+    elif problem == "units":
+        outputs[3] = outputs[3].replace("megabyte(s)", "gigabyte(s)")
+    elif problem == "field-duplicate":
+        outputs[3] += "FREE PPs: unreadable\n"
+    elif problem == "unreadable":
+        outputs[3] = "private-error"
+    else:
+        outputs[3] += "[stderr]\nprivate-error"
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+    assert "private-error" not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize(
+    ("error", "exit_code"),
+    [(TimeoutError("private-error"), 1), (KeyboardInterrupt(), 130)],
+)
+def test_external_failure_is_private(lab, capsys, error, exit_code):
+    args, _, _, native, _ = lab
+    native.side_effect = error
+    assert pilot.main(invocation(args)) == exit_code
+    assert "private-error" not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("VOLUME GROUP: rootvg", "VOLUME GROUP: other"),
+        ("512 megabyte(s)", "0 megabyte(s)"),
+        ("571904 megabytes", "571905 megabytes"),
+        ("897 (459264 megabytes)", "1118 (572416 megabytes)"),
+        ("rootvg\n", "bad;name\n"),
+    ],
+)
+def test_invalid_native_values(lab, before, after):
+    args, _, outputs, native, _ = lab
+    native.side_effect = [output.replace(before, after) for output in outputs]
+    assert pilot.main(invocation(args)) == 1
+
+
+def test_multiple_groups(lab):
+    args, _, outputs, native, _ = lab
+    first = api.list_volume_groups.return_value[0]
+    second = dataclasses.replace(first, uuid=first.uuid[:-1] + "4", name="datavg")
+    api.list_volume_groups.return_value = (first, second)
+    outputs[2] = "datavg rootvg\n"
+    outputs.append(outputs[3].replace("rootvg", "datavg"))
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 0
+
+
+def test_clean_commit_and_import_attribution(monkeypatch):
+    monkeypatch.setattr(
+        pilot.subprocess,
+        "run",
+        MagicMock(
+            side_effect=[
+                subprocess.CompletedProcess([], 0, "", ""),
+                subprocess.CompletedProcess([], 0, SHA, ""),
+            ]
+        ),
+    )
+    assert pilot.tested_commit() == SHA
+    pilot.subprocess.run.side_effect = [
+        subprocess.CompletedProcess([], 0, " M private", "")
+    ]
+    with pytest.raises(pilot.Precondition):
+        pilot.tested_commit()
+    monkeypatch.setattr(api, "__file__", "/different/api.py")
+    with pytest.raises(pilot.Precondition):
+        pilot.tested_commit()
+
+
+def test_usage_never_echoes_arguments(capsys):
+    assert pilot.main(["--unknown", "private-resource"]) == 2
+    assert "private-resource" not in str(capsys.readouterr())

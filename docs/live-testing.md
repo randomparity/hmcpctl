@@ -14,6 +14,51 @@ private records for that run. Never infer a clean system from missing results.
 The read-only capture procedure below collects examples for offline tests. It
 provides no release credit. Use a checkout prepared with `just setup`.
 
+## Standalone volume-group inventory pilot
+
+This read-only pilot implements #2631 under #2630; it gives no release credit.
+The operator and #2633 own live approval, execution and the later go/stop decision.
+It changes no hardware and needs no recovery or cleanup operation. Do not run it
+when a previous run has unresolved recovery. No pilot table or release checklist
+is produced; #2643 owns the later manual release checklist and policy.
+
+1. Prepare a clean separate checkout at the full approved commit with `just setup`.
+   Confirm that deployed checkout and its imported facade match that commit. Privately
+   record the commit, existing profile, HMC endpoint and ports, system and VIOS names,
+   UUIDs and VIOS partition ID. Obtain explicit approval for those targets and the
+   facade inventory, native identity and `viosvrcmd`/`lsvg` reads below. The flag only
+   acknowledges that prior approval. No CI or `just` recipe performs these reads.
+2. Privately review the existing profile's endpoint, credentials and trust settings.
+   TLS and SSH host-key verification must be enabled, with the existing CA/pin and
+   known-host/key/password setup intact. Remove `HMC_*`, `SSL_CERT_FILE`,
+   `SSL_CERT_DIR`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` overrides (including
+   mixed/lower case) before invoking; never print their values. A profile password
+   may use its existing unrelated `password_env` variable. REST logon retains the
+   client's implicit-port fallback from 443 to 12443; approve both or explicitly
+   set the existing profile `port` to the single approved port. Native reads use SSH.
+3. After approval, run this one file with exact names and the approved profile host:
+
+   ```sh
+   uv run --no-sync python scripts/check_volume_groups.py \
+     --profile <existing-profile> --system <system-name> --vios <vios-name> \
+     --hmc-host <approved-profile-host> --approve-read
+   ```
+
+   Native `lssyscfg` verifies system/VIOS UUIDs, role and matching partition ID before
+   `viosvrcmd` executes `lsvg` and `lsvg NAME`. The complete nonempty scoped group-name
+   set and total/free capacities must match the facade; HMC Atom UUIDs are distinct
+   from native VG identifiers. Native PP counts × PP MiB and facade GiB × 1024 are
+   compared with float-rounding tolerance. Unknown units, missing/duplicate values,
+   diagnostics and observed disagreements fail. Sequential reads are not atomic;
+   changes between samples can escape detection. Unsupported vocabulary fails closed.
+4. Retain required native/facade observation evidence, exact identities, authorization
+   and safe result privately outside Git for independent review. The script emits
+   only scenario, full tested commit, PASS/FAIL/INTERRUPTED and cleanup=not-needed;
+   it writes no raw capture. Exit 0 means verified sampled agreement, 1 a check/read
+   failure, 2 a local precondition failure and 130 interruption. For failure, inspect
+   profile, checkout and native observations privately with the operator; no automatic
+   retry or release qualification follows. #2633 owns any subsequent approved run.
+
 ## Capturing an HMC's vocabulary
 
 This is a separate, read-only procedure. It records what an HMC answers to every
