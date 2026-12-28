@@ -308,8 +308,11 @@ def test_incomplete_or_duplicate_groups(lab, problem):
         )
         if problem == "uuid-duplicate":
             outputs[2] = "rootvg datavg\n"
+            outputs.append(outputs[3].replace("rootvg", "datavg"))
     native.side_effect = outputs
     assert pilot.main(invocation(args)) == 1
+    if problem == "uuid-duplicate":
+        assert native.await_count == 3
 
 
 @pytest.mark.parametrize(
