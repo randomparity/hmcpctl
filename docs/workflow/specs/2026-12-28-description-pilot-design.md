@@ -14,7 +14,7 @@ live approval, runs, interruption demonstration and go/stop; #2634–2642 expans
 ## Interface and behavior
 
 Run `uv run --no-sync python scripts/check_lpar_description.py --profile NAME
---system NAME --lpar NAME --lpar-uuid UUID --hmc-host HOST --approve-write`.
+--system NAME --system-uuid UUID --lpar NAME --lpar-uuid UUID --hmc-host HOST --approve-write`.
 Require exactly one of each resource argument, including repeated identical values.
 The flag acknowledges prior operator approval, one exclusive writer, a disposable
 owned scratch LPAR, no unresolved or in-flight earlier writes, and a private record
@@ -29,12 +29,13 @@ route/settings before approval; another client's resolution is not proof. Existi
 implicit REST-port fallback also requires prior approval of both permitted ports.
 
 At each observation, resolve the explicit system and LPAR names through the facade,
-require valid UUIDs, exact names, approved LPAR UUID and system parent. Independently
+require valid UUIDs, exact names, approved system/LPAR UUIDs and system parent. Independently
 compare native `lssyscfg -r sys -F uuid,name` and scoped partition
 `uuid,name,lpar_env,description` CSV records. Reject missing/duplicate/malformed
 identities, wrong roles and successful stderr. The scratch partition must be
-`aixlinux`. Do not auto-select or allow ownership override. Facade description and
-write calls use the verified system UUID and approved LPAR UUID.
+`aixlinux` or `os400`. Do not auto-select or allow ownership override. Facade description
+and write calls use the supplied approved UUID spellings throughout; never replace
+the pinned system UUID with a later same-name system's UUID.
 
 Compare direct field text with the facade read, removing only its final record LF.
 Require printable ASCII accepted by the existing description write validator, one
@@ -47,14 +48,16 @@ identity/field observation immediately before writing and require the same origi
 
 Set only the plain text through the facade without override. Check returned full
 text and independently observe the entire expected field, including owner/caller.
-Mark cleanup unresolved before dispatch. Success, an exception or cancellation
-after dispatch enters cleanup: take one fresh complete observation and restore
-only if it is this expected temporary field on the same owned UUID. Send the
+Mark cleanup unresolved before dispatch. Verified success or an exception/cancellation
+from the write call enters cleanup: take one fresh complete observation and restore
+only if it is this expected temporary field on the same approved system and owned UUID. Send the
 original complete field without override, then independently compare the entire
 original. A lost reply still fails the check even if cleanup is observed restored.
 Bounded observations can resolve a lost reply; no write retry occurs. Observing the
 original after an uncertain temporary write leaves cleanup unresolved because a late
-write may follow. Drift/unreadability stops without another write. No rerun on uncertainty.
+write may follow. A returned-text discrepancy or post-write verification drift or
+unreadability is terminal: no later sample can authorize another automatic write.
+No rerun on uncertainty. Preserve INTERRUPTED/130 if cancellation and cleanup failure coincide.
 
 Print one constant safe result for each operation: full tested SHA or unavailable,
 PASS/FAIL/INTERRUPTED and cleanup=not-needed/restored/unresolved. Suppress dependency
