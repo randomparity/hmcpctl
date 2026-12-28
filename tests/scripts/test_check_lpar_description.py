@@ -473,6 +473,12 @@ def test_valid_boundary_caller_still_refuses_oversized_field(lab, capsys):
     api.set_lpar_ownership_description.assert_not_called()
 
 
+def test_oversized_original_refused_by_prefix_validation(lab):
+    original = lab.remote.prefix.ljust(129)
+    with pytest.raises(ValueError, match="129.*128"):
+        pilot.prefix(original, lab.config.agent_id)
+
+
 def test_literal_stderr_text_round_trip(lab, capsys):
     lab.remote.current = lab.remote.prefix + " literal [stderr] data"
     original = lab.remote.current

@@ -238,10 +238,7 @@ async def check(
             temporary = (
                 prefix(original, config.agent_id or "hmcpctl") + " " + temporary_text
             )
-            if len(original) > 128 or len(temporary) > 128:
-                raise ValueError(
-                    "Original or temporary description exceeds 128 characters"
-                )
+            validate_lpar_description(temporary)
             if await observe(hmc, args, config) != original:
                 raise ValueError("Original description drifted before dispatch")
             status.cleanup = "unresolved"

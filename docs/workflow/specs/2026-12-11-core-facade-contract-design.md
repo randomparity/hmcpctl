@@ -1863,9 +1863,14 @@ creation uses the caller host's local calendar date. request_id is
 whitespace or comma, equals sign, double quote, bracket or backslash; UUIDv7 text
 with hyphens is admitted by both. The parser's broader matching expression is not
 the input validator. Description validation admits printable ASCII excluding CLI
-record delimiters comma/equals/double quote. No numeric description-length bound
-has been established by that validator; firmware rejection remains an HMC/CLI
-error, not an invented guaranteed maximum. Bulk REST descriptions and fresh SSH
+record delimiters comma/equals/double quote and caps the complete field at 128
+characters, including retained ownership/caller prefixes and spaces. Creation and
+provision preflight validate the actual stamp composition before submission;
+provision dry runs reject an impossible stamp too. Length errors report size,
+limit and shortening advice without the field. The bound follows the HSCLC474
+observation at `f333390c71894808c54da02a1cad25a39a13449a` during #2633; it is not
+universal firmware qualification. Other firmware rejection remains an HMC/CLI
+error. Bulk REST descriptions and fresh SSH
 authorization reads need not be atomic or contemporaneous; refresh/reconcile a
 mismatch and never override based on the cached bulk observation alone.
 

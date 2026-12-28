@@ -880,6 +880,27 @@ def test_stamp_bad_caller_token_raises_unswallowed():
     mock_set.assert_not_awaited()  # rejected before any SSH traffic
 
 
+@pytest.mark.parametrize("owner_length", [19, 20, 64])
+def test_oversized_post_create_stamp_remains_best_effort(owner_length):
+    write = AsyncMock(return_value="")
+    with patch("hmcpctl.ssh.profiles.run_hmc_command", new=write):
+        result = asyncio.run(
+            stamp_lpar_ownership(
+                _config(),
+                "sys",
+                "lpar",
+                agent_id="a" * owner_length,
+                caller_token="c" * 64,
+            )
+        )
+    if owner_length == 19:
+        assert result is not None and len(result) == 128
+        write.assert_awaited_once()
+    else:
+        assert result is None
+        write.assert_not_awaited()
+
+
 def test_parse_caller_token_round_trip():
     description = "[hmcpctl owner:alice created:2026-08-21] [caller JIRA-1:x/y]"
     assert parse_lpar_ownership_caller_token(description) == "JIRA-1:x/y"
@@ -1349,6 +1370,82 @@ def _run_create(hmc, creation, *, set_description=None):
     ):
         result = asyncio.run(create_and_stamp_lpar(hmc, "sys1", creation))
     return result
+
+
+@pytest.mark.parametrize("policy", ["best-effort", "required"])
+@pytest.mark.parametrize("owner", [None, "a" * 19, "a" * 20, "a" * 64])
+def test_creation_checks_actual_stamp_before_submission(policy, owner):
+    hmc = _create_hmc()
+    hmc.config = _config().model_copy(update={"agent_id": owner})
+    write = AsyncMock(return_value="")
+    length = 45 + len(owner or "hmcpctl") + 64
+    with (
+        patch("hmcpctl.ssh.profiles.run_hmc_command", new=write),
+        patch.object(
+            creation_core, "resolve_system_uuid", new=AsyncMock(return_value="sys")
+        ),
+        patch.object(
+            lpar_ownership, "_resolve_system_name", new=AsyncMock(return_value="sys")
+        ),
+    ):
+        call = create_and_stamp_lpar(
+            hmc, "sys", _creation(caller_token="c" * 64, stamp_policy=policy)
+        )
+        if length <= 128:
+            result = asyncio.run(call)
+            assert result.resource_created and result.ownership_stamped
+            hmc.create_logical_partition.assert_awaited_once()
+            write.assert_awaited_once()
+            command = write.await_args.args[1]
+            assert f"owner:{owner or 'hmcpctl'} " in command
+            assert "[caller " + "c" * 64 + "]" in command
+        else:
+            with pytest.raises(ValueError, match=f"{length}.*128") as error:
+                asyncio.run(call)
+            assert "a" * 19 not in str(error.value)
+            assert "c" * 64 not in str(error.value)
+            hmc.create_logical_partition.assert_not_awaited()
+            hmc.find_partition_by_name.assert_not_awaited()
+            write.assert_not_awaited()
+
+
+@pytest.mark.parametrize("override", [False, True])
+@pytest.mark.parametrize("length", [128, 129, 155])
+def test_complete_retained_or_override_description_limit(override, length):
+    hmc = _create_hmc()
+    hmc.config = _config().model_copy(update={"agent_id": "alice"})
+    prefix = "[hmcpctl owner:alice created:2026-01-15] [caller retained]"
+    text = " " + "x" * (length - 2) + " "
+    if not override:
+        text = text[len(prefix) + 1 :]
+    complete = text if override else prefix + " " + text
+    assert len(complete) == length
+    read = AsyncMock(return_value=prefix + " old text  ")
+    write = AsyncMock(return_value="ok")
+    resolution = _patch_restamp_resolution()
+    with (
+        resolution[0],
+        resolution[1],
+        resolution[2],
+        patch.object(lpar_ownership, "get_lpar_description", new=read),
+        patch("hmcpctl.ssh.profiles.run_hmc_command", new=write),
+    ):
+        call = lpar_ownership.set_lpar_ownership_description(
+            hmc,
+            "lpar1",
+            text,
+            system_name_or_uuid="sys1",
+            ownership_override=override,
+        )
+        if length == 128:
+            asyncio.run(call)
+            write.assert_awaited_once()
+            assert f"description={complete}'" in write.await_args.args[1]
+        else:
+            with pytest.raises(ValueError, match=f"{length}.*128"):
+                asyncio.run(call)
+            write.assert_not_awaited()
+    assert read.await_count == int(not override)
 
 
 @pytest.mark.parametrize("failure", _STAMP_FAILURES, ids=_STAMP_FAILURE_IDS)

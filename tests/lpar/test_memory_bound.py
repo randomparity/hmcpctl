@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hmcpctl.client.core import HMCClient
+from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar import LparResources
 from hmcpctl.operations.lpar.creation.core import LparCreation, create_and_stamp_lpar
 from hmcpctl.operations.lpar.dlpar import set_lpar_memory
@@ -39,6 +40,7 @@ def _system(configurable: Any = str(CONFIGURABLE_MIB)) -> dict[str, Any]:
 
 def _hmc(system: dict[str, Any] | None) -> AsyncMock:
     hmc = AsyncMock(spec=HMCClient)
+    hmc.config = HMCConfig.from_mapping({"host": "hmc.test", "user": "tester"})
     hmc.find_partition_by_name.return_value = None
     hmc.list_system_summaries.return_value = [
         {"UUID": SYSTEM_UUID, "SystemName": "sys-a", "State": "operating"}

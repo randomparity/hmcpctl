@@ -48,8 +48,8 @@ async def set_lpar_description(
     -i "name=<lpar_name>,description=<description>"`` and returns the raw
     command output.
 
-    Raises ``ValueError`` if *description* is not printable ASCII or carries a
-    character the record treats as structure; see
+    Raises ``ValueError`` if the complete *description* exceeds 128 characters,
+    is not printable ASCII or carries a character the record treats as structure; see
     :func:`validate_lpar_description` for the constraint and error code.
 
     Raises :class:`HMCCLIError` if *lpar_name* contains a character that would

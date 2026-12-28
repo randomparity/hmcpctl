@@ -105,6 +105,23 @@ def validate_caller_token(token: str) -> None:
             raise ValueError(f"caller_token contains {character!r}; {reason}")
 
 
+def _compose_lpar_ownership_description(
+    *, agent_id: str | None = None, caller_token: str | None = None
+) -> str:
+    """Compose the existing stamp identically for preflight and post-create writes."""
+    import datetime
+
+    if caller_token is not None:
+        validate_caller_token(caller_token)
+    effective_id = agent_id if agent_id else "hmcpctl"
+    # ADR 0011 persists the operator's local calendar date.
+    today = datetime.date.today().isoformat()  # noqa: DTZ011
+    description = f"[hmcpctl owner:{effective_id} created:{today}]"
+    if caller_token is not None:
+        description = f"{description} [caller {caller_token}]"
+    return description
+
+
 async def stamp_lpar_ownership(
     config: HMCConfig,
     system_name: str,
@@ -128,15 +145,9 @@ async def stamp_lpar_ownership(
 
     *agent_id* defaults to ``"hmcpctl"`` when ``None`` or empty.
     """
-    import datetime
-
-    if caller_token is not None:
-        validate_caller_token(caller_token)
-    effective_id = agent_id if agent_id else "hmcpctl"
-    today = datetime.date.today().isoformat()  # noqa: DTZ011 - the ADR 0011 ownership stamp records the operator's local calendar date and is persisted on the HMC; moving it to UTC is not this issue's to make
-    description = f"[hmcpctl owner:{effective_id} created:{today}]"
-    if caller_token is not None:
-        description = f"{description} [caller {caller_token}]"
+    description = _compose_lpar_ownership_description(
+        agent_id=agent_id, caller_token=caller_token
+    )
     try:
         # The composed description still gets the HMC's own grammar check
         # here, inside the best-effort boundary, as a defensive last resort:

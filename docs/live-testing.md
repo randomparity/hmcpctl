@@ -118,6 +118,11 @@ hardware access. Never invoke it from CI, a `just` recipe or an automatic retry.
    to fit. An 88-character prefix plus the 39-character separator/payload totals 127.
    The script refuses either oversized entire field before writing, with
    `FAIL cleanup=not-needed`. Results and private records retain the full commit.
+   Original and temporary fields use the core shared description validator;
+   its 128-character limit follows the HSCLC474 observation at
+   `f333390c71894808c54da02a1cad25a39a13449a` during #2633, not qualification of
+   other firmware. Core creation and provision also reject an oversized composed
+   owner/caller stamp before submission, including provision dry runs.
    Record approval, identities, baseline and the recovery sequence below
    before any write. The same commit produces the same marker, so the marker alone
    cannot identify a run: exclusive access and absence of earlier uncertain writes
