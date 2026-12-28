@@ -2229,7 +2229,7 @@ these sets of them:
 | 71 (vmedia-media-change) | everything 16–22 reads, for its own two media and its power-on, and a virtual optical device toward the test partition mapped with no medium |
 | 11 (users) | any HMC user named `hmcpctl-live-*`, whichever run's document you pass |
 | 23 (sriov) | the configured logical port and its physical parent, plus the partition profile’s `sriov_eth_logical_ports` |
-| 24–25 (dedicated, bare-cec) | a partition carrying this run's marker, its dedicated slot still owned, its profile's `io_slots` off the baseline. Recovery exits 2 for a file that shows a selected slot but lost its run marker, partition name or slot, or holds one that no run writes, even when its group and dispatch list are lost too, for one that holds such a value in a form other than text, and for one whose group or row label is a list or an object. It still runs every check the file allows |
+| 24–25 (dedicated, bare-cec) | the main partition or create-time probe carrying this run's marker, the selected slot still owned, or the main profile's `io_slots` off the baseline. Recovery exits 2 for a file that shows a selected slot but lost its run marker, partition name or slot, or holds one that no run writes, even when its group and dispatch list are lost too, for one that holds such a value in a form other than text, and for one whose group or row label is a list or an object. It still runs every check the file allows |
 | 29 (dedicated-core) | nothing on the HMC: the run only read. A completed file is clean when its group, subtask and rows are the read-only route's and it records no fixture; otherwise recovery exits 2 |
 | 37 (vios-backup) | the run's backup still in the VIOS catalog, the test partition's disk mapping missing, and a final read the run recorded as off its baseline |
 | 39 (lpar-config) | on the release route also verify the original guest and system with the approved digest. Both routes check any partition named `hmcpctl-live-lpar-*` on the run's system, whichever run left it |
@@ -2349,10 +2349,25 @@ An arm with its own recovery procedure prints its own messages instead of this r
 arm's section. `partition-profile-contract` settles an interrupted run from its journal, so its file
 can exit 0 when `partial` is `true`, but not when the marker is missing.
 
-It identifies the PCIe arms' leftovers by the run marker recorded in the results
-document. A partition sharing the fixture's name but carrying a different
-marker is never attributed to your run, and never reported for you to delete.
-Run the check from the run's tested commit. A partition that carries your marker
+For PCIe recovery, the check looks up the main partition and the dedicated
+arm's create-time probe independently. It derives the probe name by adding
+`-createtime` to the saved partition name. A matching name alone does not
+establish ownership. Recovery only reports a partition for deletion when
+its marker matches. Verify the run marker before acting.
+
+A retained probe can be the only partition left, even when inventory says the
+slot is free. The report gives its state and whether its profile lists the slot.
+In the PCIe remedies, `hmc` marks a command for the original HMC. Run each
+native command separately there, omitting that prefix.
+
+If necessary, shut the probe down and wait for Not Activated. Remove the slot from
+the profile if listed, confirm its removal, then delete the probe. If a read
+fails, check by hand before acting on the findings that recovery could confirm.
+
+Run the check from the run's tested commit. If that checkout only checks the
+main partition, its CLEAN report cannot rule out a retained probe. For an
+earlier dedicated run, also check the derived probe name, marker, state and
+profile by hand before treating the run as clean. A partition that carries your marker
 in an ownership stamp this checkout cannot parse, such as one written before the
 `hmcpctl` rename, exits 2 rather than being reported clean.
 

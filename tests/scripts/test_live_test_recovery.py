@@ -51,6 +51,7 @@ from live_test.recovery import storage as storage_recovery  # noqa: E402
 _MARKER = "pcie-deadbeef"
 _SYSTEM = "sys-R1"
 _LPAR = f"live-pcie-{_MARKER}"
+_PROBE = f"{_LPAR}-createtime"
 _DRC = "21010020"
 _BASELINE = "none"
 #: The one profile read ADR 0165 Decision 1 admits, as a literal.
@@ -298,6 +299,9 @@ def _caller(responses: dict[str, object], seen: list[str] | None = None):
         recovery.guard_read_only(tool, arguments)
         if seen is not None:
             seen.append(tool)
+        name = arguments.get("lpar_name_or_uuid", "")
+        if tool == "hmc_get_lpar_description" and name.endswith("-createtime"):
+            return "FAIL", _NOT_FOUND
         response = responses.get(tool)
         if response is None:
             return "FAIL", None
@@ -411,16 +415,17 @@ async def test_this_runs_marker_in_a_stamp_this_checkout_cannot_read_is_not_clea
 @pytest.mark.asyncio
 async def test_a_stranded_slot_is_reported():
     responses = _responses(
+        hmc_get_lpar_description=_stamped(_MARKER),
         hmc_list_dedicated_pcie_slots={
             "items": [{"drc_index": _DRC, "owner_lpar": _LPAR}]
-        }
+        },
     )
 
     findings = await pcie_recovery.check(_caller(responses), _INPUTS)
 
-    assert [f.what for f in findings] == ["stranded slot"]
-    assert _DRC in findings[0].detail
-    assert "io_slots-" in findings[0].remedy
+    assert [f.what for f in findings] == ["surviving partition", "stranded slot"]
+    assert _DRC in findings[1].detail
+    assert "io_slots-" in findings[1].remedy
 
 
 @pytest.mark.asyncio
@@ -678,7 +683,11 @@ async def test_a_run_with_no_drc_index_still_probes_then_checks_the_partition():
 
     await pcie_recovery.check(_caller(_responses(), seen), inputs)
 
-    assert seen == ["hmc_list_dedicated_pcie_slots", "hmc_get_lpar_description"]
+    assert seen == [
+        "hmc_list_dedicated_pcie_slots",
+        "hmc_get_lpar_description",
+        "hmc_get_lpar_description",
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -852,6 +861,154 @@ def _document(**artifact_overrides) -> dict:
             **artifact_overrides,
         },
     }
+
+
+@pytest.fixture
+def recover_pcie(tmp_path, monkeypatch, capsys):
+    """Read a pre-probe-recovery results file through the CLI, replacing only HMC I/O."""
+    document = _document() | {"results": []}
+    del document["artifacts"]["pcie_baseline_io_slots"]
+    document["config"].update(
+        dedicated_pcie_lpar_prefix="live-pcie-",
+        dedicated_pcie_system_name=f" {_SYSTEM} ",
+        dedicated_pcie_profile_name=" custom ",
+    )
+    path = tmp_path / "results.json"
+
+    @asynccontextmanager
+    async def served():
+        yield object()
+
+    monkeypatch.setattr(recovery.runner, "_bootstrap_config", lambda: True)
+    monkeypatch.setattr(recovery.runner, "served_client", served)
+
+    marked = _stamped(_MARKER)
+
+    def run(
+        *,
+        probe=marked,
+        main=_NOT_FOUND,
+        state="Running",
+        table=f"lpar_name,name,io_slots\n{_PROBE},custom,none\n",
+        owner=None,
+        drc=_DRC,
+    ):
+        document["artifacts"]["pcie_drc_index"] = drc
+        path.write_text(json.dumps(document))
+        names = []
+
+        async def call(self, client, tool, **args):
+            if tool == "hmc_run_command":
+                assert args == {"cmd": _PROFILE_READ}
+                return ("PASS", table) if table is not None else ("FAIL", None)
+            assert args["system_name_or_uuid"] == _SYSTEM
+            if tool == "hmc_list_dedicated_pcie_slots":
+                return "PASS", {"items": [{"drc_index": _DRC, "owner_lpar": owner}]}
+            name = args["lpar_name_or_uuid"]
+            if tool == "hmc_get_lpar_description":
+                names.append(name)
+                reply = {_LPAR: main, _PROBE: probe}[name]
+                return ("PASS", reply) if isinstance(reply, str) else ("FAIL", reply)
+            assert tool == "hmc_get_lpar_state"
+            return "PASS", state if name == _PROBE else "Not Activated"
+
+        monkeypatch.setattr(recovery.runner.RunState, "call", call)
+        code = recovery.main(["--results", str(path)])
+        output = capsys.readouterr()
+        assert sorted(names) == [_LPAR, _PROBE], output
+        return code, output.out
+
+    return run
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_pcie_probe_without_main_partition_or_baseline(recover_pcie, listed):
+    slots = f"{_DRC}/none/0" if listed else "21010021/none/0"
+    table = _readback(_BASELINE, "custom") + (
+        f"{_PROBE},other,{_DRC}/none/0\n{_PROBE},custom,{slots}\n"
+    )
+    code, report = recover_pcie(table=table)
+
+    assert code == 1
+    assert _PROBE in report and "Running" in report
+    assert f"slot {_DRC} is {'listed' if listed else 'not listed'}" in report
+    assert report.index("chsysstate") < report.index("rmsyscfg")
+    assert f"rmsyscfg -m {_SYSTEM} -r lpar -n {_PROBE}" in report
+    if listed:
+        assert (
+            report.index("chsysstate")
+            < report.index("io_slots-")
+            < report.index("rmsyscfg")
+        )
+        assert f"name=custom,lpar_name={_PROBE},io_slots-={_DRC}//0" in report
+    else:
+        assert "io_slots-" not in report
+
+
+@pytest.mark.parametrize("probe", [_NOT_FOUND, "", _stamped("pcie-feedface")])
+def test_pcie_no_marked_probe_is_clean(recover_pcie, probe):
+    code, report = recover_pcie(probe=probe)
+    assert code == 0
+    assert "CLEAN" in report and _PROBE not in report
+
+
+@pytest.mark.parametrize("owner", [_LPAR, _PROBE])
+@pytest.mark.parametrize("description", [_NOT_FOUND, _stamped("pcie-feedface")])
+def test_pcie_slot_owner_name_does_not_authorize_cleanup(
+    recover_pcie, owner, description
+):
+    code, report = recover_pcie(main=description, probe=description, owner=owner)
+    assert code == 1
+    assert "stranded slot" in report and _DRC in report
+    assert "the run left it assigned" not in report
+    assert "io_slots-" not in report and "rmsyscfg" not in report
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"probe": None},
+        {"state": None},
+        {"state": " "},
+        {"table": None},
+        {"table": _readback(_BASELINE)},
+        {"table": f"lpar_name,name,io_slots\n{_PROBE},custom,bad\n"},
+    ],
+)
+def test_unreadable_pcie_probe_keeps_main_and_slot_findings(recover_pcie, fault):
+    code, report = recover_pcie(main=_stamped(_MARKER), owner=_LPAR, **fault)
+    assert code == 2
+    assert "NOT READ" in report and _PROBE in report
+    assert f"rmsyscfg -m {_SYSTEM} -r lpar -n {_LPAR}\n" in report
+    assert "stranded slot" in report and "CLEAN" not in report
+    if "probe" not in fault:
+        assert report.count("STRANDED") == 3
+    assert f"rmsyscfg -m {_SYSTEM} -r lpar -n {_PROBE}" not in report
+
+
+def test_unreadable_main_does_not_hide_a_marked_pcie_probe(recover_pcie):
+    code, report = recover_pcie(main=None, state="not activated")
+    assert code == 2
+    assert "NOT READ" in report
+    assert f"rmsyscfg -m {_SYSTEM} -r lpar -n {_PROBE}" in report
+    assert "chsysstate" not in report
+
+
+def test_pcie_missing_slot_cannot_authorize_probe_deletion(recover_pcie):
+    code, report = recover_pcie(drc=None)
+    assert code == 2
+    assert f"cannot check the slot of {_PROBE} without its index" in report
+    assert "rmsyscfg" not in report
+
+
+def test_pcie_both_marked_partitions_survive(recover_pcie):
+    table = f"lpar_name,name,io_slots\n{_PROBE},custom,{_DRC}/none/0\n"
+    code, report = recover_pcie(main=_stamped(_MARKER), table=table, owner=_PROBE)
+    assert code == 1
+    assert "stranded slot" in report
+    assert report.count("io_slots-") == 1
+    assert f"rmsyscfg -m {_SYSTEM} -r lpar -n {_LPAR}\n" in report
+    assert f"rmsyscfg -m {_SYSTEM} -r lpar -n {_PROBE}\n" in report
 
 
 def test_inputs_are_read_from_the_documents_artifact_fields():
