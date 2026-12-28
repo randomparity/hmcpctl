@@ -49,7 +49,7 @@ is produced; #2643 owns the later manual release checklist and policy.
    `viosvrcmd` executes `lsvg` and `lsvg NAME`. The complete nonempty scoped group-name
    set and total/free capacities must match the facade; HMC Atom UUIDs are distinct
    from native VG identifiers. Native PP counts × PP MiB and facade GiB × 1024 are
-   compared with float-rounding tolerance. Unknown units, missing/duplicate values,
+   compared exactly in MiB. Unknown units, missing/duplicate values,
    diagnostics and observed disagreements fail. Sequential reads are not atomic;
    changes between samples can escape detection. Unsupported vocabulary fails closed.
 4. Retain required native/facade observation evidence, exact identities, authorization

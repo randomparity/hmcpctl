@@ -343,6 +343,25 @@ def test_native_fields_need_complete_line_boundaries(lab, before, after):
     assert pilot.main(invocation(args)) == 1
 
 
+@pytest.mark.parametrize(
+    ("amount", "native_total"),
+    [
+        (558.5000001, None),
+        (1048576.0009765625, "2097152 (1073741824 megabytes)"),
+    ],
+)
+def test_representable_capacity_disagreements_fail(lab, amount, native_total):
+    args, _, outputs, native, _ = lab
+    group = api.list_volume_groups.return_value[0]
+    api.list_volume_groups.return_value = (
+        dataclasses.replace(group, capacity_gib=amount),
+    )
+    if native_total:
+        outputs[3] = outputs[3].replace("1117 (571904 megabytes)", native_total)
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+
+
 def test_multiple_groups(lab):
     args, _, outputs, native, _ = lab
     first = api.list_volume_groups.return_value[0]

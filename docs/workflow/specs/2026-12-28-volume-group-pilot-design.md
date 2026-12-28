@@ -33,8 +33,8 @@ capacity/free MiB (native PP multiplication; facade GiB ×1024). Distinct valid 
 UUIDs are checked separately: native VG IDs are not HMC Atom UUIDs. Refuse duplicate
 names/UUIDs, missing values, nonfinite/negative quantities, free greater than total,
 malformed fields, command failure, unknown units and mismatches. Request bounded
-native output including stderr and reject its labeled diagnostic section. Use tight numeric
-rounding tolerance only for facade float conversion. No mutation or cleanup is needed.
+native output including stderr and reject its labeled diagnostic section. Compare integral native MiB
+exactly after the facade power-of-two conversion. No mutation or cleanup is needed.
 
 Print only scenario, full tested commit (or unavailable), PASS/FAIL/INTERRUPTED and
 cleanup=not-needed. Suppress raw exception/log details. Exit 0 only on comparison pass;

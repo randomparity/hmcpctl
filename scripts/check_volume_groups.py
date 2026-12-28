@@ -236,14 +236,7 @@ async def check(args: argparse.Namespace, config: api.HMCConfig) -> None:
                 await native(config, prefix + shlex.quote("lsvg " + group.name)),
                 group.name,
             )
-            if (
-                group.free_space_diagnostic
-                or free > total
-                or not all(
-                    math.isclose(expected, actual, rel_tol=1e-9, abs_tol=1e-6)
-                    for expected, actual in zip((total, free), observed, strict=True)
-                )
-            ):
+            if group.free_space_diagnostic or free > total or (total, free) != observed:
                 raise ValueError("Group capacities differ")
 
 
