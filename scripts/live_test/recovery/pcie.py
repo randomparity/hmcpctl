@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from hmcpctl.documents.lpar_io import DRC_INDEX_PATTERN
@@ -20,6 +20,7 @@ from live_test.arms.dedicated_pcie import (
     INVENTORY_SUBTASK,
     _io_slots_contains,
     partition_not_found,
+    probe_lpar_name,
     select_profile_io_slots,
 )
 from live_test.recovery.common import NOT_ACTIVATED, Finding, StateUnreadable
@@ -60,7 +61,7 @@ def inputs_from_document(document: Any) -> RecoveryInputs | None:
     if not marker or not fixture or not system:
         return None
     return RecoveryInputs(
-        system_name=str(system),
+        system_name=str(system).strip(),
         run_marker=marker,
         fixture_lpar=fixture,
         drc_index=_text(artifacts.get("pcie_drc_index")),
@@ -69,9 +70,8 @@ def inputs_from_document(document: Any) -> RecoveryInputs | None:
         # left the key unset records an empty string here, and a second
         # spelling of the fallback would query and remediate a profile name
         # the arm never used.
-        profile_name=str(
-            config.get("dedicated_pcie_profile_name") or _DEFAULT_DEDICATED_PROFILE
-        ),
+        profile_name=str(config.get("dedicated_pcie_profile_name") or "").strip()
+        or _DEFAULT_DEDICATED_PROFILE,
     )
 
 
@@ -246,7 +246,7 @@ async def _read_slots(call, inputs: RecoveryInputs) -> list[dict[str, Any]]:
     return [item for item in (data.get("items") or []) if isinstance(item, dict)]
 
 
-async def _surviving_fixture(call, inputs: RecoveryInputs) -> Finding | None:
+async def _marked_partition(call, inputs: RecoveryInputs) -> bool:
     """Whether a partition this run created is still there.
 
     Ownership is confirmed by the run marker before reporting, so a partition
@@ -266,7 +266,7 @@ async def _surviving_fixture(call, inputs: RecoveryInputs) -> Finding | None:
         lpar_name_or_uuid=inputs.fixture_lpar,
     )
     if partition_not_found(status, data):
-        return None
+        return False
     if status != "PASS" or not isinstance(data, str):
         raise StateUnreadable(
             f"could not look up {inputs.fixture_lpar} on {inputs.system_name} "
@@ -282,22 +282,48 @@ async def _surviving_fixture(call, inputs: RecoveryInputs) -> Finding | None:
                 f"marker {inputs.run_marker} in a stamp this checkout cannot read; "
                 "re-run the check from the run's tested commit"
             )
-        return None
+        return False
+    return True
+
+
+async def _partition_finding(call, inputs: RecoveryInputs, *, probe: bool) -> Finding:
+    name = inputs.fixture_lpar
+    detail = (
+        f"{name} on {inputs.system_name} carries this run's marker {inputs.run_marker}"
+    )
+    kind = "surviving probe partition" if probe else "surviving partition"
     state_status, state = await call(
         "hmc_get_lpar_state",
         system_name_or_uuid=inputs.system_name,
-        lpar_name_or_uuid=inputs.fixture_lpar,
+        lpar_name_or_uuid=name,
     )
-    if state_status != "PASS" or not isinstance(state, str):
+    if state_status != "PASS" or not _text(state):
         raise StateUnreadable(
-            f"could not read the state of {inputs.fixture_lpar} on "
-            f"{inputs.system_name} ({state_status}), so its remedy cannot be chosen"
+            f"could not read the state of {name} on "
+            f"{inputs.system_name} ({state_status}), so its remedy cannot be chosen",
+            [Finding(kind, detail, "check the state and slot by hand before cleanup")],
         )
-    target = (
-        f"-m {shlex.quote(inputs.system_name)} -r lpar "
-        f"-n {shlex.quote(inputs.fixture_lpar)}"
-    )
+    detail += f" and is in state {state!r}"
+    target = f"-m {shlex.quote(inputs.system_name)} -r lpar -n {shlex.quote(name)}"
     remedy = f"hmc rmsyscfg {target}"
+    if probe:
+        try:
+            if not inputs.drc_index:
+                raise StateUnreadable(
+                    f"cannot check the slot of {name} without its index"
+                )
+            listed = _io_slots_contains(
+                await _profile_slots(call, inputs), inputs.drc_index
+            )
+        except StateUnreadable as error:
+            error.findings = [
+                Finding(kind, detail, "check the profile by hand before cleanup")
+            ]
+            raise
+        membership = "listed" if listed else "not listed"
+        detail += f"; slot {inputs.drc_index} is {membership} in profile {inputs.profile_name}"
+        if listed:
+            remedy = f"{_slot_removal(inputs, name)}, then {remedy}"
     # REST's PartitionState is lower case ("not activated"); only the CLI title-cases it.
     if state.strip().lower() != NOT_ACTIVATED.lower():
         # The HMC refuses to delete a partition outside Not Activated (#950): a
@@ -306,11 +332,17 @@ async def _surviving_fixture(call, inputs: RecoveryInputs) -> Finding | None:
             f"hmc chsysstate {target} -o shutdown --immed; "
             f"once it is {NOT_ACTIVATED}, {remedy}"
         )
-    return Finding(
-        "surviving partition",
-        f"{inputs.fixture_lpar} on {inputs.system_name} still exists in state "
-        f"{state!r} and carries this run's marker {inputs.run_marker}",
-        remedy,
+    return Finding(kind, detail, remedy)
+
+
+def _slot_removal(inputs: RecoveryInputs, owner: str) -> str:
+    return _profile_change(
+        inputs.system_name,
+        [
+            ("name", inputs.profile_name),
+            ("lpar_name", owner),
+            ("io_slots-", f"{inputs.drc_index}//0"),
+        ],
     )
 
 
@@ -329,23 +361,15 @@ def _stranded_slot(
         return Finding(
             "stranded slot",
             f"dedicated slot {inputs.drc_index} on {inputs.system_name} is owned "
-            f"by {owner}; the run left it assigned",
-            _profile_change(
-                inputs.system_name,
-                [
-                    ("name", inputs.profile_name),
-                    ("lpar_name", owner),
-                    ("io_slots-", f"{inputs.drc_index}//0"),
-                ],
-            ),
+            f"by {owner}",
+            "verify the owner by hand. A matching name alone does not prove ownership"
+            if owner == probe_lpar_name(inputs.fixture_lpar)
+            else _slot_removal(inputs, owner),
         )
     return None
 
 
-async def _profile_drift(call, inputs: RecoveryInputs) -> Finding | None:
-    """Whether the fixture profile's io_slots still differs from its baseline."""
-    if inputs.baseline_io_slots is None or inputs.drc_index is None:
-        return None
+async def _profile_slots(call, inputs: RecoveryInputs) -> str:
     status, data = await call(
         "hmc_run_command",
         cmd=profile_io_slot_rows_command(inputs.system_name),
@@ -355,13 +379,18 @@ async def _profile_drift(call, inputs: RecoveryInputs) -> Finding | None:
             f"could not read profile io_slots for {inputs.fixture_lpar} ({status})"
         )
     try:
-        observed = select_profile_io_slots(
-            data, inputs.fixture_lpar, inputs.profile_name
-        )
+        return select_profile_io_slots(data, inputs.fixture_lpar, inputs.profile_name)
     except HMCCLIError as error:
         raise StateUnreadable(
             f"profile io_slots for {inputs.fixture_lpar} is unreadable: {error}"
         ) from error
+
+
+async def _profile_drift(call, inputs: RecoveryInputs) -> Finding | None:
+    """Whether the fixture profile's io_slots still differs from its baseline."""
+    if inputs.baseline_io_slots is None or inputs.drc_index is None:
+        return None
+    observed = await _profile_slots(call, inputs)
     if observed == inputs.baseline_io_slots:
         return None
     still_assigned = _io_slots_contains(observed, inputs.drc_index)
@@ -385,21 +414,24 @@ async def check(call, inputs: RecoveryInputs) -> list[Finding]:
     """Every stranded condition, in the order an operator should clear them."""
     slots = await _read_slots(call, inputs)
     stranded = _stranded_slot(slots, inputs)
+    findings = [stranded] if stranded else []
+    unread = []
     try:
-        fixture = await _surviving_fixture(call, inputs)
-    except StateUnreadable as unreadable:
-        unreadable.findings = [stranded] if stranded else []
-        raise
-    findings = [finding for finding in (fixture, stranded) if finding]
-    if fixture is None:
-        # A profile belongs to its partition. With the fixture gone there is no
-        # profile left to have drifted, and asking for one answers HSCL8012 —
-        # which would otherwise be read as an unreadable system and exit 2 on
-        # every clean run.
-        return findings
+        if await _marked_partition(call, inputs):
+            findings.insert(0, await _partition_finding(call, inputs, probe=False))
+            if drift := await _profile_drift(call, inputs):
+                findings.append(drift)
+    except StateUnreadable as error:
+        findings.extend(error.findings)
+        unread.append(str(error))
+
+    probe = replace(inputs, fixture_lpar=probe_lpar_name(inputs.fixture_lpar))
     try:
-        drift = await _profile_drift(call, inputs)
-    except StateUnreadable as unreadable:
-        unreadable.findings = findings
-        raise
-    return findings + [drift] if drift else findings
+        if await _marked_partition(call, probe):
+            findings.append(await _partition_finding(call, probe, probe=True))
+    except StateUnreadable as error:
+        findings.extend(error.findings)
+        unread.append(str(error))
+    if unread:
+        raise StateUnreadable("; ".join(unread), findings)
+    return findings

@@ -156,6 +156,11 @@ def _new_run_marker() -> str:
     return f"pcie-{uuid.uuid4().hex[:8]}"
 
 
+def probe_lpar_name(lpar_name: str) -> str:
+    """Name the create-time partition from the fixture recorded in the results."""
+    return f"{lpar_name}-createtime"
+
+
 def _dedicated_state_summary(s: _DedicatedState) -> str:
     return (
         f"slot_owner={s.slot_owner!r} profile_io_slots={s.profile_io_slots!r} "
@@ -977,7 +982,7 @@ async def capture_dedicated_baseline(
         config=arm,
         run_marker=run_marker,
         lpar_name=lpar_name,
-        probe_lpar_name=f"{lpar_name}-createtime",
+        probe_lpar_name=probe_lpar_name(lpar_name),
         drc_index=str(selected.get("drc_index")),
     )
     _record_fixture_artifacts(state, fixture)
