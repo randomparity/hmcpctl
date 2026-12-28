@@ -20,7 +20,6 @@ from hmcpctl import api
 from hmcpctl._resource_uuid import resource_uuid_key
 from hmcpctl.config import load_profile
 from hmcpctl.ssh.transport import run_hmc_command
-from hmcpctl.xmlutil import leaf_text
 
 ROOT = Path(__file__).resolve().parents[1]
 OVERRIDES = {
@@ -176,6 +175,29 @@ def capacity(value: float | None) -> float:
     return value * 1024
 
 
+def rest_partition_id(resource: object) -> str:
+    if not isinstance(resource, Mapping):
+        raise TypeError("Unreadable VIOS resource")
+    value = resource.get("PartitionID")
+    if isinstance(value, Mapping):
+        if set(value) != {"@attrs", "text"}:
+            raise ValueError("PartitionID is not an attributed scalar")
+        attributes = value["@attrs"]
+        if (
+            not isinstance(attributes, Mapping)
+            or not attributes
+            or any(
+                not isinstance(key, str) or not isinstance(item, str)
+                for key, item in attributes.items()
+            )
+        ):
+            raise ValueError("Unreadable PartitionID attributes")
+        value = value["text"]
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*", value):
+        raise ValueError("Unreadable REST partition ID")
+    return value
+
+
 async def target(
     hmc: api.HMCClient, args: argparse.Namespace, config: api.HMCConfig
 ) -> tuple[str, str, str]:
@@ -190,6 +212,7 @@ async def target(
     vios = matches[0]
     if vios.uuid is None or resource_uuid_key(vios.system_uuid) != system_key:
         raise ValueError("VIOS parent differs")
+    partition_id = rest_partition_id(vios.raw.get("Resource"))
     system_row = selected(
         await native(config, "lssyscfg -r sys -F uuid,name"), args.system, 2
     )
@@ -201,10 +224,6 @@ async def target(
         row[0]
     ) != resource_uuid_key(vios.uuid):
         raise ValueError("Independent identities differ")
-    resource = vios.raw.get("Resource")
-    if not isinstance(resource, Mapping):
-        raise TypeError("Unreadable VIOS resource")
-    partition_id = leaf_text(resource.get("PartitionID"))
     if (
         not re.fullmatch(r"[1-9][0-9]*", row[2])
         or row[2] != partition_id

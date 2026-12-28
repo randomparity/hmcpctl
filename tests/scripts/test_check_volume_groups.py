@@ -57,7 +57,13 @@ def lab(request, monkeypatch):
         vios_id,
         vios,
         "running",
-        {"Resource": {"PartitionID": {"text": str(number), "@kb": "ROR"}}},
+        {
+            "Resource": {
+                "PartitionID": str(number)
+                if number == 3
+                else {"@attrs": {"kb": "ROR"}, "text": str(number)}
+            }
+        },
         system_id,
     )
     monkeypatch.setattr(api, "get_system", AsyncMock(return_value=snapshot))
@@ -179,6 +185,28 @@ def test_preconditions(lab, problem):
         == 2
     )
     constructor.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "shape", ["attribute-only", "nested", "attrs-type", "text-type", "empty-attrs"]
+)
+def test_rest_partition_id_requires_real_scalar(lab, shape):
+    args, _, outputs, native, _ = lab
+    text = outputs[1].split(",")[2]
+    values = {
+        "attribute-only": {"text": text},
+        "nested": {"@attrs": {"kb": "ROR"}, "text": text, "Nested": text},
+        "attrs-type": {"@attrs": {"kb": None}, "text": text},
+        "text-type": {"@attrs": {"kb": "ROR"}, "text": {"Nested": text}},
+        "empty-attrs": {"@attrs": {}, "text": text},
+    }
+    listing = api.list_vios.return_value
+    row = dataclasses.replace(
+        listing.entries[0], raw={"Resource": {"PartitionID": values[shape]}}
+    )
+    api.list_vios.return_value = dataclasses.replace(listing, entries=(row,))
+    assert pilot.main(invocation(args)) == 1
+    native.assert_not_awaited()
 
 
 @pytest.mark.parametrize("column", [0, 1, 2, 3])
