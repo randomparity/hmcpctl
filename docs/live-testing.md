@@ -2,7 +2,8 @@
 
 The previous live-test runner, recovery scripts and release qualification commands
 have been retired. Historical procedures in decision records and design documents
-are for reference only. This checkout provides no procedure for live mutations or
+are for reference only. Only the narrowly approved standalone pilots below provide
+current procedures. This checkout provides no general mutation procedure or
 [release qualification](development.md#evidence-gate).
 
 Get explicit operator approval for the target and the exact checks before contacting
@@ -69,6 +70,108 @@ is produced; #2643 owns the later manual release checklist and policy.
    failure, 2 a local precondition failure and 130 interruption. For failure, inspect
    profile, checkout and native observations privately with the operator; no automatic
    retry or release qualification follows. #2633 owns any subsequent approved run.
+
+## Standalone owned-LPAR description pilot
+
+This independently runnable pilot implements #2632 under #2630. It exercises
+`lpar.get_description` and `lpar.set_description`; it gives no release credit.
+Operator/#2633 own live approval, execution, the separate offline interruption
+demonstration and the later go/stop decision. Implementation and tests grant no
+hardware access. Never invoke it from CI, a `just` recipe or an automatic retry.
+
+1. Prepare a clean separate checkout at the full approved commit with `just setup`.
+   Confirm its imported facade matches that commit. Privately record the existing
+   named profile, HMC endpoint/ports, exact system and scratch LPAR names and UUIDs.
+   The LPAR must be disposable, owned by this profile's effective agent and have
+   native guest role `aixlinux` or `os400`. Obtain explicit approval for native
+   identity/description and facade system/LPAR/description reads, one temporary
+   text write and restoration of the complete original field without override.
+2. Review the existing profile, TLS and SSH trust and the actual native client's
+   effective route/settings for this account. SSH configuration stays enabled and
+   may change the intended destination or options; clients can differ. The script
+   neither inspects nor refuses configuration. Another client's resolution is not
+   proof. Preserve existing credentials, CA/pin, known-host and key/password setup.
+   Remove connection/trust/proxy and Git attribution overrides listed in the
+   inventory procedure above, including mixed/lower case. An existing unrelated
+   password_env remains usable. Approve the existing implicit REST logon fallback
+   from port 443 to 12443 or configure the existing profile's single approved port.
+3. Before invocation, secure one exclusive writer for the entire check and recovery
+   window. Confirm no earlier pilot or other writer has an unresolved or in-flight
+   write. Under the approved read scope, privately record the entire original
+   description using both the facade and direct native observations below. Require
+   exact agreement, printable ASCII and no comma, equals sign, double quote or
+   control character: otherwise the current facade cannot restore it exactly.
+   Require one leading `[hmcpctl owner:AGENT created:YYYY-MM-DD]` matching the
+   effective agent, optionally followed immediately by one `[caller TOKEN]`.
+   Caller tokens follow the existing 1–64 printable ASCII character grammar, with
+   no whitespace, record delimiters, brackets or backslash.
+   Preserve the complete original, including spaces and caller. Never use `.strip()`;
+   remove only one final record LF from facade stdout. An earlier
+   `hmcpctl description pilot ` marker prohibits another attempt.
+4. Privately pre-record the intended plain text `hmcpctl description pilot FULL_SHA`
+   and complete temporary field: original ownership/caller prefix, one space and
+   that text. Record approval, identities, baseline and the recovery sequence below
+   before any write. The same commit produces the same marker, so the marker alone
+   cannot identify a run: exclusive access and absence of earlier uncertain writes
+   are required. The flag acknowledges these prior operator checks; it grants no access.
+5. After approval, invoke this one script with each argument exactly once:
+
+   ```sh
+   uv run --no-sync python scripts/check_lpar_description.py \
+     --profile <existing-profile> --system <system-name> --system-uuid <approved-uuid> \
+     --lpar <scratch-name> --lpar-uuid <approved-uuid> \
+     --hmc-host <approved-profile-host> --approve-write
+   ```
+
+   Each sample checks facade exact names and both pinned UUIDs/parent, independently
+   using `lssyscfg -r sys -F uuid,name` and `lssyscfg -r lpar -m SYSTEM -F
+   uuid,name,lpar_env,description`. Native shell arguments are quoted. Description
+   reads/writes use the approved UUIDs. Complete native/facade field agreement is
+   required. A fresh unchanged baseline precedes the plain-text write; complete
+   temporary verification and a fresh guard precede the full-original restoration.
+   Conflicting or unreadable verification stops further automatic writes. An
+   uncertain write reply permits one bounded guarded observation/restoration path;
+   it remains a failing operation even if cleanup is verified. No write is retried.
+6. Retain private observations and safe results outside Git for independent review.
+   The script prints only two operation lines with full tested SHA or unavailable,
+   PASS/FAIL/INTERRUPTED and cleanup=not-needed/restored/unresolved. It writes no
+   raw capture or journal. Exit 0 requires the complete verified round trip;
+   1 means check failure, 2 local precondition failure, 130 interruption. Interruption
+   takes precedence over a simultaneous cleanup failure. `not-needed` means no write
+   was dispatched by this invocation. `restored` proves a sampled entire-original
+   match on the approved identity; it cannot turn a failed operation into a pass.
+
+### Description interruption and recovery
+
+Do not rerun the pilot to recover. Missing output, abrupt process death, a second
+interruption or cleanup=unresolved requires a stop and operator coordination using
+the private record. Preserve exclusive access and resolve any still-running native
+write before another mutation. When completion cannot be established, leave the run
+unresolved; a snapshot of the original after an uncertain temporary dispatch cannot
+exclude a later write. Never infer recovery from an absent record or acknowledgement.
+
+For the approved recovery, use that same clean commit/profile and the previously
+recorded identities and values. Repeat the native system and partition CSV reads
+above. In a Python async function/session, enter
+`async with api.HMCClient(load_profile(PROFILE)) as hmc`. Use
+`await api.get_system(hmc, SYSTEM)` and
+`await api.get_lpar(hmc, LPAR, system_name_or_uuid=SYSTEM_UUID)` to require exact names,
+both original approved UUIDs, original parent and an owned guest. Compare native
+description with `(await api.get_lpar_description(hmc, LPAR_UUID,
+system_name_or_uuid=SYSTEM_UUID)).value`, removing only its final record LF. Preserve
+the original agent/caller prefix. Stop on a changed identity, owner/caller, conflicting
+or unreadable evidence; do not overwrite someone else's value.
+
+If the entire field equals the pre-recorded temporary field, and the operator has
+confirmed this run's write completed and authorizes restoration, call
+`await api.set_lpar_ownership_description(hmc, LPAR_UUID, ORIGINAL,
+system_name_or_uuid=SYSTEM_UUID, ownership_override=False)` once using the entire
+pre-recorded original. Recheck the same identity, native field and facade field
+against the entire original after success or a lost restore reply. A failed
+readback or any other current field leaves cleanup unresolved and prohibits another
+write. If it already equals the original and no write remains pending, record the
+verified restoration without writing. Retain failures and recovery evidence privately;
+manual cleanup never changes the pilot's failed result or supplies release evidence.
 
 ## Capturing an HMC's vocabulary
 
