@@ -2357,7 +2357,10 @@ its marker matches. Verify the run marker before acting.
 
 A retained probe can be the only partition left, even when inventory says the
 slot is free. The report gives its state and whether its profile lists the slot.
-If necessary, shut it down and wait for Not Activated. Remove the slot from
+In the PCIe remedies, `hmc` marks a command for the original HMC. Run each
+native command separately there, omitting that prefix.
+
+If necessary, shut the probe down and wait for Not Activated. Remove the slot from
 the profile if listed, confirm its removal, then delete the probe. If a read
 fails, check by hand before acting on the findings that recovery could confirm.
 
