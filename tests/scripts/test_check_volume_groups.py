@@ -137,6 +137,7 @@ def test_uuid_shaped_vios_name_uses_verified_identity(lab):
         "HMC_PASSWORD",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
+        "SSLKEYLOGFILE",
         "https_proxy",
         "ALL_PROXY",
         "HTTP_PROXY",

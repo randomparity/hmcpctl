@@ -23,7 +23,14 @@ from hmcpctl.ssh.transport import run_hmc_command
 from hmcpctl.xmlutil import leaf_text
 
 ROOT = Path(__file__).resolve().parents[1]
-OVERRIDES = {"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}
+OVERRIDES = {
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SSLKEYLOGFILE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+}
 VG_NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}"
 
 

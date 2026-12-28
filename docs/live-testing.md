@@ -31,7 +31,7 @@ is produced; #2643 owns the later manual release checklist and policy.
 2. Privately review the existing profile's endpoint, credentials and trust settings.
    TLS and SSH host-key verification must be enabled, with the existing CA/pin and
    known-host/key/password setup intact. Remove `HMC_*`, `SSL_CERT_FILE`,
-   `SSL_CERT_DIR`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` overrides (including
+   `SSL_CERT_DIR`, `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` overrides (including
    mixed/lower case) before invoking; never print their values. A profile password
    may use its existing unrelated `password_env` variable. REST logon retains the
    client's implicit-port fallback from 443 to 12443; approve both or explicitly
