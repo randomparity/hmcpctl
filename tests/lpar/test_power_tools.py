@@ -374,12 +374,14 @@ def test_power_system_tools_reject_invalid_wait_timing_without_http(
 
 @pytest.mark.parametrize("tool", [hmc_power_on_system, hmc_power_off_system])
 def test_power_system_tools_report_client_errors_before_invalid_timing(
-    monkeypatch, tool
+    monkeypatch, mock_hmc, tool
 ):
+    monkeypatch.setattr("hmcpctl.config.resolve_config_path", lambda: None)
     for name in ("HMC_HOST", "HMC_USER", "HMC_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError, match="Missing HMC configuration"):
         tool(SYSTEM_UUID, wait=True, timeout_seconds=-1)
+    assert not mock_hmc.calls
 
 
 def test_power_on_system_without_wait_skips_timing_validation(monkeypatch, mock_hmc):

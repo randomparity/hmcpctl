@@ -490,7 +490,7 @@ def test_literal_stderr_text_round_trip(lab, capsys):
     ],
 )
 def test_complete_field_limits(
-    lab, capsys, prefix_length, original_length, temporary_length, allowed
+    lab, capsys, *, prefix_length, original_length, temporary_length, allowed
 ):
     caller_length = len("private-caller") + prefix_length - len(lab.remote.prefix)
     lab.remote.prefix = lab.remote.prefix.replace("private-caller", "x" * caller_length)
