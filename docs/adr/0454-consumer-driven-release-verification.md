@@ -16,6 +16,14 @@ ceiling, registered release claims, catalog promotion and release-gate mechanics
 Live safeguards remain. Implementation follows in #2262 and #2263; this decision
 alone changes no installed command or data format.
 
+Pilot-only clarification (2026-12-28, #2631 under #2630): standalone Python
+checks may exercise the public facade with existing profiles and independently
+compare native HMC/VIOS observations under explicit operator approval. The
+read-only inventory pilot procedure is in [live testing](../live-testing.md).
+These pilots give no release credit; qualification remains on hold. They do not
+replace the exact-candidate evidence, manual release checklist/policy work
+(#2643), qualification (#2279), or publication/history (#2280).
+
 ## Context
 
 The consumers kdive and Bunson need a bounded simple-LPAR lifecycle contract.
