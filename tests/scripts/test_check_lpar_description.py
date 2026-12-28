@@ -452,6 +452,22 @@ def test_vios_is_not_scratch_guest(lab, capsys):
     api.set_lpar_ownership_description.assert_not_called()
 
 
+@pytest.mark.parametrize("token", ["x" * 65, r"caller\token"])
+def test_invalid_existing_caller_stops_before_write(lab, capsys, token):
+    lab.remote.prefix = lab.remote.prefix.replace("private-caller", token)
+    lab.remote.current = lab.remote.prefix + " original"
+    result(lab, capsys, 1, "FAIL", "not-needed")
+    api.set_lpar_ownership_description.assert_not_called()
+
+
+def test_valid_boundary_caller_and_literal_stderr_text(lab, capsys):
+    lab.remote.prefix = lab.remote.prefix.replace("private-caller", "x" * 64)
+    lab.remote.current = lab.remote.prefix + " literal [stderr] data"
+    original = lab.remote.current
+    result(lab, capsys, 0, "PASS", "restored")
+    assert lab.remote.current == original
+
+
 @pytest.mark.parametrize(
     "stdout,commit", [("dirty\n", "b" * 40), ("", "b" * 40), ("", "x" * 40)]
 )

@@ -103,6 +103,8 @@ hardware access. Never invoke it from CI, a `just` recipe or an automatic retry.
    control character: otherwise the current facade cannot restore it exactly.
    Require one leading `[hmcpctl owner:AGENT created:YYYY-MM-DD]` matching the
    effective agent, optionally followed immediately by one `[caller TOKEN]`.
+   Caller tokens follow the existing 1–64 printable ASCII character grammar, with
+   no whitespace, record delimiters, brackets or backslash.
    Preserve the complete original, including spaces and caller. Never use `.strip()`;
    remove only one final record LF from facade stdout. An earlier
    `hmcpctl description pilot ` marker prohibits another attempt.
@@ -150,17 +152,19 @@ exclude a later write. Never infer recovery from an absent record or acknowledge
 
 For the approved recovery, use that same clean commit/profile and the previously
 recorded identities and values. Repeat the native system and partition CSV reads
-above. With `api.HMCClient(load_profile(PROFILE))`, use `api.get_system(hmc, SYSTEM)`
-and `api.get_lpar(hmc, LPAR, system_name_or_uuid=SYSTEM_UUID)` to require exact names,
+above. In a Python async function/session, enter
+`async with api.HMCClient(load_profile(PROFILE)) as hmc`. Use
+`await api.get_system(hmc, SYSTEM)` and
+`await api.get_lpar(hmc, LPAR, system_name_or_uuid=SYSTEM_UUID)` to require exact names,
 both original approved UUIDs, original parent and an owned guest. Compare native
-description with `api.get_lpar_description(hmc, LPAR_UUID,
-system_name_or_uuid=SYSTEM_UUID).value`, removing only its final record LF. Preserve
+description with `(await api.get_lpar_description(hmc, LPAR_UUID,
+system_name_or_uuid=SYSTEM_UUID)).value`, removing only its final record LF. Preserve
 the original agent/caller prefix. Stop on a changed identity, owner/caller, conflicting
 or unreadable evidence; do not overwrite someone else's value.
 
 If the entire field equals the pre-recorded temporary field, and the operator has
 confirmed this run's write completed and authorizes restoration, call
-`api.set_lpar_ownership_description(hmc, LPAR_UUID, ORIGINAL,
+`await api.set_lpar_ownership_description(hmc, LPAR_UUID, ORIGINAL,
 system_name_or_uuid=SYSTEM_UUID, ownership_override=False)` once using the entire
 pre-recorded original. Recheck the same identity, native field and facade field
 against the entire original after success or a lost restore reply. A failed

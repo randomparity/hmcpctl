@@ -23,6 +23,7 @@ from hmcpctl import api  # noqa: E402 - this executable owns dependency warnings
 from hmcpctl._resource_uuid import resource_uuid_key  # noqa: E402
 from hmcpctl.config import load_profile  # noqa: E402
 from hmcpctl.ssh.description_validation import validate_lpar_description  # noqa: E402
+from hmcpctl.ssh.lpar import validate_caller_token  # noqa: E402
 from hmcpctl.ssh.transport import run_hmc_command  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,7 +126,7 @@ async def native(config: api.HMCConfig, command: str) -> str:
     result = await run_hmc_command(
         config, command, include_stderr=True, max_output_bytes=1 << 20
     )
-    if "[stderr]" in result:
+    if "[stderr]" in result.splitlines():
         raise ValueError("Native read returned diagnostics")
     return result
 
@@ -151,6 +152,8 @@ def prefix(description: str, owner: str) -> str:
         or description.count("[caller ") != bool(stamp[3])
     ):
         raise ValueError("Require the exact owned description and caller prefix")
+    if stamp[3] is not None:
+        validate_caller_token(stamp[3])
     return stamp[1]
 
 
