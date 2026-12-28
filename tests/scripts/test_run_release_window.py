@@ -225,14 +225,17 @@ def network_window(window, monkeypatch):
 def test_a_network_window_needs_the_approved_target(network_window):
     root, *_ = network_window
 
-    for changes in (None, {"system_name": "private"}, {"partition_name": "private"}):
+    system = "unapproved-system-7f31"
+    partition = "unapproved-partition-6b92"
+    for changes in (None, {"system_name": system}, {"partition_name": partition}):
         if changes:
             _approve_network(root / ".env", **changes)
         refused = invoke(network_window, "--dry-run")
 
         assert (refused.returncode, refused.stdout) == (2, "")
         assert "LIVE_TEST_NETWORK_TARGET_JSON" in refused.stderr
-        assert "private" not in refused.stderr
+        assert system not in refused.stderr
+        assert partition not in refused.stderr
 
 
 def test_the_network_window_runs_the_core_route_on_the_authorized_target(
