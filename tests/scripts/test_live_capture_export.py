@@ -3870,7 +3870,7 @@ def test_actual_response_header_raw_identifier_refuses_cli(
     import httpx
 
     spec = importlib.util.spec_from_file_location(
-        "capture_metadata_probe", MODULE_PATH.parent / "live_test" / "capture.py"
+        "capture_metadata_probe", MODULE_PATH.parent / "capture.py"
     )
     assert spec is not None and spec.loader is not None
     capture = importlib.util.module_from_spec(spec)

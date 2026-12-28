@@ -30,8 +30,7 @@ observations append without replacing earlier values.
 
 `generated-matrix`, `legacy-catalog` and `legacy-manual` remain distinct. Source
 references, digests and event/scenario identifiers for legacy imports are bounded to
-the reviewed sources. New generated matrices use public GitHub matrix references,
-canonical JSON digests and row events, validated by `scripts/hardware_matrix.py`.
+the reviewed sources. The runner and matrix importer are retired.
 See [recording an observation](README.md#recording-an-observation). The
 catalog digest hashes exact Git blob bytes; a comment digest hashes its REST
 `body` string encoded as UTF-8, without newline/whitespace normalization or the

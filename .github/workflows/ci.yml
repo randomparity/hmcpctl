@@ -73,7 +73,7 @@ jobs:
         architecture: [amd64]
         runner: [ubuntu-24.04]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        group: [domain-and-unit, application, procedure-arms-pairing, procedure-arms-rest, tooling]
+        group: [domain, application, unit, cli-integration, tooling]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

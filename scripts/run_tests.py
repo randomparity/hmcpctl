@@ -20,10 +20,10 @@ SERIAL = False
 GROUP: str | None = None
 COMBINE: tuple[str, str] | None = None
 TEST_GROUPS = (
-    "domain-and-unit",
+    "domain",
     "application",
-    "procedure-arms-pairing",
-    "procedure-arms-rest",
+    "unit",
+    "cli-integration",
     "tooling",
 )
 SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14", "3.15")
@@ -34,14 +34,6 @@ APPLICATION_UNITS = (
 CLI_INTEGRATION_TESTS = (
     "tests/app/test_cli_commands.py",
     "tests/app/test_cli_e2e.py",
-)
-# Holds about half of the tests/test_live*.py run time. The network pairing file takes as
-# long as the other three together, so it fills one of the two workers (ADR 0558).
-PAIRING_ARMS = (
-    "tests/test_live_credential_files.py",
-    "tests/test_live_network_arm.py",
-    "tests/test_live_network_pairing.py",
-    "tests/test_live_network_state.py",
 )
 CHUNK_SIZE = 64 * 1024
 INTERRUPT_GRACE_SECONDS = 300
@@ -349,56 +341,27 @@ def _exit_status(returncode: int) -> int:
     return 128 + abs(returncode) if returncode < 0 else returncode
 
 
-def _domain_group_arguments(root: Path, arms: list[str]) -> list[str]:
-    application = {
-        path.relative_to(root).as_posix() for path in root.glob("tests/app/*")
-    }
-    excluded = [
-        *sorted(application.difference(CLI_INTEGRATION_TESTS)),
-        "tests/scripts",
-        *APPLICATION_UNITS,
-        *arms,
-    ]
-    return ["tests", *(f"--ignore={path}" for path in excluded)]
-
-
-def _arm_group_arguments(group: str, arms: list[str]) -> list[str]:
-    if group == "procedure-arms-pairing":
-        # Pytest under xdist fails on a missing path without naming it.
-        missing = [path for path in PAIRING_ARMS if path not in arms]
-        if missing:
-            raise ValueError(
-                f"{group} lists missing files: {', '.join(missing)}; "
-                "check the working directory or correct PAIRING_ARMS"
-            )
-        return list(PAIRING_ARMS)
-    rest = [path for path in arms if path not in PAIRING_ARMS]
-    if not rest:
-        raise ValueError(f"{group} has no test files; check the working directory")
-    return rest
-
-
-def _group_arguments(group: str, root: Path = Path(".")) -> list[str]:
+def _group_arguments(group: str) -> list[str]:
     if group not in TEST_GROUPS:
         raise ValueError(f"unknown test group: {group}")
-    fixed_groups = {
-        "application": [
+    if group == "application":
+        return [
             "tests/app",
             *APPLICATION_UNITS,
             *(f"--ignore={path}" for path in CLI_INTEGRATION_TESTS),
-        ],
-        "tooling": ["tests/scripts"],
-    }
-    if group in fixed_groups:
-        return fixed_groups[group]
-    arms = sorted(
-        path.relative_to(root).as_posix()
-        for path in root.glob("tests/test_live*.py")
-        if path.is_file()
-    )
-    if group.startswith("procedure-arms-"):
-        return _arm_group_arguments(group, arms)
-    return _domain_group_arguments(root, arms)
+        ]
+    if group == "unit":
+        return ["tests/unit", *(f"--ignore={path}" for path in APPLICATION_UNITS)]
+    if group == "cli-integration":
+        return list(CLI_INTEGRATION_TESTS)
+    if group == "tooling":
+        return ["tests/scripts"]
+    return [
+        "tests",
+        "--ignore=tests/app",
+        "--ignore=tests/unit",
+        "--ignore=tests/scripts",
+    ]
 
 
 def _coverage_command(arguments: list[str], environment: dict[str, str]) -> None:

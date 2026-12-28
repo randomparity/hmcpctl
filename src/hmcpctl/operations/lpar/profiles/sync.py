@@ -85,9 +85,8 @@ def resource_with_change_location(
 ) -> dict[str, Any]:
     """The HMC resource plus a ``change_location`` key.
 
-    The MCP add and mount tools return the resource itself, and existing readers
-    (``scripts/live_test``) take its identity from top-level keys, so the
-    location rides beside those keys rather than wrapping them.
+    MCP add and mount results preserve top-level resource identity alongside
+    the change location.
     """
     return {**(resource or {}), "change_location": asdict(location)}
 

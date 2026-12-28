@@ -1,7 +1,6 @@
 # Persistent-memory volume verification (#643)
 
-This is a manual procedure. It has no live-test arm, so a run of it records
-observations only and promotes no operation past `unevidenced` (ADR 0373). It needs
+This manual procedure records observations only. It requires
 an exclusive hardware window for the candidate commit. Follow
 [live testing](../live-testing.md), including independent before/after snapshots and
 recovery. Nothing here authorizes hardware access.

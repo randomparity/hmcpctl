@@ -48,7 +48,7 @@ static client and confirmed stage2 source before the CentOS Stream 9 initramfs
 banner. Record guest verification independently of console release. A missed
 guest observation leaves acceptance incomplete. The operator records the final
 boot-server assignment. Recovery checks the known jobs and disk mapping and
-reports any remaining uncertainty. See the [ST77 procedure](../../live-testing.md#directed-static-ipv4-network-boot-st77).
+reports any remaining uncertainty. See the [ST77 procedure](https://github.com/randomparity/hmcpctl/blob/02e0885892fa5258bf052f20d89415f26e0162c1/docs/live-testing.md#directed-static-ipv4-network-boot-st77).
 
 Before dispatch, read the HMC's VersionInfo from the same connection used for
 the boot and store its version in the same checkpoint as the tested commit.

@@ -8,18 +8,9 @@
 > documented separately and is not a historical CLI verification claim.
 > For 0.3.0, check [core scope and evidence](../compatibility.md#the-030-core-contract).
 
-The bare-CEC arm now additionally runs the CLI `lpars state`, `lpars refcodes`, and
-`jobs show` reads against its fixture and activation job. Their assertions produce
-separate CLI result-row observations (ADR 0221). The release-window dry-run and final
-private summary list CLI coverage or an explicit gap for each claimed operation.
-Other CLI wrappers in this recipe remain outside this bounded CLI verification;
-a future release must state those gaps unless it supplies additional live evidence.
-Offline tests of the new steps do not establish hardware verification.
-
 This recipe brings up one Linux LPAR that uses no VIOS, shared storage, or virtual network. It
 creates the partition, gives it a dedicated physical PCIe slot, activates it to the SMS menu,
-observes it, and tears it down. The steps follow the `bare-cec` live-test arm
-(`scripts/live_test/arms/bare_cec.py`). Every command below mutates only the partition this run
+observes it, and tears it down. Every command below mutates only the partition this run
 creates and the one slot you select.
 
 > **Sensitive data:** command output contains system and partition names, UUIDs, slot DRC
@@ -65,7 +56,7 @@ and `owner_lpar`. Pick a slot whose `owner_lpar` is `null`. Record its `drc_inde
 ## 2. Create the partition
 
 `lpars create` refuses more than one virtual processor without processing units, so pass all
-three resource axes explicitly. These are the arm's values.
+three resource axes explicitly.
 
 ```bash
 hmcpctl lpars create "$LPAR_NAME" --system "$SYSTEM" \

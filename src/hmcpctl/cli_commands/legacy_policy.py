@@ -131,10 +131,8 @@ def legacy_tools(
 
     *include_arbitrary_command* is not reachable from any CLI path and
     :func:`render_legacy_policy` does not accept it, so no file this module writes can
-    grant the escape hatch. ``scripts/live_test_runner.py`` is its one caller: that harness
-    drives ``hmc_run_command`` against a real HMC, and passes the gates it composed under,
-    so without the opt-in its own ``--enable-arbitrary-command`` toggle would register
-    nothing.
+    grant the escape hatch. The reference generator opts in to document
+    the optional command tool.
     """
     names = set(tool_security)
     if not include_arbitrary_command:

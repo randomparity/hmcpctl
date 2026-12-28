@@ -1,7 +1,7 @@
 """Tests for the read-only capture sweep (scripts/live_capture_sweep.py, issue #1202).
 
 Nothing here reaches an HMC: the transport seams are replaced by recorders, and the
-MCP client by a fake that serves tool definitions and answers.
+MCP catalog test uses a local server without sending tool calls.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from resource_uuid_cases import MIXED, NIL
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
 import live_capture_sweep as sweep
-from live_test.capture import capture
+from capture import capture
 
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
@@ -315,6 +315,22 @@ class _Client:
             raise RuntimeError("refused")
         data = [{"UUID": "sys-1", "Resource": {"State": "operating"}}]
         return SimpleNamespace(data=data, structured_content=None)
+
+
+def test_sweep_serves_specialists_without_arbitrary_command(tmp_path, monkeypatch):
+    class CatalogRead(Exception):
+        pass
+
+    async def inspect_catalog(client, *_args):
+        tools = await client.list_tools()
+        assert "hmc_run_command" not in {tool.name for tool in tools}
+        names = {spec.name for spec in sweep.tool_specs(tools)}
+        assert {"hmc_list_systems", "hmc_list_vios_backups"} <= names
+        raise CatalogRead
+
+    monkeypatch.setattr(sweep, "sweep_tools", inspect_catalog)
+    with pytest.raises(CatalogRead):
+        asyncio.run(sweep.sweep(tmp_path / "capture", sweep.Context()))
 
 
 def test_sweep_tools_runs_read_only_tools_after_discovery(tmp_path: Path) -> None:

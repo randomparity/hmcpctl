@@ -130,12 +130,9 @@ and none whose requests all omit it:
 Unset — or set to the empty string, which disables the header the same way —
 is therefore the setting under which no request carries it at all.
 
-A live run prints the resolved value in its run header, on stdout, and records
-the same string (`(not set)` when unset) as `run.schema_version` in the
-`test-results-*.json` document. Each observation it emits records the same
-string as `schema_version`, so an observation cited as evidence says which of
-those two request environments produced it; observations stored before maturity
-format 4 read `unrecorded` ([ADR 0186](adr/0186-observation-schema-version-stamp.md)).
+The retired runner recorded the resolved setting with each observation
+([ADR 0186](adr/0186-observation-schema-version-stamp.md)). Older observations may
+lack that detail. Check the schema setting independently before comparing systems.
 See [`docs/environment-variables.md`](environment-variables.md) for all
 supported variables.
 

@@ -447,7 +447,7 @@ A partial journal, unknown token or failed fsync remains held; do not fabricate 
 ## Exact selected source closure
 
 The authoritative enumeration is `SOURCE_PATHS` in
-[`scripts/live_test/arms/vios_boot_source.py`](../../../scripts/live_test/arms/vios_boot_source.py).
+[`scripts/live_test/arms/vios_boot_source.py`](https://github.com/randomparity/hmcpctl/blob/02e0885892fa5258bf052f20d89415f26e0162c1/scripts/live_test/arms/vios_boot_source.py).
 Packet `imported_source_sha256` must contain exactly those keys. The set includes the arm
 package initializer, shared VIOS support and packet-validation owners, and native
 partition-creation coordinator. It excludes the AME arm.

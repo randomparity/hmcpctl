@@ -52,7 +52,7 @@ Extend `scripts/live_test/arms/vnic_creation_policy.py`; keep `validate_packet(p
 `recover(hmc, packet, journal)` signatures. Existing dispatchers remain
 `live_test_preflight.py --group vnic-creation-policy`, `live_vnic_creation_policy.py`
 and `live_test_recovery.py --vnic-creation-policy-packet`. Version 2 is implemented;
-[the operator procedure](../../live-testing.md#source-only-vnic-update-qualification-version-2-1828)
+[the operator procedure](https://github.com/randomparity/hmcpctl/blob/02e0885892fa5258bf052f20d89415f26e0162c1/docs/live-testing.md#source-only-vnic-update-qualification-version-2-1828)
 documents these installed entrypoints and their separate admission requirements.
 
 No owner move, new public API, generic driver or wrapper is needed. Reuse

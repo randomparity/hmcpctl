@@ -2326,10 +2326,10 @@ def test_a_native_create_that_hides_its_cause_may_exist(monkeypatch, native):
 
 
 def test_a_value_error_from_the_send_is_not_applied(monkeypatch, mock_hmc):
-    """The SSH transport refuses changed connection settings before it connects."""
+    """Invalid SSH connection settings fail before sending the command."""
     monkeypatch.setattr(
-        "hmcpctl.ssh.transport._direct.connection_overrides",
-        Mock(side_effect=ValueError("The served SSH destination changed")),
+        "hmcpctl.ssh.transport._connect_kwargs",
+        Mock(side_effect=ValueError("Invalid SSH settings")),
     )
 
     operation = _failed_create(monkeypatch, mock_hmc)

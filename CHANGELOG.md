@@ -13,6 +13,12 @@ The Unreleased comparison and 0.3.0 release links depend on publication of v0.3.
 Until then, see
 [changes since v0.2.0](https://github.com/randomparity/hmcpctl/compare/v0.2.0...HEAD).
 
+### Removed
+
+- Retired the live-test runner, recovery commands and release-window tooling.
+  [Read-only capture](docs/live-testing.md) remains available for offline fixtures.
+  Hardware qualification for 0.3.0 remains outstanding.
+
 ### Fixed
 
 - `resume` no longer creates a partition a second time on its own (#2578, ADR 0559). When a

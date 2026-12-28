@@ -122,10 +122,10 @@ failover, public updater support or completion of #1828.
 So for this environment, these list sentinels are creation-only, and removing
 the last member is refused. Later update modes must be designed around finite
 lists. The outcome table is in the
-[operator procedure](../live-testing.md#recorded-source-outcomes-1856).
+[operator procedure](https://github.com/randomparity/hmcpctl/blob/02e0885892fa5258bf052f20d89415f26e0162c1/docs/live-testing.md#recorded-source-outcomes-1856).
 
 #1857 ran the `finite-update` cases on the same HMC. The outcome table is in the
-[operator procedure](../live-testing.md#recorded-finite-update-outcomes-1857).
+[operator procedure](https://github.com/randomparity/hmcpctl/blob/02e0885892fa5258bf052f20d89415f26e0162c1/docs/live-testing.md#recorded-finite-update-outcomes-1857).
 
 - **Scalars qualified.** `pvid_priority` and `auto_priority_failover` each
   qualified. `port_vlan_id` 0→nonzero qualified with allowed VLAN IDs `none`.

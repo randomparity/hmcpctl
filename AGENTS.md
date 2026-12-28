@@ -5,7 +5,7 @@
 Read applicable nested instructions before editing a subtree:
 
 - [tests/AGENTS.md](tests/AGENTS.md): test isolation and fixture conventions.
-- [scripts/AGENTS.md](scripts/AGENTS.md): script/test pairing and live runners.
+- [scripts/AGENTS.md](scripts/AGENTS.md): script/test pairing and hardware access.
 - [docs/AGENTS.md](docs/AGENTS.md): generated documents, reference material,
   and decision-record numbering.
 - [.github/AGENTS.md](.github/AGENTS.md): CI and coverage topology. Also read it
@@ -95,21 +95,12 @@ subtree-specific rules in nested files, examples and troubleshooting in referenc
 - Plans in `docs/workflow/plans/` are local, gitignored, and transient. Never
   commit them; delete completed plans and preserve decisions in ADRs or specs.
 - Each top-level `scripts/*.py` entry point requires
-  `tests/scripts/test_<name>.py`. Exceptions: `check_env_vars.py` uses
-  `tests/test_env_var_guard.py`; `live_test_runner.py` uses
-  `tests/test_live_runner.py`. Nested live-test library modules use behavior groups.
+  `tests/scripts/test_<name>.py`. The existing exception is
+  `check_env_vars.py` with `tests/test_env_var_guard.py`.
 
 ## Live testing and evidence
 
-Live testing follows [docs/live-testing.md](docs/live-testing.md), always.
-A live run creates, mutates and deletes real partitions. Do not invent an invocation:
-run `scripts/live_test_preflight.py` first, dispatch one arm through its named
-script, then run `scripts/live_test_recovery.py`, including after apparent success.
-Nothing in CI or any `just` recipe reaches an HMC; never add such access.
-
-A live matrix is evidence only for the commit it ran on.
-Generate evidence with `scripts/live_test_evidence.py`, which stamps the commit and
-filters HMC-derived fields. Never transcribe a matrix from a terminal. Before citing
-it in an ADR, PR, or issue, verify it matches the tested commit and identify subsequent
-branch changes. Never publish `test-results-*.json`: rows contain hostnames, accounts,
-and location codes; only FAIL rows are redacted by the runner.
+Follow [live testing](docs/live-testing.md) before any hardware access. Require
+explicit operator approval, confirm the deployed commit and keep raw results
+private. Never add HMC access to CI or a `just` recipe. The legacy runner is
+retired. Do not improvise a mutation, recovery or release procedure.

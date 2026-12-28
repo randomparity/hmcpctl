@@ -703,49 +703,11 @@ def _unguarded_payloads_for(
 def _unguarded_i_values(
     func: ast.FunctionDef | ast.AsyncFunctionDef, *, source_path: Path | None = None
 ) -> list[str]:
-    # C09's source-qualified two-cell CSV is a distinct fixed dialect, never a
-    # generic escape from the shared scalar grammar or a function-name whitelist.
-    if (source_path, func.name) == (
-        _REPO_ROOT / "scripts/live_test/arms/vios_boot_source.py",
-        "_native",
-    ):
-        tree = ast.parse(source_path.read_text())
-        helper = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "_record"
-        )
-        returns = [
-            node.value for node in ast.walk(helper) if isinstance(node, ast.Return)
-        ]
-        if not returns or any(not _is_builder_call(value) for value in returns):
-            return ["VIOS creation helper does not return the shared builder record"]
-        problems = []
-        for literal in _selected_literals(func, _is_an_i_record_literal):
-            # Creation uses scalar attributes; ordered boot uses its fixed CSV dialect.
-            builder = (
-                "_record"
-                if isinstance(literal, ast.JoinedStr)
-                and _static_text(literal.values[0]).startswith("mksyscfg ")
-                else "encode_boot_record"
-            )
-            problems.extend(
-                _flag_payload_problems(
-                    literal, _builder_bound_names(func, builder), "-i", builder
-                )
-            )
-        return problems
     builder = BUILDER_NAME
-    if (source_path, func.name) in {
-        (
-            _REPO_ROOT / "src/hmcpctl/operations/vios/boot_order.py",
-            "set_vios_boot_order",
-        ),
-        (
-            _REPO_ROOT / "scripts/live_test/arms/lpar_boot_start.py",
-            "admit_boot_payloads",
-        ),
-    }:
+    if (source_path, func.name) == (
+        _REPO_ROOT / "src/hmcpctl/operations/vios/boot_order.py",
+        "set_vios_boot_order",
+    ):
         builder = "_encode_boot_record"
     return _unguarded_payloads_for(func, _is_an_i_record_literal, "-i", builder)
 
@@ -756,13 +718,9 @@ def _unguarded_a_values(
     """Trace the vNIC preflight helper's returned record through the same builder."""
     builder = BUILDER_NAME
     vnic_source = _REPO_ROOT / "src/hmcpctl/ssh/vnic.py"
-    harness = _REPO_ROOT / "scripts/live_test/arms/vnic_creation_policy.py"
     helpers = {
         (vnic_source, "add_vnic_backing"): "build_vnic_add_attributes",
         (vnic_source, "update_vnic_slot_policy"): "build_vnic_update_attributes",
-        (harness, "_capture"): "build_vnic_add_attributes",
-        (harness, "_capture_source"): "build_vnic_add_attributes",
-        (harness, "_source_history"): "build_vnic_add_attributes",
     }
     if (source_path, func.name) in helpers:
         builder = helpers[(source_path, func.name)]
@@ -912,15 +870,8 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         }
 
     assert by_label["-i"] == {
-        "_fixture_commands",
-        "_label_probe",
-        "_profile_change",
         "set_vios_boot_order",
-        "admit_boot_payloads",
-        "_native",
-        "_ssh",
         "create_lpar_via_cli",
-        "profile_command",
         "create_vios_vfc_group_label",
         "remove_vios_fc_port_label",
         "set_lpar_settings",
@@ -935,31 +886,20 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "sync_lpar_profile",
         "update_vios_vfc_group_label",
         "_change_profile_io_slot",
-        "_change_io_slots_command",
         "unassign_sriov_logical_port_profile",
     }
     assert by_label["-a"] == {
         "submit_native",
-        "_capture",
-        "_source_command",
-        "_capture_source",
-        "_source_history",
         "set_ethernet_adapter",
         "assign_sriov_logical_port_dynamic",
         "add_vnic_backing",
         "update_vnic_slot_policy",
     }
     assert by_label["--filter"] == {
-        "_native",
-        "_saved_profile_active",
-        "_ssh",
-        "_profile",
         "get_lpar_memory_layout",
         "_read",
         "created_affinity_group_step",
-        "facts",
         "_facts",
-        "scsi_adapter_listing",
         "list_sriov_physical_port_rows",
         "list_sriov_configured_logical_port_rows",
         "read_sriov_lpar_state",
@@ -981,26 +921,10 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "get_lpar_default_profile",
         "get_lpar_proc_compat",
         "query_minimum_affinity_policy",
-        "partition_listing",
         "list_vios_backups",
-        "preconditions",
-        "require_applied",
-        "rmc_active",
-        "raw_listing",
         "list_vios_fc_port_labels",
         "list_vios_vfc_group_labels",
-        "_capture_lpar_cli_dump",
-        "read_sync_state",
-        "restore_lpar_baseline",
         "read_accelerator_qos",
-        "verify_fixture",
-        "_profile_lists_vscsi",
-        "_running_vscsi",
-        "_activated_from_saved",
-        "_optical_slot_current",
-        "_record_window",
-        "_profile_eth_slots",
-        "_running_eth_slots",
     }
 
 
@@ -1184,39 +1108,6 @@ def test_vios_csv_encoder_does_not_exempt_hoisted_commands():
         )
 
 
-def test_st68_size_admission_uses_only_the_actual_fixed_encoder_at_exact_site():
-    path = _REPO_ROOT / "scripts/live_test/arms/lpar_boot_start.py"
-    tree = ast.parse(path.read_text())
-    imports = [
-        n
-        for n in tree.body
-        if isinstance(n, ast.ImportFrom)
-        and n.module == "hmcpctl.operations.vios.boot_order"
-    ]
-    assert len(imports) == 1
-    assert [(a.name, a.asname) for a in imports[0].names] == [
-        ("_encode_boot_record", None)
-    ]
-    source = """def admit_boot_payloads(value):
-    record = _encode_boot_record(7, value)
-    command = f"chsyscfg -r lpar -m system -i {shlex.quote(record)}"
-    return len(command)
-"""
-    node = _function_from_source(source)
-    assert _unguarded_i_values(node, source_path=path) == []
-    assert _unguarded_i_values(node, source_path=_REPO_ROOT / "scripts/other.py")
-    assert _unguarded_i_values(
-        _function_from_source(source.replace("admit_boot_payloads", "unrelated")),
-        source_path=path,
-    )
-    assert _unguarded_i_values(
-        _function_from_source(
-            source.replace("shlex.quote(record)", "shlex.quote(value)")
-        ),
-        source_path=path,
-    )
-
-
 @pytest.mark.parametrize("bad", ["2=3,4", '2"3,4', "2\n3,4", "2\x003,4"])
 def test_nontrailing_opt_in_preserves_value_validation(bad):
     with pytest.raises(HMCCLIError):
@@ -1237,67 +1128,3 @@ def test_nontrailing_opt_in_keeps_default_closed():
         )
         == '"allowed_vlan_ids=2,3",pvid_priority=0'
     )
-
-
-@pytest.mark.parametrize("site", [0, 1])
-def test_fixture_record_sites_independently_require_builder(site):
-    path = _REPO_ROOT / "scripts/live_test/arms/vnic_creation_policy.py"
-    tree = ast.parse(path.read_text())
-    function = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "_fixture_commands"
-    )
-    records = [
-        node
-        for node in function.body
-        if isinstance(node, ast.Assign) and _is_builder_call(node.value)
-    ]
-    assert len(records) == 2
-    records[site].value = ast.Constant("name=unguarded")
-    assert _unguarded_i_values(function)
-
-
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "none",
-        "creation-bypass",
-        "boot-bypass",
-        "creation-dialect",
-        "helper-bypass",
-        "wrong-owner",
-    ],
-)
-def test_vios_source_records_trace_each_dialect_and_the_creation_helper(
-    tmp_path, monkeypatch, fault
-):
-    relative = "scripts/live_test/arms/vios_boot_source.py"
-    source = (_REPO_ROOT / relative).read_text()
-    if fault == "creation-bypass":
-        source = source.replace('_record(p["fixture"])', 'p["fixture"]')
-    elif fault == "boot-bypass":
-        source = source.replace(
-            'encode_boot_record(ident["partition_id"], index)', "index"
-        )
-    elif fault == "creation-dialect":
-        source = source.replace('_record(p["fixture"])', "encode_boot_record(1, 0)")
-    elif fault == "helper-bypass":
-        source = source.replace(
-            "return build_attribute_record(pairs)", "return str(pairs)"
-        )
-    path = tmp_path / relative
-    path.parent.mkdir(parents=True)
-    path.write_text(source)
-    monkeypatch.setattr(f"{__name__}._REPO_ROOT", tmp_path)
-    tree = ast.parse(source)
-    native = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_native"
-    )
-    problems = _unguarded_i_values(
-        native,
-        source_path=path.with_name("other.py") if fault == "wrong-owner" else path,
-    )
-    assert bool(problems) is (fault != "none")

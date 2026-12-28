@@ -141,7 +141,6 @@ STATIC_GATES = {
     "doc-freshness",
     "doc-links",
     "live-vocabulary",
-    "scenario-gap",
     "resource-uuid",
 }
 SUPPORTED_PYTHONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
@@ -1825,10 +1824,10 @@ def verification_route(tmp_path: Path):
                 hosted.extend(
                     command.replace('"$TEST_GROUP"', group)
                     for group in (
-                        "domain-and-unit",
+                        "domain",
                         "application",
-                        "procedure-arms-pairing",
-                        "procedure-arms-rest",
+                        "unit",
+                        "cli-integration",
                         "tooling",
                     )
                 )
@@ -1928,7 +1927,7 @@ def test_hosted_verification_ignores_multiline_preparation(verification_route) -
     assert sorted(trace) == sorted(
         [*STATIC_GATES, *RUNTIME_GATES, *(["test-group"] * 5)]
     )
-    assert trace.index("scenario-gap") < trace.index("test")
+    assert trace.index("resource-uuid") < trace.index("test")
     assert trace.index("build") < trace.index("verify-artifacts")
 
 
@@ -2000,10 +1999,10 @@ def test_distributed_test_groups_keep_complete_native_producers() -> None:
         "runner": ["ubuntu-24.04"],
         "python-version": SUPPORTED_PYTHONS,
         "group": [
-            "domain-and-unit",
+            "domain",
             "application",
-            "procedure-arms-pairing",
-            "procedure-arms-rest",
+            "unit",
+            "cli-integration",
             "tooling",
         ],
     }

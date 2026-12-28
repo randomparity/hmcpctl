@@ -131,7 +131,7 @@ def create_mcp(
     A policy is mandatory (ADR 0041). This is the only composer in the package,
     which is what makes "no unbounded application exists" a property of the code
     rather than of the serve path alone: the stdio and HTTP transports, the
-    arbitrary-command toggle, the smoke script, and the live-test runner all
+    arbitrary-command toggle, smoke script and read-only capture sweep all
     arrive here. ``hmcpctl config init-access-policy`` writes a policy granting
     what an unpolicied server used to grant, for a deployment that needs one.
 
