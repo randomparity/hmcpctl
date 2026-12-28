@@ -108,7 +108,7 @@ async def native(config: api.HMCConfig, command: str) -> str:
 
 
 def selected(text: str, name: str, width: int) -> list[str]:
-    rows = list(csv.reader(text.splitlines(), strict=True))
+    rows = [next(csv.reader([line], strict=True)) for line in text.splitlines()]
     if not rows or any(len(row) != width for row in rows):
         raise ValueError("Unreadable native identities")
     matches = [row for row in rows if row[1] == name]

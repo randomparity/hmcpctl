@@ -181,6 +181,18 @@ def test_preconditions(lab, problem):
     constructor.assert_not_called()
 
 
+@pytest.mark.parametrize("column", [0, 1, 2, 3])
+def test_quoted_native_line_breaks_cannot_join_identity(lab, column):
+    args, _, outputs, native, _ = lab
+    row = outputs[1].strip().split(",")
+    value = row[column]
+    row[column] = f'"{value[:1]}\n{value[1:]}"'
+    outputs[1] = ",".join(row) + "\n"
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+    assert all("viosvrcmd" not in item.args[1] for item in native.await_args_list)
+
+
 @pytest.mark.parametrize(
     "problem",
     [
