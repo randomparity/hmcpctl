@@ -2,85 +2,101 @@
 
 ## Problem and scope
 
-An operator needs one read-only check of `storage.list_volume_groups`, independently
-runnable with an existing profile on one named VIOS. #2630 and #2631 govern this slice.
-There is no shared framework or production API change. Existing facade/config/SSH
-transport ownership stays unchanged; no caller migration or compatibility path is needed.
-Operator-approved exclusions: live approval/runs and interruption/go-stop belong to
-operator/#2633; description pilot #2632; expansion #2634–2642; checklist/policy #2643;
-qualification #2279; publication/history #2280. No release credit or pilot-added retries.
+One read-only file compares `storage.list_volume_groups` with native observations
+on one explicit VIOS, using an existing profile. #2630/#2631 and the operator's
+[redesign decision](https://github.com/randomparity/hmcpctl/issues/2631#issuecomment-8157116765)
+govern this slice. Use native names, remove the numeric-ID conversion completely,
+and preserve the public arguments and short safe result. No framework or production
+change. Existing facade/config/SSH transport ownership stays; no caller migration.
+Live approval/runs and interruption/go-stop belong to operator/#2633; description
+#2632; expansion #2634–2642; checklist/policy #2643; qualification #2279;
+publication/history #2280. No release credit, compatibility path or pilot retries.
 
 ## Interface and behavior
 
 Run `uv run --no-sync python scripts/check_volume_groups.py --profile NAME
---system NAME --vios NAME --hmc-host HOST --approve-read` from a clean prepared checkout.
-Each selector is an exact name. Host confirmation binds the approved endpoint to the
-profile; no separate credentials or UUID arguments are needed. Reject case-insensitive
-HMC_* and SSL_CERT_FILE/SSL_CERT_DIR overrides before loading the profile; password_env may
-refer to an unrelated variable. Refuse TLS/SSH verification disabled in the profile.
-Determine the full clean Git commit and verify the imported facade belongs to this
-checkout. The explicit approval flag acknowledges prior operator authorization only.
+--system NAME --vios NAME --hmc-host HOST --approve-read` in a clean prepared checkout.
+Names match exactly. Host confirmation binds the profile setting to the approval;
+no credentials or UUID arguments are added. Reject HMC, TLS CA/key-log and proxy
+environment overrides before profile loading. Reject Git overrides before commit
+attribution. An unrelated existing password_env variable is allowed. Require TLS
+and SSH host-key verification, a full clean Git commit and this checkout's facade.
+The flag acknowledges prior operator approval; it does not grant hardware access.
 
-Call public `get_system`, scoped `list_vios`, and `list_volume_groups` through
-`hmcpctl.api`. Independently use existing SSH transport/authentication with native
-`lssyscfg -r sys -F uuid,name` and scoped partition `uuid,name,lpar_id,lpar_env`.
-Require one matching system and VIOS, matching REST UUIDs, VIOS environment and parent.
-Require the unique positive native partition ID to equal the selected REST Resource
-PartitionID (including its attributed scalar shape) before `viosvrcmd`: first `lsvg`,
-then `lsvg NAME` for each listed group. Parse one volume-group name, PP SIZE, TOTAL PPs
-and FREE PPs from each native result. Compare complete nonempty scoped names and
-capacity/free MiB (native PP multiplication; facade GiB ×1024). Distinct valid facade
-UUIDs are checked separately: native VG IDs are not HMC Atom UUIDs. Refuse duplicate
-names/UUIDs, missing values, nonfinite/negative quantities, free greater than total,
-malformed fields, command failure, unknown units and mismatches. Request bounded
-native output including stderr and reject its labeled diagnostic section. Compare integral native MiB
-exactly after the facade power-of-two conversion. No mutation or cleanup is needed.
+Use public `get_system` and scoped `list_vios` for the named system and VIOS.
+Require one readable matching VIOS, valid UUIDs and the expected system parent.
+Independently use existing profile SSH transport for `lssyscfg -r sys -F uuid,name`;
+compare that system UUID before reading scoped `uuid,name,lpar_env` partition rows.
+Parse each physical line as one strict CSV record, validate UUID uniqueness and
+require one exact VIOS name/UUID with role vioserver. Run native `viosvrcmd -m SYSTEM
+-p VIOS_NAME -c ...` using quoted explicit names: first `lsvg`, then `lsvg NAME`.
+The facade inventory receives the verified VIOS and system UUIDs. The script does
+not inspect REST raw PartitionID or a native numeric-ID column.
 
-Print only scenario, full tested commit (or unavailable), PASS/FAIL/INTERRUPTED and
-cleanup=not-needed. Suppress raw exception/log details. Exit 0 only on comparison pass;
-1 for failed checks, 2 for local preconditions, 130 for interruption. CLI usage errors
-must not echo supplied identifiers. No raw results are written by the script.
+The native name selector is documented in the P10/P11 command references
+(`docs/refs/hmc-commands-p11/commands/viosvrcmd.md:17,42`) and
+[IBM's command page](https://www.ibm.com/docs/en/power9/8335-GTX?topic=commands-viosvrcmd).
+It removes the flattened-XML identity bridge; no replacement transport is needed.
+Name resolution occurs when a command runs, within the sequential sampling limit.
+
+Require complete nonempty equal group-name sets and distinct valid facade UUIDs;
+native VG identifiers are not HMC Atom UUIDs. Read one supported native VOLUME GROUP,
+PP SIZE, TOTAL PPs and FREE PPs field in its documented line/column boundaries.
+Multiply PP counts by MiB, verify displayed products and compare exactly with facade
+GiB ×1024. Reject missing/duplicate identities, absent/nonfinite/negative capacities,
+free above total, malformed required fields, unknown units and observed disagreement.
+Native reads are bounded and include stderr. Command failures, labeled stderr and
+facade free-space diagnostics fail; unrelated detail stdout is not interpreted.
+
+Print only scenario, full tested commit or unavailable, PASS/FAIL/INTERRUPTED and
+cleanup=not-needed. Suppress private errors/logs and argument values. Exit 0 only
+for comparison pass, 1 for failed checks/reads, 2 for local preconditions and 130
+for interruption. The script writes no raw capture and performs no cleanup mutation.
 
 ## Failure model
 
-- Actors/deployments: authorized local operator, clean prepared Git checkout, compatible
-  HMC/VIOS supporting these native read fields; offline CI replaces external I/O.
-- Assets/invariants: correct endpoint/parent/VIOS, authentication/trust, private output,
-  complete inventory/capacity comparison and exact attribution.
-- Accepted failures: concurrent hardware drift or unsupported native vocabulary causes
-  failure when observed; sequential reads can miss changes between samples. This
-  pilot has no release qualification or recovery authority. Operator-managed SSH
-  settings can alter destination/route; prior operator review is required and
-  native identity mismatch may be detected only after authentication/read.
-- Covered elsewhere: explicit hardware approval and private manual evidence operator/#2633;
-  release criteria #2643/#2279. Write interruption/recovery belongs to #2632/#2633.
+- Actors/deployments: authorized local operator, clean prepared checkout, compatible
+  HMC/VIOS with supported native fields; offline CI replaces external boundaries.
+- Assets/invariants: approved endpoint/parent/VIOS, authentication/trust, private
+  output, complete sampled membership/capacity agreement and exact attribution.
+- Accepted failures: sequential samples can miss intervening changes, including
+  name reassignment; unsupported vocabulary fails closed. Unrelated detail stdout
+  is not interpreted. No atomicity, release qualification or recovery guarantee.
+  Operator-managed SSH settings may alter destination/route; prior review is
+  required and native mismatch can first appear after authentication/read.
+- Covered elsewhere: operator/#2633 own hardware approval/private evidence and
+  go-stop; #2632/#2633 write interruption/recovery; #2643/#2279 release criteria.
 
 ## Threat model
 
-- Trust boundaries: operator/environment/profile → connections; native and facade replies
-  → parser/comparison; private errors → terminal.
-- Untrusted parties: malformed remote responses and ambient overrides; operator/profile
-  authorization, managed SSH settings and host trust provisioning are trusted
-  preconditions. Preserve client-specific SSH configuration without inspecting,
-  refusing or disabling it; another SSH client's resolution is not evidence.
-- Controls: preconnection override rejection, endpoint confirmation, strict trust,
-  shell quoting/name validation, bounded native outputs/timeouts, UUID/parent checks,
-  safe constant result messages and captured library logs.
-- Out of scope: compromised authenticated HMC, concurrent malicious local checkout edits,
-  or forged operator approval; operator controls those boundaries.
+- Boundaries: operator/environment/profile → transports; remote identity/capacity
+  records → validation/comparison; private errors → constant public result.
+- Untrusted inputs: ambient connection/trust/Git overrides and malformed remote
+  records. Operator authorization, managed SSH settings and host provisioning are
+  trusted preconditions. Preserve normal client-specific SSH configuration without
+  inspecting, refusing or disabling it; another client's resolution is not proof.
+- Controls: override rejection, profile host confirmation, normal trust checks,
+  UUID/name/role/parent agreement, quoting, bounded reads and private-error boundary.
+- Out of scope: compromised authenticated HMC, forged approval and malicious edits
+  of the running checkout; operator controls those boundaries.
 
 ## Validation
 
-Paired offline tests mock profile, facade and native I/O for two synthetic labs with
-unrelated names/UUIDs. Cover early preconditions, wrong targets/parents, incomplete or
-duplicate inventories, native parser units/fields and capacities, transport errors,
-interruptions, commit attribution and safe output. Demonstrate tests bite before green.
-Run focused tests/static guards before commit, one final `just verify` and
-`uv run --no-sync prek run --all-files` before publication; CI establishes amd64 legs.
-The live procedure names clean deployment, exact approval and private evidence; no live step is executed by implementation or offline tests.
+One paired module replaces profile, facade and native I/O for two distinct labs.
+Retain guards, wrong-target/role/parent, UUID-shaped names, quoting, malformed CSV,
+complete group membership, exact units/capacities, diagnostics, interruption,
+attribution and privacy proof. Remove tests solely for the unused numeric bridge.
+Add equal-sized different-name inventory rejection before detail reads; remove its
+set guard deliberately, observe failure, restore. Isolate a matching VIOS name
+and role with a different native UUID and verify bypassing that guard fails.
+Assert exact native name routes.
+Focused tests and static guards precede commits. Required final gates remain one
+`just verify` and `uv run --no-sync prek run --all-files`, with CI for hosted targets.
+No live execution. Human procedure/ADR prose receives link/consistency checks,
+not manufactured prose assertions. The approved dated ADR 0454 exception remains.
 
 ## Global constraints
 
-Python >=3.11; use existing locked dependencies and named profile. No new dependency,
-configuration format, shared runner, production change, live CI/just recipe or pilot-added retry.
-Existing implicit REST-port fallback remains; approve its ports or set an explicit profile port.
+Python >=3.11; existing locked dependencies, profile and transports only. No new
+configuration, framework, production API, live CI/just recipe or pilot retry.
+Existing implicit REST-port fallback remains subject to the operator's approval.
