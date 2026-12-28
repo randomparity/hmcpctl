@@ -3625,10 +3625,15 @@ async def test_a_clean_network_run_yields_no_findings():
     ],
 )
 async def test_each_network_residue_is_a_finding(overrides, what):
-    findings = await recovery.check_network(
-        _caller(_clean_hmc(**overrides)), _network_inputs()
-    )
+    call = _caller(_clean_hmc(**overrides))
+    findings = await recovery.check_network(call, _network_inputs())
     assert [finding.what for finding in findings] == [what]
+    # Lost rows keep the finding, but nothing shows that the VLAN was unused.
+    lost = dataclasses.replace(_network_inputs(), problems=("lost rows",))
+    with pytest.raises(recovery.StateUnreadable, match="lost rows") as stop:
+        await recovery.check_network(call, lost)
+    assert [finding.what for finding in stop.value.findings] == [what]
+    assert "unused before the run" not in str(stop.value.findings)
 
 
 @pytest.mark.asyncio
