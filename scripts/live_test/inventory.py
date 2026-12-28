@@ -281,8 +281,50 @@ def _print_baseline_summary(state: RunState) -> None:
     print(f"  Baseline keys: {list(artifacts.lp3_baseline.keys())}")
 
 
+def _storage_entry(entry: Any) -> Any:
+    """Keep identity fields without copying unrelated partition or system details."""
+    from live_test.network_rest import _OWNER_FIELDS
+
+    resource = entry.get("Resource") if isinstance(entry, dict) else None
+    if not isinstance(resource, dict):
+        return entry
+    keep = _OWNER_FIELDS | {"@attrs", "ManagedSystem"}
+    return entry | {
+        "Resource": {key: value for key, value in resource.items() if key in keep}
+    }
+
+
+async def _capture_storage_targets(client: Client, state: RunState) -> None:
+    """Only successful scoped reads supply proof. Leave ST42 history's row set unchanged."""
+    baseline = state.artifacts.lp3_baseline
+    baseline.update(storage_groups=[], storage_system=None, storage_lpars=None)
+    state.artifacts.system_uuid = None
+    system = state.config.system_name
+    status, managed = await state.call(
+        client, "hmc_get_system", system_name_or_uuid=system
+    )
+    if status == "PASS" and isinstance(managed, dict):
+        baseline["storage_system"] = _storage_entry(managed)
+        state.artifacts.system_uuid = managed.get("UUID")
+    status, listing = await state.call(
+        client, "hmc_list_lpars", system_name_or_uuid=system
+    )
+    if (
+        status == "PASS"
+        and isinstance(listing, dict)
+        and isinstance(listing.get("entries"), list)
+    ):
+        baseline["storage_lpars"] = listing | {
+            "entries": [_storage_entry(row) for row in listing["entries"]]
+        }
+
+
 async def capture_lpar_baseline(client: Client, state: RunState) -> None:
+    from live_test.arms.storage_lifecycle import ROUTES
+
     print("\n=== ST0: Capture baseline LPAR ===")
+    if state.group in ROUTES:
+        await _capture_storage_targets(client, state)
     await _capture_lpar_properties(client, state)
     if state.group != ROUND2_CORE:
         await _capture_adapter_topology(client, state)

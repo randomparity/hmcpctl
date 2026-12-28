@@ -391,9 +391,10 @@ async def _intended_vios(
 ) -> tuple[str, int]:
     """The one VIOS to use: the only one listed, or the only one with the group.
 
-    Without a *subtask* the group reads get no row: the checks of the release routes
-    accept only a fixed set of ST0 rows.
+    ST0 retains the storage routes' selection reads in the private baseline.
     """
+    from live_test.arms.storage_lifecycle import ROUTES
+
     system, group = state.config.system_name, state.config.vdisk_volume_group_name
     listed: list[tuple[str, int]] = []
     for entry in _vios_entries(*listing):
@@ -427,6 +428,10 @@ async def _intended_vios(
             or not all(isinstance(name, str) for name in names)
         ):
             raise _Refused(f"the volume groups of VIOS {number} could not be read")
+        if subtask is None and state.group in ROUTES:
+            state.artifacts.lp3_baseline["storage_groups"].append(
+                {"vios": uuid, "number": number, "groups": data}
+            )
         if group in names:
             holders.append((uuid, number))
     if len(holders) != 1:
