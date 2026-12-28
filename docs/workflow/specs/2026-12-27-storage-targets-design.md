@@ -16,13 +16,16 @@ case-insensitively and preserve their spelling on requests. Use sanitized offlin
 
 For the one-cycle routes `storage-core` and `storage-attach`, ST0 records the named system
 and its complete partition list beside the existing scoped partition probe and VIOS list.
-Keep the group listings used for selection in the private baseline, bound to VIOS UUID and
+Retain ownership fields from the two new reads. Omit unrelated resource details to limit
+growth within the 16 MiB reader limit. Larger final reports still fail qualification.
+Keep group listings used for selection in the private baseline, bound to VIOS UUID and
 partition number. Start a new record even for a sole VIOS, which needs no group lookup.
 Keep the shared VIOS selector and its holds for unresolved resources.
 
 Before ST40 starts a cycle, replay this run's ST0 reads against its configuration and
 selected artifacts. Use the existing REST inventory checks for exact names, unique partition
-identities, UUID aliases, parent claims and roles. Require the probe and its saved copy to
+identities, UUID aliases, parent claims and roles. Reject fleet-only
+parent envelopes on scoped entries. Require the probe and its saved copy to
 agree with the listed client. For several VIOSs require one successful listing per server
 and exactly one holder of the configured group. Listing order has no meaning.
 A failed check skips ST40 without a disk write. Keep the applied-client and disk guards.
