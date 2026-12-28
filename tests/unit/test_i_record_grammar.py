@@ -353,6 +353,22 @@ def test_validate_lpar_description_still_accepts_an_ownership_token():
     validate_lpar_description("[hmcpctl owner:agent-a created:2026-08-19]")
 
 
+@pytest.mark.parametrize("length", [0, 127, 128])
+def test_description_length_accepts_complete_ascii_boundary(length):
+    validate_lpar_description(" " * length)
+
+
+@pytest.mark.parametrize("length", [129, 155, 173])
+def test_description_length_error_omits_private_content(length):
+    description = "private=value,".ljust(length, "x")
+    with pytest.raises(ValueError) as error:
+        validate_lpar_description(description)
+    message = str(error.value)
+    assert str(length) in message and "128" in message
+    assert "shorten" in message.lower()
+    assert "private" not in message and "value" not in message
+
+
 @pytest.mark.parametrize(
     "description", ["owner\x01alice", "owner\x7falice", "owner-alicé"]
 )

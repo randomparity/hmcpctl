@@ -418,6 +418,7 @@ def test_create_lpar_http_406_readback_error_still_reports_the_create(
 def test_required_stamp_policy_raises_on_readback_error_after_mksyscfg():
     """Under 'required' a failed read-back raises, naming the created partition."""
     hmc = AsyncMock()
+    hmc.config = HMCConfig.from_mapping({"host": "hmc.test", "user": "tester"})
     hmc.find_partition_by_name.side_effect = [None, HMCError("boom", status_code=500)]
     hmc.create_logical_partition.side_effect = HMCError("nope", status_code=406)
     creation = LparCreation(
@@ -451,6 +452,7 @@ def test_required_stamp_policy_raises_on_readback_error_after_mksyscfg():
 def test_required_stamp_policy_readback_error_includes_apply_warning():
     """A required-policy read-back-failed raise also reports a failed apply (#1020)."""
     hmc = AsyncMock()
+    hmc.config = HMCConfig.from_mapping({"host": "hmc.test", "user": "tester"})
     hmc.find_partition_by_name.side_effect = [None, HMCError("boom", status_code=500)]
     hmc.create_logical_partition.side_effect = HMCError("nope", status_code=406)
     creation = LparCreation(

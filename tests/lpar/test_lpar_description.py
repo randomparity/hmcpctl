@@ -314,6 +314,23 @@ def test_set_lpar_description_ssh_layer_rejects_control_characters():
         asyncio.run(set_lpar_description(cfg, "sys", "lpar", "desc\x00bad"))
 
 
+@pytest.mark.parametrize("length", [128, 129, 155, 173])
+def test_complete_description_length_before_ssh_write(length):
+    cfg = HMCConfig.from_mapping({"host": "hmc.test", "user": "tester"})
+    description = " " + "x" * (length - 2) + " "
+    with patch("hmcpctl.ssh.profiles.run_hmc_command", new_callable=AsyncMock) as run:
+        if length == 128:
+            asyncio.run(set_lpar_description(cfg, "sys", "lpar", description))
+            run.assert_awaited_once_with(
+                cfg,
+                f"chsyscfg -r lpar -m sys -i 'name=lpar,description={description}'",
+            )
+        else:
+            with pytest.raises(ValueError, match=f"{length}.*128"):
+                asyncio.run(set_lpar_description(cfg, "sys", "lpar", description))
+            run.assert_not_awaited()
+
+
 def test_set_lpar_description_rejects_lpar_name_with_comma():
     """set_lpar_description raises HMCCLIError when lpar_name contains a comma."""
     from hmcpctl.ssh.profiles import HMCCLIError

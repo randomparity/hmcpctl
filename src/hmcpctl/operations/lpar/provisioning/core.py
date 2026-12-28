@@ -63,7 +63,12 @@ from hmcpctl.ssh.affinity import (
     require_minimum_affinity_policy_capability,
     validate_minimum_affinity_policy,
 )
-from hmcpctl.ssh.lpar import DEFAULT_PROFILE_NAME, validate_caller_token
+from hmcpctl.ssh.description_validation import validate_lpar_description
+from hmcpctl.ssh.lpar import (
+    DEFAULT_PROFILE_NAME,
+    _compose_lpar_ownership_description,
+    validate_caller_token,
+)
 from hmcpctl.ssh.profiles import parse_profile_io_slots, read_profile_io_slot_rows
 from hmcpctl.ssh.selectors import resolve_ssh_names
 from hmcpctl.ssh.transport import HMCCLIError
@@ -708,6 +713,11 @@ async def _preflight_provision_request(
     if request.caller_token is not None:
         validate_caller_token(request.caller_token)
     validate_partition_type(request.partition_type)
+    validate_lpar_description(
+        _compose_lpar_ownership_description(
+            agent_id=hmc.config.agent_id, caller_token=request.caller_token
+        )
+    )
 
     await _check_profile_jobs(hmc)
     system_uuid = await resolve_system_uuid(hmc, system_name_or_uuid)

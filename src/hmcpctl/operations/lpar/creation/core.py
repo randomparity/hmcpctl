@@ -33,11 +33,13 @@ from hmcpctl.operations.partition_creation import (
     _CreationObservations,
     _CreationObservationSnapshot,
 )
+from hmcpctl.ssh.description_validation import validate_lpar_description
 from hmcpctl.ssh.lpar import (
     DEFAULT_PROFILE_NAME,
     CreateSubmissionError,
     CreationMemorySubmissionError,
     LayoutCreateSubmissionError,
+    _compose_lpar_ownership_description,
     apply_lpar_profile_via_cli,
     complete_create_resources,
     create_lpar_via_cli,
@@ -557,6 +559,11 @@ async def _create_and_stamp_lpar(
     attempt = attempt or CreateAttempt()
     attempt.may_exist = False
     validate_lpar_creation(creation)
+    validate_lpar_description(
+        _compose_lpar_ownership_description(
+            agent_id=hmc.config.agent_id, caller_token=creation.caller_token
+        )
+    )
     inputs = _CreationFeatureInputs(creation.to_native_spec(), creation.apply_profile)
     features = await _admit_lpar_creation(
         hmc, system_name_or_uuid, creation, inputs, preflight_assignments, evidence

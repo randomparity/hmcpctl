@@ -1540,6 +1540,36 @@ def test_provision_invalid_caller_token_fails_before_preconditions(
         )
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("owner_length", [20, 64])
+def test_provision_oversized_stamp_refuses_before_journal(
+    monkeypatch, mock_hmc, dry_run, owner_length
+):
+    _hmc_env(monkeypatch)
+    monkeypatch.setenv("HMC_AGENT_ID", "a" * owner_length)
+    _mock_preconditions(mock_hmc)
+    with (
+        patch.object(
+            engine, "submit", side_effect=AssertionError("journal started")
+        ) as submit,
+        pytest.raises(ValueError, match=f"{owner_length + 109}.*128") as error,
+    ):
+        hmc_provision_lpar(**_provision_args(dry_run=dry_run, caller_token="c" * 64))
+    assert "a" * owner_length not in str(error.value)
+    assert "c" * 64 not in str(error.value)
+    submit.assert_not_called()
+    assert_no_mutating_requests(mock_hmc)
+
+
+def test_provision_complete_stamp_at_128_allows_preview(monkeypatch, mock_hmc):
+    _hmc_env(monkeypatch)
+    monkeypatch.setenv("HMC_AGENT_ID", "a" * 19)
+    _mock_preconditions(mock_hmc)
+    result = hmc_provision_lpar(**_provision_args(dry_run=True, caller_token="c" * 64))
+    assert result.dry_run and result.operation is None
+    assert_no_mutating_requests(mock_hmc)
+
+
 def test_provision_operation_rejects_bad_token_before_any_round_trip(monkeypatch):
     """The preconditions validate the token before any HMC round trip."""
     _hmc_env(monkeypatch)

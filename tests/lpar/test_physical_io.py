@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from resource_uuid_cases import MIXED, NIL
 
+from hmcpctl.config import HMCConfig
 from hmcpctl.documents.lpar import PartitionCreationSpec
 from hmcpctl.documents.lpar_io import (
     LparPhysicalIO,
@@ -219,7 +220,9 @@ def test_unknown_pool_or_required_slot_does_not_compare_equal():
 def admission(monkeypatch):
     from hmcpctl.operations.lpar.creation import physical_io as module
 
-    hmc = SimpleNamespace(config=object())
+    hmc = SimpleNamespace(
+        config=HMCConfig.from_mapping({"host": "hmc.test", "user": "test"})
+    )
     slots = AsyncMock(
         return_value=[
             {
@@ -327,7 +330,11 @@ async def test_provision_preflight_refuses_unbound_virtual_tag(monkeypatch):
     )
     with pytest.raises(ValueError, match="vSCSI client adapter declared"):
         await provisioning._preflight_provision_request(
-            SimpleNamespace(config=object()), "sys-R1", request
+            SimpleNamespace(
+                config=HMCConfig.from_mapping({"host": "hmc.test", "user": "test"})
+            ),
+            "sys-R1",
+            request,
         )
     name_check.assert_not_awaited()
 
@@ -475,7 +482,7 @@ async def test_core_io_verification_precedes_profile_application(monkeypatch, ma
 
     events = []
     hmc = SimpleNamespace(
-        config=object(),
+        config=HMCConfig.from_mapping({"host": "hmc.test", "user": "test"}),
         find_partition_by_name=AsyncMock(side_effect=[None, {"UUID": "new"}]),
     )
     monkeypatch.setattr(core, "resolve_system_uuid", AsyncMock(return_value="system"))
@@ -718,7 +725,8 @@ async def test_native_dispatch_failure_reports_unknown_without_retry(monkeypatch
     from hmcpctl.operations.lpar.creation import core
 
     hmc = SimpleNamespace(
-        config=object(), find_partition_by_name=AsyncMock(return_value=None)
+        config=HMCConfig.from_mapping({"host": "hmc.test", "user": "test"}),
+        find_partition_by_name=AsyncMock(return_value=None),
     )
     monkeypatch.setattr(core, "resolve_system_uuid", AsyncMock(return_value="system"))
     monkeypatch.setattr(core, "require_memory_within_system", AsyncMock())
@@ -860,7 +868,12 @@ async def test_combined_creation_and_vnic_capacity_rejects_before_create(
     monkeypatch.setattr(workflows, "_create_and_stamp_lpar", create)
     with pytest.raises(ValueError, match="120% requested"):
         await workflows.create_lpar(
-            SimpleNamespace(config=object()), "system", creation, collection
+            SimpleNamespace(
+                config=HMCConfig.from_mapping({"host": "hmc.test", "user": "test"})
+            ),
+            "system",
+            creation,
+            collection,
         )
     create.assert_not_awaited()
 

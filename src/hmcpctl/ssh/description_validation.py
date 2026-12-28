@@ -14,6 +14,11 @@ def validate_lpar_description(description: str) -> None:
             "description contains non-ASCII or non-printable characters; "
             "the HMC only accepts printable ASCII partition descriptions (HSCLC63B)"
         )
+    if len(description) > 128:
+        raise ValueError(
+            f"description is {len(description)} characters; maximum is 128. "
+            "Shorten the complete description, including ownership and caller metadata."
+        )
     for character, (name, reason) in RECORD_DELIMITERS.items():
         if character in description:
             raise ValueError(

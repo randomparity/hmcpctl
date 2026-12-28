@@ -24,7 +24,7 @@ description carries the ownership stamp followed by a second bracketed
 segment:
 
 ```
-[hmc-mcp owner:<agent_id> created:<YYYY-MM-DD>] [caller <token>]
+[hmcpctl owner:<agent_id> created:<YYYY-MM-DD>] [caller <token>]
 ```
 
 The token grammar is server-defined and enforced before any HMC round trip:
@@ -45,8 +45,15 @@ entry points validate first (fast local `ValueError`), and the shared creation
 path validates again *outside* the best-effort catch — a malformed token raises
 `ValueError` from `create_and_stamp_lpar` instead of being swallowed into a
 failed stamp that would discard the ADR 0011 ownership stamp along with the
-caller segment. The swallow inside `stamp_lpar_ownership` remains only as the
-existing defensive last resort for transport errors.
+caller segment. The shared description validator also caps the complete field at
+128 printable ASCII characters, including the ownership stamp, caller segment,
+separators and user text. Creation validates the actual stamp composition with the
+effective owner before submission under either stamp policy; provision validates
+it in request preflight before dry-run success or a new journal submission.
+Oversized fields raise `ValueError` with their size, limit and shortening advice,
+without echoing the field. Nothing is truncated. The catch inside
+`stamp_lpar_ownership` remains the defensive last resort for unexpected transport
+or composed-field validation failures after creation.
 
 ## Consequences
 
@@ -62,10 +69,12 @@ existing defensive last resort for transport errors.
   character, before name-uniqueness checks or any HMC call.
 - The caller token is advisory metadata, like the ownership stamp: nothing
   enforces its uniqueness or truthfulness, and it grants no authority.
-- Whether the HMC caps or silently truncates long descriptions is unverified;
-  `validate_lpar_description` bounds charset but not length. A truncating HMC
-  would silently drop tracking data while the stamp still reports success. The
-  64-character token cap bounds the added length; no length guard is added.
+- The HMC reported a 128-character maximum with HSCLC474 during #2633 at
+  `f333390c71894808c54da02a1cad25a39a13449a`. This observation motivates the
+  shared local bound; it does not qualify other firmware. Individually valid
+  64-character owner and caller components produce a 173-character stamp and are
+  refused together. A 19-character owner plus a 64-character caller fits exactly
+  128; a 20-character owner produces 129. Individual token rules are unchanged.
 - Adding a parameter to two public lifecycle tools triggers ADR 0016's rule
   that schema contract tests must be updated in the same change.
 - `hmc_deploy_partition_template` stamping (ADR 0014) does not carry a caller
