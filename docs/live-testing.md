@@ -25,7 +25,7 @@ is produced; #2643 owns the later manual release checklist and policy.
 1. Prepare a clean separate checkout at the full approved commit with `just setup`.
    Confirm that deployed checkout and its imported facade match that commit. Privately
    record the commit, existing profile, HMC endpoint and ports, system and VIOS names,
-   UUIDs and VIOS partition ID. Obtain explicit approval for those targets and the
+   UUIDs and approved resource scope. Obtain explicit approval for those targets and the
    facade inventory, native identity and `viosvrcmd`/`lsvg` reads below. The flag only
    acknowledges that prior approval. No CI or `just` recipe performs these reads.
 2. Privately review the existing profile's endpoint, credentials and trust settings.
@@ -51,12 +51,16 @@ is produced; #2643 owns the later manual release checklist and policy.
      --hmc-host <approved-profile-host> --approve-read
    ```
 
-   Native `lssyscfg` verifies system/VIOS UUIDs, role and matching partition ID before
-   `viosvrcmd` executes `lsvg` and `lsvg NAME`. The complete nonempty scoped group-name
+   Native `lssyscfg` verifies system/VIOS UUIDs, exact names, role and parent before
+   `viosvrcmd -p` addresses the explicit VIOS name for `lsvg` and `lsvg NAME`.
+   Facade inventory uses the verified VIOS and system UUIDs. No numeric conversion
+   is needed. The complete nonempty scoped group-name
    set and total/free capacities must match the facade; HMC Atom UUIDs are distinct
    from native VG identifiers. Native PP counts × PP MiB and facade GiB × 1024 are
-   compared exactly in MiB. Unknown units, missing/duplicate values,
-   diagnostics and observed disagreements fail. Sequential reads are not atomic;
+   compared exactly in MiB. Unknown units, missing/duplicate values and observed
+   disagreements fail, as do command errors, labeled stderr, malformed required
+   fields and facade free-space diagnostics. Unrelated detail stdout is not
+   interpreted. Sequential reads are not atomic;
    changes between samples can escape detection. Unsupported vocabulary fails closed.
 4. Retain required native/facade observation evidence, exact identities, authorization
    and safe result privately outside Git for independent review. The script emits

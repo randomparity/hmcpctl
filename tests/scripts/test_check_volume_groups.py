@@ -22,15 +22,14 @@ GROUP = "33333333-3333-3333-3333-333333333333"
 
 
 @pytest.fixture(
-    params=[("lab-alpha", "frame-a", "io-a", 3), ("lab-bravo", "frame b", "io-b", 7)]
+    params=[("lab-alpha", "frame-a", "io-a", 0), ("lab-bravo", "frame b", "io b", 4)]
 )
 def lab(request, monkeypatch):
     for name in list(os.environ):
         if name.upper().startswith("HMC_") or name.upper() in pilot.OVERRIDES:
             monkeypatch.delenv(name)
-    profile, system, vios, number = request.param
+    profile, system, vios, shift = request.param
     # The second lab has different resource UUIDs, not only different names.
-    shift = 0 if number == 3 else 4
     identities = [str(int(n[0]) + shift) + n[1:] for n in (SYSTEM, VIOS, GROUP)]
     system_id, vios_id, group_id = identities
     cfg = api.HMCConfig.from_mapping(
@@ -53,19 +52,7 @@ def lab(request, monkeypatch):
     constructor = MagicMock(return_value=client)
     monkeypatch.setattr(api, "HMCClient", constructor)
     snapshot = api.ResourceSnapshot(system_id, system, "operating", {})
-    partition = api.ResourceSnapshot(
-        vios_id,
-        vios,
-        "running",
-        {
-            "Resource": {
-                "PartitionID": str(number)
-                if number == 3
-                else {"@attrs": {"kb": "ROR"}, "text": str(number)}
-            }
-        },
-        system_id,
-    )
+    partition = api.ResourceSnapshot(vios_id, vios, "running", {}, system_id)
     monkeypatch.setattr(api, "get_system", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(
         api, "list_vios", AsyncMock(return_value=api.ResourceListing((partition,), ()))
@@ -74,7 +61,7 @@ def lab(request, monkeypatch):
     monkeypatch.setattr(api, "list_volume_groups", AsyncMock(return_value=(group,)))
     outputs = [
         f"{system_id},{system}\n",
-        f"{vios_id},{vios},{number},vioserver\n",
+        f"{vios_id},{vios},vioserver\n",
         "rootvg\n",
         (
             "VOLUME GROUP: rootvg  VG IDENTIFIER: synthetic\n"
@@ -111,11 +98,11 @@ def test_pass(lab, capsys):
     )
     constructor.assert_called_once_with(cfg)
     quoted = {"frame-a": "frame-a", "frame b": "'frame b'"}[args.system]
-    number = {"io-a": 3, "io-b": 7}[args.vios]
-    prefix = f"viosvrcmd -m {quoted} --id {number} -c "
+    quoted_vios = {"io-a": "io-a", "io b": "'io b'"}[args.vios]
+    prefix = f"viosvrcmd -m {quoted} -p {quoted_vios} -c "
     commands = [
         "lssyscfg -r sys -F uuid,name",
-        f"lssyscfg -r lpar -m {quoted} -F uuid,name,lpar_id,lpar_env",
+        f"lssyscfg -r lpar -m {quoted} -F uuid,name,lpar_env",
         prefix + "lsvg",
         prefix + "'lsvg rootvg'",
     ]
@@ -142,6 +129,11 @@ def test_uuid_shaped_vios_name_uses_verified_identity(lab):
     assert pilot.main(invocation(args)) == 0
     api.list_volume_groups.assert_awaited_once_with(
         constructor.return_value, row.uuid, system_name_or_uuid=row.system_uuid
+    )
+    quoted = {"frame-a": "frame-a", "frame b": "'frame b'"}[args.system]
+    assert (
+        native.await_args_list[2].args[1]
+        == f"viosvrcmd -m {quoted} -p {SYSTEM} -c lsvg"
     )
 
 
@@ -187,29 +179,7 @@ def test_preconditions(lab, problem):
     constructor.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "shape", ["attribute-only", "nested", "attrs-type", "text-type", "empty-attrs"]
-)
-def test_rest_partition_id_requires_real_scalar(lab, shape):
-    args, _, outputs, native, _ = lab
-    text = outputs[1].split(",")[2]
-    values = {
-        "attribute-only": {"text": text},
-        "nested": {"@attrs": {"kb": "ROR"}, "text": text, "Nested": text},
-        "attrs-type": {"@attrs": {"kb": None}, "text": text},
-        "text-type": {"@attrs": {"kb": "ROR"}, "text": {"Nested": text}},
-        "empty-attrs": {"@attrs": {}, "text": text},
-    }
-    listing = api.list_vios.return_value
-    row = dataclasses.replace(
-        listing.entries[0], raw={"Resource": {"PartitionID": values[shape]}}
-    )
-    api.list_vios.return_value = dataclasses.replace(listing, entries=(row,))
-    assert pilot.main(invocation(args)) == 1
-    native.assert_not_awaited()
-
-
-@pytest.mark.parametrize("column", [0, 1, 2, 3])
+@pytest.mark.parametrize("column", [0, 1, 2])
 def test_quoted_native_line_breaks_cannot_join_identity(lab, column):
     args, _, outputs, native, _ = lab
     row = outputs[1].strip().split(",")
@@ -227,13 +197,12 @@ def test_quoted_native_line_breaks_cannot_join_identity(lab, column):
         "system",
         "parent",
         "vios",
+        "vios-uuid-missing",
         "vios-duplicate",
         "unreadable",
-        "id-missing",
-        "id-swapped",
-        "id-duplicate",
         "role",
         "native-system",
+        "native-vios",
     ],
 )
 def test_wrong_targets_never_issue_vios_command(lab, problem):
@@ -242,11 +211,11 @@ def test_wrong_targets_never_issue_vios_command(lab, problem):
     row = listing.entries[0]
     if problem == "system":
         api.get_system.return_value = None
-    elif problem in {"parent", "vios", "id-missing"}:
+    elif problem in {"parent", "vios", "vios-uuid-missing"}:
         changes = {
             "parent": {"system_uuid": GROUP},
             "vios": {"name": "other"},
-            "id-missing": {"raw": {"Resource": {}}},
+            "vios-uuid-missing": {"uuid": None},
         }[problem]
         api.list_vios.return_value = dataclasses.replace(
             listing, entries=(dataclasses.replace(row, **changes),)
@@ -257,17 +226,15 @@ def test_wrong_targets_never_issue_vios_command(lab, problem):
         api.list_vios.return_value = dataclasses.replace(
             listing, unreadable_systems=("unreadable",)
         )
-    elif problem == "id-swapped":
-        outputs[1] = outputs[1].replace(",3,", ",4,").replace(",7,", ",8,")
-    elif problem == "id-duplicate":
-        outputs[1] += outputs[1].replace(args.vios, "other")
     elif problem == "role":
         outputs[1] = outputs[1].replace("vioserver", "aixlinux")
+    elif problem == "native-vios":
+        outputs[1] = outputs[1].replace(row.uuid, GROUP)
     else:
         outputs[0] = outputs[0].replace(api.get_system.return_value.uuid, GROUP)
     native.side_effect = outputs
     assert pilot.main(invocation(args)) == 1
-    assert all("viosvrcmd" not in call.args[1] for call in native.await_args_list)
+    assert all("viosvrcmd" not in item.args[1] for item in native.await_args_list)
 
 
 def test_native_system_mismatch_stops_before_partition_read(lab):
@@ -278,20 +245,22 @@ def test_native_system_mismatch_stops_before_partition_read(lab):
     assert native.await_count == 1
 
 
-@pytest.mark.parametrize("collision", ["leading-zero-id", "uuid-alias"])
-def test_native_identity_collisions_fail_before_vios(lab, collision):
+def test_native_duplicate_uuid_fails_before_vios(lab):
     args, _, outputs, native, _ = lab
     row = outputs[1].strip().split(",")
-    other = row.copy()
-    other[1] = "other"
-    if collision == "leading-zero-id":
-        other[0], other[2] = GROUP, "0" + row[2]
-    else:
-        other[0], other[2] = row[0].upper(), str(int(row[2]) + 1)
-    outputs[1] += ",".join(other) + "\n"
+    row[0], row[1] = row[0].upper(), "other"
+    outputs[1] += ",".join(row) + "\n"
     native.side_effect = outputs
     assert pilot.main(invocation(args)) == 1
-    assert all("viosvrcmd" not in call.args[1] for call in native.await_args_list)
+    assert all("viosvrcmd" not in item.args[1] for item in native.await_args_list)
+
+
+def test_equal_sized_different_group_names_fail_before_details(lab):
+    args, _, outputs, native, _ = lab
+    outputs[2] = "datavg\n"
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+    assert native.await_count == 3
 
 
 @pytest.mark.parametrize("problem", ["empty", "duplicate", "uuid-duplicate"])
@@ -437,10 +406,10 @@ def test_multiple_groups(lab):
     assert pilot.main(invocation(args)) == 0
 
     quoted = {"frame-a": "frame-a", "frame b": "'frame b'"}[args.system]
-    number = {"io-a": 3, "io-b": 7}[args.vios]
+    quoted_vios = {"io-a": "io-a", "io b": "'io b'"}[args.vios]
     assert [item.args[1] for item in native.await_args_list][-2:] == [
-        f"viosvrcmd -m {quoted} --id {number} -c 'lsvg rootvg'",
-        f"viosvrcmd -m {quoted} --id {number} -c 'lsvg datavg'",
+        f"viosvrcmd -m {quoted} -p {quoted_vios} -c 'lsvg rootvg'",
+        f"viosvrcmd -m {quoted} -p {quoted_vios} -c 'lsvg datavg'",
     ]
 
 

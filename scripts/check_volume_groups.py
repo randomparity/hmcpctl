@@ -11,7 +11,6 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Never
@@ -116,12 +115,6 @@ def selected(text: str, name: str, width: int) -> list[str]:
     keys = [resource_uuid_key(row[0]) for row in rows]
     if len(set(keys)) != len(keys):
         raise ValueError("Duplicate native UUID")
-    if width == 4:
-        identifiers = [row[2] for row in rows]
-        if any(not re.fullmatch(r"[1-9][0-9]*", value) for value in identifiers):
-            raise ValueError("Unreadable native partition ID")
-        if len(set(identifiers)) != len(identifiers):
-            raise ValueError("Duplicate native partition ID")
     return matches[0]
 
 
@@ -175,29 +168,6 @@ def capacity(value: float | None) -> float:
     return value * 1024
 
 
-def rest_partition_id(resource: object) -> str:
-    if not isinstance(resource, Mapping):
-        raise TypeError("Unreadable VIOS resource")
-    value = resource.get("PartitionID")
-    if isinstance(value, Mapping):
-        if set(value) != {"@attrs", "text"}:
-            raise ValueError("PartitionID is not an attributed scalar")
-        attributes = value["@attrs"]
-        if (
-            not isinstance(attributes, Mapping)
-            or not attributes
-            or any(
-                not isinstance(key, str) or not isinstance(item, str)
-                for key, item in attributes.items()
-            )
-        ):
-            raise ValueError("Unreadable PartitionID attributes")
-        value = value["text"]
-    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*", value):
-        raise ValueError("Unreadable REST partition ID")
-    return value
-
-
 async def target(
     hmc: api.HMCClient, args: argparse.Namespace, config: api.HMCConfig
 ) -> tuple[str, str, str]:
@@ -212,25 +182,18 @@ async def target(
     vios = matches[0]
     if vios.uuid is None or resource_uuid_key(vios.system_uuid) != system_key:
         raise ValueError("VIOS parent differs")
-    partition_id = rest_partition_id(vios.raw.get("Resource"))
     system_row = selected(
         await native(config, "lssyscfg -r sys -F uuid,name"), args.system, 2
     )
     if resource_uuid_key(system_row[0]) != system_key:
         raise ValueError("Independent system identity differs")
-    command = (
-        f"lssyscfg -r lpar -m {shlex.quote(args.system)} -F uuid,name,lpar_id,lpar_env"
-    )
-    row = selected(await native(config, command), args.vios, 4)
+    command = f"lssyscfg -r lpar -m {shlex.quote(args.system)} -F uuid,name,lpar_env"
+    row = selected(await native(config, command), args.vios, 3)
     if resource_uuid_key(row[0]) != resource_uuid_key(vios.uuid):
         raise ValueError("Independent identities differ")
-    if (
-        not re.fullmatch(r"[1-9][0-9]*", row[2])
-        or row[2] != partition_id
-        or row[3] != "vioserver"
-    ):
-        raise ValueError("Independent VIOS role or partition ID differs")
-    prefix = f"viosvrcmd -m {shlex.quote(args.system)} --id {row[2]} -c "
+    if row[2] != "vioserver":
+        raise ValueError("Independent VIOS role differs")
+    prefix = f"viosvrcmd -m {shlex.quote(args.system)} -p {shlex.quote(args.vios)} -c "
     return system.uuid, vios.uuid, prefix
 
 
