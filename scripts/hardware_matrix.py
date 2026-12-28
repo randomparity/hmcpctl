@@ -1816,7 +1816,8 @@ def generate_matrix(results: Path, root: Path) -> dict[str, Any]:
         except (OSError, ValueError) as exc:
             raise MatrixError(f"conflicting {run['group']} evidence") from exc
         require(
-            _applied_clients(document)
+            disks.storage_targets_match(document["config"], document["artifacts"], rows)
+            and _applied_clients(document)
             and run.get("partial") is False
             and run.get("tree_clean") is True
             and disks.route_complete(

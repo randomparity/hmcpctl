@@ -36,9 +36,9 @@ from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.documents.native_records import build_filter
 from hmcpctl.errors import HMCError
 
-from .. import network_mappings
+from .. import network_mappings, network_rest, network_target
 from ..observation import Assertion, CallFailure
-from ..results import field, same_resource
+from ..results import entries, field, same_resource
 from .lpar import _discover_system_uuid
 from .storage import (
     adapter_rows,
@@ -1031,6 +1031,108 @@ class _Attach(_Scenario):
         self.forget(self.name)
 
 
+def _target_read(rows: list[dict], tool: str) -> object:
+    (row,) = [
+        item
+        for item in rows
+        if item["subtask"] == 0 and item["tool"].partition(" ")[0] == tool
+    ]
+    if (
+        row["tool"] != f"{tool} (baseline)"
+        or row["status"] != "PASS"
+        or row["result"] != "observed"
+    ):
+        raise ValueError("Missing storage baseline read")
+    return row["data"]
+
+
+def _scoped(entry: object) -> bool:
+    if not isinstance(entry, dict) or "ManagedSystem" in entry:
+        return False
+    resource = entry.get("Resource")
+    return isinstance(resource, dict) and "ManagedSystem" not in resource
+
+
+def _group_names(groups: object) -> set[str]:
+    if not isinstance(groups, list):
+        raise TypeError("Missing volume group listing")
+    names = set()
+    for group in groups:
+        if not isinstance(group, dict) or group.keys() & {"Resource", "GroupName"}:
+            raise ValueError("Expected a projected volume group")
+        name = group.get("name")
+        if not isinstance(name, str) or not name.strip() or name in names:
+            raise ValueError("Missing or ambiguous volume group")
+        names.add(name)
+    return names
+
+
+def _selected_server(servers: dict[int, str], group: str, readings: object) -> int:
+    if len(servers) == 1 and readings == []:
+        return next(iter(servers))
+    if (
+        not isinstance(readings, list)
+        or len(readings) != len(servers)
+        or len(servers) < 2
+    ):
+        raise ValueError("Incomplete storage group evidence")
+    remaining = servers.copy()
+    holders = []
+    for read in readings:
+        number = field(read, "number")
+        if type(number) is not int or not same_resource(
+            remaining.pop(number, None), field(read, "vios")
+        ):
+            raise ValueError("Inconsistent storage group owner")
+        if group in _group_names(field(read, "groups")):
+            holders.append(number)
+    (selected,) = holders
+    return selected
+
+
+def storage_targets_match(config: dict, artifacts: dict, rows: list[dict]) -> bool:
+    """Replay the private ST0 proof before ST40 and before matrix projection."""
+    try:
+        name, client = config["system_name"], config["lp3_name"]
+        group = config["vdisk_volume_group_name"]
+        if not all(
+            isinstance(n, str) and LISTING_NAME.fullmatch(n)
+            for n in (name, client, group)
+        ):
+            return False
+        baseline = artifacts["lp3_baseline"]
+        managed = baseline["storage_system"]
+        if not _scoped(managed):
+            return False
+        system = artifacts["system_uuid"]
+        network_target.check_system(name, system, managed)
+        lpars = baseline["storage_lpars"]
+        vioses = _target_read(rows, "hmc_list_vios")
+        owners = network_rest.owners(name, system, client, lpars, vioses)
+        if not all(_scoped(row) for feed in (lpars, vioses) for row in entries(feed)):
+            return False
+        selected = _selected_server(owners.servers, group, baseline["storage_groups"])
+        return (
+            all(
+                _scoped(probe)
+                and field(field(probe, "Resource"), "PartitionName") == client
+                and same_resource(
+                    network_rest.client_identity(
+                        probe, name, system, client, str(owners.number)
+                    ),
+                    owners.client,
+                )
+                for probe in (_target_read(rows, "hmc_get_lpar"), baseline["lpars"])
+            )
+            and same_resource(owners.client, artifacts["lp3_uuid"])
+            and type(artifacts["vios_partition_id"]) is int
+            and artifacts["vios_partition_id"] == selected
+            and same_resource(owners.servers[selected], artifacts["vios_uuid"])
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 async def _preconditions(client: Client, state: RunState) -> int | None:
     """The VIOS partition id when ST40 may start; otherwise SKIP and None."""
     config = state.config
@@ -1070,6 +1172,11 @@ async def _preconditions(client: Client, state: RunState) -> int | None:
             "the system, test partition or volume group is not a plain name "
             "(letters, digits, '_', '.', '-')"
         )
+        return None
+    if state.group in ROUTES:
+        if storage_targets_match(vars(config), vars(artifacts), state.results):
+            return vios_id
+        skip("ST0 target proof failed. Check the system, VIOS and partition inventory.")
         return None
     await _discover_system_uuid(client, state)
     if not artifacts.system_uuid:

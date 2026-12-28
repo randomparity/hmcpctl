@@ -2335,7 +2335,9 @@ def _refuse_every_change(matrix, value, variable=()):
             matrix.validate_matrix(other)
 
 
-async def _storage_route_matrix(monkeypatch, matrix, root, group, check=None):
+async def _storage_route_matrix(
+    monkeypatch, matrix, root, group, check=None, *, multiple=False
+):
     """Run a route and return its matrix; *check* gets the files while it is patched."""
     import asyncio
 
@@ -2345,6 +2347,7 @@ async def _storage_route_matrix(monkeypatch, matrix, root, group, check=None):
     with monkeypatch.context() as patch:
         patch.setattr(matrix, "ROOT", root)
         hmc, path, run, recover = core_attempt(patch, root.parent, root, group)
+        hmc.second_vios = multiple
         before = hmc.snapshot()
         assert await asyncio.to_thread(run) == 0
         assert hmc.snapshot() == before
@@ -2399,6 +2402,63 @@ async def test_a_storage_route_matrix_is_exact(monkeypatch, candidate, group):
         await _reject_core_conflicts(matrix, root, path, recover)
 
     await _storage_route_matrix(monkeypatch, matrix, root, group, check)
+
+
+@pytest.mark.asyncio
+async def test_storage_targets_rechecked_before_projection(monkeypatch, candidate):
+    from test_live_storage_arm import LPAR_UUID, OTHER_CLIENT, VIOS
+
+    matrix = _matrix(monkeypatch)
+    root, _ = candidate
+
+    async def check(path, _recover, _hmc, value):
+        assert VIOS.lower() not in json.dumps(value).lower()
+        document = json.loads(path.read_text())
+        saved = document["artifacts"]
+        baseline = saved["lp3_baseline"]
+        vioses = next(
+            r for r in document["results"] if r["tool"] == "hmc_list_vios (baseline)"
+        )
+        vioses["data"]["entries"].reverse()
+        saved["vios_uuid"] = VIOS.lower()
+        path.write_text(json.dumps(document))
+        assert matrix.generate_matrix(path, root) == value
+
+        def refuse(record, key, replacement):
+            with monkeypatch.context() as patch:
+                patch.setitem(record, key, replacement)
+                path.write_text(json.dumps(document))
+                with pytest.raises(matrix.MatrixError, match="incomplete storage-core"):
+                    matrix.generate_matrix(path, root)
+
+        refuse(saved, "system_uuid", OTHER_CLIENT)
+        refuse(saved, "vios_partition_id", True)
+        refuse(saved, "vios_uuid", OTHER_CLIENT)
+        refuse(saved, "lp3_uuid", VIOS)
+        refuse(baseline, "lpars", {"UUID": LPAR_UUID, "uuid": VIOS})
+        refuse(document, "results", [r for r in document["results"] if r is not vioses])
+        refuse(vioses["data"]["entries"][0], "ManagedSystem", {"UUID": OTHER_CLIENT})
+        assert "unrelated partition details" not in path.read_text()
+        refuse(baseline, "storage_lpars", None)
+        refuse(baseline, "storage_system", None)
+        refuse(baseline["storage_system"]["Resource"], "SystemName", "another-system")
+        refuse(vioses, "tool", "hmc_list_vios (unrelated)")
+        refuse(document, "results", [vioses, *document["results"]])
+        readings = baseline["storage_groups"]
+        assert len(readings) == 2
+        refuse(baseline, "storage_groups", readings[1:])
+        refuse(readings[0], "vios", VIOS)
+        refuse(readings[0], "groups", readings[1]["groups"])
+        refuse(readings[0], "groups", None)
+        refuse(readings[0], "groups", [{"name": ""}])
+        refuse(readings[0], "groups", [{"name": "rootvg"}] * 2)
+        refuse(readings[0], "groups", [{"name": "rootvg", "GroupName": "unexpected"}])
+        refuse(readings[1], "groups", [])
+        path.write_text(json.dumps(document))
+
+    await _storage_route_matrix(
+        monkeypatch, matrix, root, "storage-core", check, multiple=True
+    )
 
 
 @pytest.mark.asyncio

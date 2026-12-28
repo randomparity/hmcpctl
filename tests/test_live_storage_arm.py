@@ -71,6 +71,17 @@ def _attach_reply(create: str, storage: str, **other: Any) -> dict[str, Any]:
     }
 
 
+def _partition(uuid, name, number):
+    return {
+        "UUID": uuid,
+        "Resource": {
+            "PartitionID": str(number),
+            "PartitionName": name,
+            "ManagedSystemUUID": SYSTEM_UUID,
+        },
+    }
+
+
 @dataclass
 class FakeHMC:
     """A VIOS holding the operator's volume and mapping; knobs inject behaviour."""
@@ -89,7 +100,11 @@ class FakeHMC:
     lose_cleanup_reply: bool = False
     vios_groups: str | None = None
     vg_uuid: str = CONFIGURED_VG
-    system_reply: tuple[str, Any] = ("PASS", {"UUID": SYSTEM_UUID})
+    system_reply: tuple[str, Any] = (
+        "PASS",
+        {"UUID": SYSTEM_UUID, "Resource": {"SystemName": SYSTEM}},
+    )
+    second_vios: bool = False
     read_error: Exception | None = None
     unlisted: set[str | None] = field(default_factory=set)
     clusters: list[dict[str, Any]] = field(default_factory=list)
@@ -230,12 +245,25 @@ class FakeHMC:
     async def call(self, _client, tool: str, **kwargs: Any) -> tuple[str, Any]:
         self.calls.append((tool, kwargs))
         if tool == "hmc_list_vios":
-            return "PASS", [{"UUID": VIOS, "Resource": {"PartitionID": str(VIOS_ID)}}]
+            servers = [_partition(VIOS, "vios-A", VIOS_ID)]
+            if self.second_vios:
+                servers.insert(0, _partition(OTHER_CLIENT, "vios-B", 2))
+            return "PASS", {"entries": servers, "unreadable_systems": []}
         if tool == "hmc_get_lpar":
-            return "PASS", {"uuid": LPAR_UUID}
+            return "PASS", _partition(LPAR_UUID, LPAR, 3)
+        if tool == "hmc_list_lpars":
+            assert kwargs == {"system_name_or_uuid": SYSTEM}
+            entry = _partition(LPAR_UUID.lower(), LPAR, 3)
+            entry["Resource"]["Description"] = "unrelated partition details"
+            return "PASS", {
+                "entries": [entry],
+                "unreadable_systems": [],
+            }
         if tool == "hmc_get_system":
             return self.system_reply
         if tool == "hmc_list_volume_groups":
+            if kwargs["vios_name_or_uuid"] == OTHER_CLIENT:
+                return "PASS", [{"name": "rootvg", "uuid": ROOTVG}]
             return "PASS", [
                 {"uuid": ROOTVG, "name": "rootvg", "free_space_gib": 100},
                 {
@@ -1909,6 +1937,61 @@ async def test_mapped_guard_needs_refusal_and_preserved_disk(arm, refused):
     assert guard["status"] == ("PASS" if refused else "FAIL")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault",
+    ["probe", "system", "parent", "fleet", "number", "absent", "incomplete", "holders"],
+)
+async def test_storage_targets_refuse_before_writing(arm, monkeypatch, fault):
+    from resource_uuid_cases import MIXED
+
+    state, hmc = arm
+    state.group = "storage-core"
+    hmc.second_vios = True
+
+    def change(tool, data):
+        if tool == "hmc_get_lpar" and fault == "probe":
+            data["uuid"], data["UUID"] = data["UUID"], MIXED
+        if tool == "hmc_get_system" and fault == "system":
+            return data | {"uuid": MIXED}
+        if tool == "hmc_list_lpars" and fault == "absent":
+            data["entries"].clear()
+        if tool == "hmc_list_vios":
+            other, ours = data["entries"]
+            if fault == "fleet":
+                ours["ManagedSystem"] = {"UUID": MIXED, "SystemName": "other"}
+            if fault == "parent":
+                ours["Resource"]["ManagedSystemUUID"] = MIXED
+            if fault == "number":
+                other["Resource"]["PartitionID"] = str(VIOS_ID)
+            if fault == "incomplete":
+                data.pop("unreadable_systems")
+        if tool == "hmc_list_volume_groups" and fault == "holders":
+            return [{"name": hmc.configured_name, "uuid": CONFIGURED_VG}]
+        return data
+
+    _change_replies(monkeypatch, hmc, change)
+    await _run(state, 0, 3, 40)
+    assert not _mutations(hmc)
+    assert state.results[-1]["status"] == "SKIP"
+
+
+@pytest.mark.parametrize("tool", ["hmc_get_system", "hmc_list_lpars"])
+def test_storage_targets_interrupted(tmp_path, monkeypatch, tool):
+    hmc, result, run, _ = core_attempt(monkeypatch, tmp_path, None)
+
+    def interrupt(*args):
+        raise RuntimeError("interrupted target read")
+
+    _after_call(monkeypatch, hmc, (tool, 1), interrupt)
+    with pytest.raises(RuntimeError, match="interrupted target read"):
+        run()
+    assert not _mutations(hmc)
+    saved = json.loads(result.read_text())
+    assert saved["run"]["partial"]
+    assert st42_history.kind(result, saved) == "other"
+
+
 def core_attempt(monkeypatch, directory, candidate, group="storage-core"):
     """Run the named wrapper with real disk scenarios and synthetic external calls."""
     import live_storage
@@ -2072,6 +2155,10 @@ def two_cycle_attempt(monkeypatch, directory, candidate):
     monkeypatch.setitem(runner.SUBTASKS, 40, both)
     # Its rows are not this version's, so the run itself reports a failure.
     assert run() == 1
+    document = json.loads(result.read_text())
+    for key in ("storage_groups", "storage_system", "storage_lpars"):
+        document["artifacts"]["lp3_baseline"].pop(key, None)
+    result.write_text(json.dumps(document))
     return hmc, result, recover
 
 
@@ -2277,6 +2364,10 @@ def test_two_cycle_core_files_stay_readable(tmp_path, monkeypatch):
     assert st42_history.kind(path, saved) == "other"
     assert recover() == 0
     assert not _mutations(hmc)
+
+    foreign = dict(rows[0], tool="hmc_list_lpars (confirm deleted)")
+    with pytest.raises(ValueError, match="Conflicting"):
+        st42_history.kind(path, saved | {"results": [foreign, *rows[1:]]})
 
     # What the check refused before #2603 stays refused.
     first = [row["tool"] for row in rows].index("hmc_create_virtual_disk") + 1
