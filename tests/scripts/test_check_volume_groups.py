@@ -109,8 +109,23 @@ def test_pass(lab, capsys):
         assert call.kwargs == {"include_stderr": True, "max_output_bytes": 1048576}
     api.list_volume_groups.assert_awaited_once_with(
         constructor.return_value,
-        args.vios,
+        api.list_vios.return_value.entries[0].uuid,
         system_name_or_uuid=api.get_system.return_value.uuid,
+    )
+
+
+def test_uuid_shaped_vios_name_uses_verified_identity(lab):
+    args, _, outputs, native, constructor = lab
+    old = args.vios
+    args.vios = SYSTEM
+    listing = api.list_vios.return_value
+    row = dataclasses.replace(listing.entries[0], name=args.vios)
+    api.list_vios.return_value = dataclasses.replace(listing, entries=(row,))
+    outputs[1] = outputs[1].replace(old, args.vios)
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 0
+    api.list_volume_groups.assert_awaited_once_with(
+        constructor.return_value, row.uuid, system_name_or_uuid=row.system_uuid
     )
 
 

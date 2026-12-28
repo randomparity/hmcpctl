@@ -149,7 +149,7 @@ def capacity(value: float | None) -> float:
 
 async def target(
     hmc: api.HMCClient, args: argparse.Namespace, config: api.HMCConfig
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     system = await api.get_system(hmc, args.system)
     if system is None or system.name != args.system or system.uuid is None:
         raise ValueError("System not found")
@@ -159,7 +159,7 @@ async def target(
     if listing.unreadable_systems or len(matches) != 1:
         raise ValueError("VIOS inventory incomplete or ambiguous")
     vios = matches[0]
-    if resource_uuid_key(vios.system_uuid) != system_key:
+    if vios.uuid is None or resource_uuid_key(vios.system_uuid) != system_key:
         raise ValueError("VIOS parent differs")
     system_row = selected(
         await native(config, "lssyscfg -r sys -F uuid,name"), args.system, 2
@@ -183,12 +183,12 @@ async def target(
     ):
         raise ValueError("Independent VIOS role or partition ID differs")
     prefix = f"viosvrcmd -m {shlex.quote(args.system)} --id {row[2]} -c "
-    return system.uuid, prefix
+    return system.uuid, vios.uuid, prefix
 
 
 async def check(args: argparse.Namespace, config: api.HMCConfig) -> None:
     async with api.HMCClient(config) as hmc:
-        system, prefix = await target(hmc, args, config)
+        system, vios, prefix = await target(hmc, args, config)
         names = (await native(config, prefix + "lsvg")).split()
         if (
             not names
@@ -196,9 +196,7 @@ async def check(args: argparse.Namespace, config: api.HMCConfig) -> None:
             or any(not re.fullmatch(VG_NAME, name) for name in names)
         ):
             raise ValueError("Native group inventory incomplete or ambiguous")
-        groups = await api.list_volume_groups(
-            hmc, args.vios, system_name_or_uuid=system
-        )
+        groups = await api.list_volume_groups(hmc, vios, system_name_or_uuid=system)
         if len(groups) != len(names) or {group.name for group in groups} != set(names):
             raise ValueError("Group inventories differ")
         if len({resource_uuid_key(group.uuid) for group in groups}) != len(groups):
