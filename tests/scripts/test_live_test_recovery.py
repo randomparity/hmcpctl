@@ -415,16 +415,17 @@ async def test_this_runs_marker_in_a_stamp_this_checkout_cannot_read_is_not_clea
 @pytest.mark.asyncio
 async def test_a_stranded_slot_is_reported():
     responses = _responses(
+        hmc_get_lpar_description=_stamped(_MARKER),
         hmc_list_dedicated_pcie_slots={
             "items": [{"drc_index": _DRC, "owner_lpar": _LPAR}]
-        }
+        },
     )
 
     findings = await pcie_recovery.check(_caller(responses), _INPUTS)
 
-    assert [f.what for f in findings] == ["stranded slot"]
-    assert _DRC in findings[0].detail
-    assert "io_slots-" in findings[0].remedy
+    assert [f.what for f in findings] == ["surviving partition", "stranded slot"]
+    assert _DRC in findings[1].detail
+    assert "io_slots-" in findings[1].remedy
 
 
 @pytest.mark.asyncio
@@ -951,8 +952,12 @@ def test_pcie_no_marked_probe_is_clean(recover_pcie, probe):
     assert "CLEAN" in report and _PROBE not in report
 
 
-def test_pcie_slot_owner_name_does_not_authorize_probe_cleanup(recover_pcie):
-    code, report = recover_pcie(probe=_stamped("pcie-feedface"), owner=_PROBE)
+@pytest.mark.parametrize("owner", [_LPAR, _PROBE])
+@pytest.mark.parametrize("description", [_NOT_FOUND, _stamped("pcie-feedface")])
+def test_pcie_slot_owner_name_does_not_authorize_cleanup(
+    recover_pcie, owner, description
+):
+    code, report = recover_pcie(main=description, probe=description, owner=owner)
     assert code == 1
     assert "stranded slot" in report and _DRC in report
     assert "the run left it assigned" not in report

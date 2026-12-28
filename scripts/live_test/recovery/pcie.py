@@ -347,7 +347,7 @@ def _slot_removal(inputs: RecoveryInputs, owner: str) -> str:
 
 
 def _stranded_slot(
-    slots: list[dict[str, Any]], inputs: RecoveryInputs
+    slots: list[dict[str, Any]], inputs: RecoveryInputs, *, main_marked: bool
 ) -> Finding | None:
     """Whether the dedicated slot is still owned rather than back in the pool."""
     if inputs.drc_index is None:
@@ -364,6 +364,7 @@ def _stranded_slot(
             f"by {owner}",
             "verify the owner by hand. A matching name alone does not prove ownership"
             if owner == probe_lpar_name(inputs.fixture_lpar)
+            or (owner == inputs.fixture_lpar and not main_marked)
             else _slot_removal(inputs, owner),
         )
     return None
@@ -413,17 +414,21 @@ async def _profile_drift(call, inputs: RecoveryInputs) -> Finding | None:
 async def check(call, inputs: RecoveryInputs) -> list[Finding]:
     """Every stranded condition, in the order an operator should clear them."""
     slots = await _read_slots(call, inputs)
-    stranded = _stranded_slot(slots, inputs)
-    findings = [stranded] if stranded else []
+    findings = []
     unread = []
+    main_marked = False
     try:
-        if await _marked_partition(call, inputs):
-            findings.insert(0, await _partition_finding(call, inputs, probe=False))
+        main_marked = await _marked_partition(call, inputs)
+        if main_marked:
+            findings.append(await _partition_finding(call, inputs, probe=False))
             if drift := await _profile_drift(call, inputs):
                 findings.append(drift)
     except StateUnreadable as error:
         findings.extend(error.findings)
         unread.append(str(error))
+
+    if stranded := _stranded_slot(slots, inputs, main_marked=main_marked):
+        findings.insert(1, stranded)
 
     probe = replace(inputs, fixture_lpar=probe_lpar_name(inputs.fixture_lpar))
     try:

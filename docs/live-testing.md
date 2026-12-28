@@ -2361,7 +2361,10 @@ If necessary, shut it down and wait for Not Activated. Remove the slot from
 the profile if listed, confirm its removal, then delete the probe. If a read
 fails, check by hand before acting on the findings that recovery could confirm.
 
-Run the check from the run's tested commit. A partition that carries your marker
+Run the check from the run's tested commit. If that checkout only checks the
+main partition, its CLEAN report cannot rule out a retained probe. For an
+earlier dedicated run, also check the derived probe name, marker, state and
+profile by hand before treating the run as clean. A partition that carries your marker
 in an ownership stamp this checkout cannot parse, such as one written before the
 `hmcpctl` rename, exits 2 rather than being reported clean.
 
