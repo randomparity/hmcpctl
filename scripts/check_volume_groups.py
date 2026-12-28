@@ -45,6 +45,8 @@ class SafeParser(argparse.ArgumentParser):
 
 def tested_commit() -> str:
     """Require a clean checkout and its installed facade before attributing reads."""
+    if any(name.upper().startswith("GIT_") for name in os.environ):
+        raise Precondition("Remove Git environment overrides before attribution")
     if Path(api.__file__).resolve() != ROOT / "src/hmcpctl/api.py":
         raise Precondition("Install this checkout with just setup")
     status = subprocess.run(

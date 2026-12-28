@@ -354,7 +354,34 @@ def test_multiple_groups(lab):
     assert pilot.main(invocation(args)) == 0
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG_COUNT",
+    ],
+)
+def test_git_selection_overrides_fail_before_git(monkeypatch, name):
+    git = MagicMock(
+        side_effect=[
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 0, SHA, ""),
+        ]
+    )
+    monkeypatch.setattr(pilot.subprocess, "run", git)
+    monkeypatch.setenv(name, "private-other-checkout")
+    with pytest.raises(pilot.Precondition):
+        pilot.tested_commit()
+    git.assert_not_called()
+
+
 def test_clean_commit_and_import_attribution(monkeypatch):
+    for name in list(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name)
     monkeypatch.setattr(
         pilot.subprocess,
         "run",
