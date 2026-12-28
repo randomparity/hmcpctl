@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -17,12 +17,12 @@ from hmcpctl import api
 
 SHA = "a" * 40
 SYSTEM = "11111111-1111-1111-1111-111111111111"
-VIOS = "22222222-2222-2222-2222-222222222222"
+VIOS = "2222222a-2222-2222-2222-222222222222"
 GROUP = "33333333-3333-3333-3333-333333333333"
 
 
 @pytest.fixture(
-    params=[("lab-alpha", "frame-a", "io-a", 3), ("lab-bravo", "frame-b", "io-b", 7)]
+    params=[("lab-alpha", "frame-a", "io-a", 3), ("lab-bravo", "frame b", "io-b", 7)]
 )
 def lab(request, monkeypatch):
     for name in list(os.environ):
@@ -104,9 +104,19 @@ def test_pass(lab, capsys):
         == f"storage.list_volume_groups commit={SHA} PASS cleanup=not-needed\n"
     )
     constructor.assert_called_once_with(cfg)
-    assert native.await_count == 4
-    for call in native.await_args_list:
-        assert call.kwargs == {"include_stderr": True, "max_output_bytes": 1048576}
+    quoted = {"frame-a": "frame-a", "frame b": "'frame b'"}[args.system]
+    number = {"io-a": 3, "io-b": 7}[args.vios]
+    prefix = f"viosvrcmd -m {quoted} --id {number} -c "
+    commands = [
+        "lssyscfg -r sys -F uuid,name",
+        f"lssyscfg -r lpar -m {quoted} -F uuid,name,lpar_id,lpar_env",
+        prefix + "lsvg",
+        prefix + "'lsvg rootvg'",
+    ]
+    assert native.await_args_list == [
+        call(cfg, command, include_stderr=True, max_output_bytes=1048576)
+        for command in commands
+    ]
     api.list_volume_groups.assert_awaited_once_with(
         constructor.return_value,
         api.list_vios.return_value.entries[0].uuid,
@@ -236,53 +246,56 @@ def test_native_identity_collisions_fail_before_vios(lab, collision):
     assert all("viosvrcmd" not in call.args[1] for call in native.await_args_list)
 
 
-@pytest.mark.parametrize(
-    "problem",
-    [
-        "empty",
-        "duplicate",
-        "uuid-duplicate",
-        "missing",
-        "negative",
-        "nonfinite",
-        "free-high",
-        "mismatch",
-        "native-duplicate",
-        "native-empty",
-        "units",
-        "field-duplicate",
-        "unreadable",
-        "stderr",
-    ],
-)
-def test_bad_inventory(lab, problem, capsys):
+@pytest.mark.parametrize("problem", ["empty", "duplicate", "uuid-duplicate"])
+def test_incomplete_or_duplicate_groups(lab, problem):
     args, _, outputs, native, _ = lab
     group = api.list_volume_groups.return_value[0]
     if problem == "empty":
         api.list_volume_groups.return_value = ()
-    elif problem in {"duplicate", "uuid-duplicate"}:
-        if problem == "uuid-duplicate":
-            outputs[2] = "rootvg datavg\n"
+    else:
+        name = group.name if problem == "duplicate" else "datavg"
         api.list_volume_groups.return_value = (
             group,
-            dataclasses.replace(
-                group, name=group.name if problem == "duplicate" else "datavg"
-            ),
+            dataclasses.replace(group, name=name),
         )
-    elif problem in {"missing", "negative", "nonfinite", "free-high", "mismatch"}:
-        field, value = {
-            "missing": ("capacity_gib", None),
-            "negative": ("free_space_gib", -1),
-            "nonfinite": ("capacity_gib", float("nan")),
-            "free-high": ("free_space_gib", 900),
-            "mismatch": ("free_space_gib", 448),
-        }[problem]
-        api.list_volume_groups.return_value = (
-            dataclasses.replace(group, **{field: value}),
-        )
-    elif problem == "native-duplicate":
+        if problem == "uuid-duplicate":
+            outputs[2] = "rootvg datavg\n"
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("capacity_gib", None),
+        ("free_space_gib", None),
+        ("free_space_gib", -1),
+        ("capacity_gib", float("nan")),
+        ("capacity_gib", float("inf")),
+        ("capacity_gib", True),
+        ("free_space_gib", 900),
+        ("free_space_gib", 448),
+        ("free_space_diagnostic", "unreadable"),
+    ],
+)
+def test_bad_facade_capacity(lab, field, value):
+    args, _, _, _, _ = lab
+    group = api.list_volume_groups.return_value[0]
+    api.list_volume_groups.return_value = (
+        dataclasses.replace(group, **{field: value}),
+    )
+    assert pilot.main(invocation(args)) == 1
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["duplicate", "empty", "units", "field-duplicate", "unreadable", "stderr"],
+)
+def test_bad_native_inventory(lab, problem, capsys):
+    args, _, outputs, native, _ = lab
+    if problem == "duplicate":
         outputs[2] += outputs[2]
-    elif problem == "native-empty":
+    elif problem == "empty":
         outputs[2] = ""
     elif problem == "units":
         outputs[3] = outputs[3].replace("megabyte(s)", "gigabyte(s)")
@@ -371,6 +384,13 @@ def test_multiple_groups(lab):
     outputs.append(outputs[3].replace("rootvg", "datavg"))
     native.side_effect = outputs
     assert pilot.main(invocation(args)) == 0
+
+    quoted = {"frame-a": "frame-a", "frame b": "'frame b'"}[args.system]
+    number = {"io-a": 3, "io-b": 7}[args.vios]
+    assert [item.args[1] for item in native.await_args_list][-2:] == [
+        f"viosvrcmd -m {quoted} --id {number} -c 'lsvg rootvg'",
+        f"viosvrcmd -m {quoted} --id {number} -c 'lsvg datavg'",
+    ]
 
 
 @pytest.mark.parametrize(
