@@ -21,7 +21,7 @@ import check_lpar_description as pilot
 
 from hmcpctl import api
 
-SHA = "a" * 40
+SHA = "0123456789abcdef0123456789abcdef01234567"  # pragma: allowlist secret - synthetic SHA
 REAL_COMMIT = pilot.tested_commit
 REAL_CLIENT = api.HMCClient
 
@@ -157,7 +157,7 @@ def test_complete_round_trip_and_exact_selectors(lab, capsys, uppercase):
         call(
             lab.client,
             lab.args.lpar_uuid,
-            "hmcpctl description pilot " + SHA,
+            "hmcpctl description pilot " + SHA[:12],
             system_name_or_uuid=lab.args.system_uuid,
             ownership_override=False,
         ),
@@ -311,10 +311,12 @@ def test_postwrite_verification_failure_cannot_be_erased(lab, capsys, fault):
                 api.get_lpar_description.return_value = api.LparDescription("different")
             else:
                 lab.remote.current = lab.remote.current.replace(
-                    "private-caller" if fault == "caller" else SHA, "changed"
+                    "private-caller" if fault == "caller" else SHA[:12], "changed"
                 )
         if number == 4:
-            lab.remote.current = lab.remote.prefix + " hmcpctl description pilot " + SHA
+            lab.remote.current = (
+                lab.remote.prefix + " hmcpctl description pilot " + SHA[:12]
+            )
 
     lab.remote.hook = change
     result(lab, capsys, 1, "FAIL", "unresolved")
@@ -456,17 +458,75 @@ def test_vios_is_not_scratch_guest(lab, capsys):
 @pytest.mark.parametrize("token", ["x" * 65, r"caller\token"])
 def test_invalid_existing_caller_stops_before_write(lab, capsys, token):
     lab.remote.prefix = lab.remote.prefix.replace("private-caller", token)
-    lab.remote.current = lab.remote.prefix + " original"
+    lab.remote.current = lab.remote.prefix
+    with pytest.raises(ValueError):
+        pilot.prefix(lab.remote.current, lab.config.agent_id)
     result(lab, capsys, 1, "FAIL", "not-needed")
     api.set_lpar_ownership_description.assert_not_called()
 
 
-def test_valid_boundary_caller_and_literal_stderr_text(lab, capsys):
+def test_valid_boundary_caller_still_refuses_oversized_field(lab, capsys):
     lab.remote.prefix = lab.remote.prefix.replace("private-caller", "x" * 64)
+    lab.remote.current = lab.remote.prefix
+    assert pilot.prefix(lab.remote.current, lab.config.agent_id) == lab.remote.prefix
+    result(lab, capsys, 1, "FAIL", "not-needed")
+    api.set_lpar_ownership_description.assert_not_called()
+
+
+def test_literal_stderr_text_round_trip(lab, capsys):
     lab.remote.current = lab.remote.prefix + " literal [stderr] data"
     original = lab.remote.current
     result(lab, capsys, 0, "PASS", "restored")
     assert lab.remote.current == original
+
+
+@pytest.mark.parametrize(
+    ("prefix_length", "original_length", "temporary_length", "allowed"),
+    [
+        (88, 104, 127, True),
+        (89, 128, 128, True),
+        (65, 129, 104, False),
+        (90, 128, 129, False),
+    ],
+)
+def test_complete_field_limits(
+    lab, capsys, *, prefix_length, original_length, temporary_length, allowed
+):
+    caller_length = len("private-caller") + prefix_length - len(lab.remote.prefix)
+    lab.remote.prefix = lab.remote.prefix.replace("private-caller", "x" * caller_length)
+    original = lab.remote.prefix + " " * (original_length - prefix_length)
+    lab.remote.current = original
+    temporary = lab.remote.prefix + " hmcpctl description pilot " + SHA[:12]
+    assert len(lab.remote.prefix) == prefix_length
+    assert len(original) == original_length
+    assert len(temporary) == temporary_length
+    result(
+        lab,
+        capsys,
+        0 if allowed else 1,
+        "PASS" if allowed else "FAIL",
+        "restored" if allowed else "not-needed",
+    )
+    assert lab.remote.current == original
+    if allowed:
+        assert api.set_lpar_ownership_description.await_args_list == [
+            call(
+                lab.client,
+                lab.args.lpar_uuid,
+                "hmcpctl description pilot " + SHA[:12],
+                system_name_or_uuid=lab.args.system_uuid,
+                ownership_override=False,
+            ),
+            call(
+                lab.client,
+                lab.args.lpar_uuid,
+                original,
+                system_name_or_uuid=lab.args.system_uuid,
+                ownership_override=False,
+            ),
+        ]
+    else:
+        api.set_lpar_ownership_description.assert_not_called()
 
 
 @pytest.mark.parametrize("body_failure", [False, True])

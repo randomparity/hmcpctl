@@ -42,8 +42,12 @@ Require printable ASCII accepted by the existing description write validator, on
 leading ownership stamp matching the profile's effective agent, and at most one
 well-formed immediately following caller segment. Preserve that exact prefix.
 Reject a previous pilot marker anywhere in the baseline. The temporary plain text
-is `hmcpctl description pilot FULL_SHA`; its expected entire field is the prefix,
-one space and that text. The operator pre-records that complete value. Repeat the
+is `hmcpctl description pilot ` followed by the first 12 hexadecimal digits of the
+full tested commit; its expected entire field is the unchanged prefix, one space
+and that text. Before the first write, reject an entire original or composed
+temporary field longer than 128 ASCII characters with cleanup=not-needed. Never
+truncate or normalize the original, prefix, caller or whitespace. Results and
+private records retain the full commit. The operator pre-records that complete value. Repeat the
 identity/field observation immediately before writing and require the same original.
 
 Set only the plain text through the facade without override. Check returned full
@@ -92,3 +96,32 @@ Required final checks are `just verify`, then `uv run --no-sync prek run --all-f
 and hosted CI. Python >=3.11; existing locked dependencies, profile and transports only.
 Separate security review is unavailable under the recorded operator exception;
 security: needs-attention, no separate scan/verdict/artifact. Remaining reviews apply.
+
+
+## Pilot field-limit repair (#2646)
+
+The [repair scope](https://github.com/randomparity/hmcpctl/issues/2646#issuecomment-8164114359)
+and operator approval supersede only the former full-SHA temporary payload. HMC
+HSCLC474 rejected an oversized temporary field at
+`f333390c71894808c54da02a1cad25a39a13449a`; the original was independently
+confirmed intact. Keep the existing pilot flow and ownership helper unchanged:
+compose the shorter marker in `check`, then check both complete field lengths
+before changing cleanup state or dispatching a write. No owner transition is needed.
+
+The selected local repair preserves all owner/caller bytes and exact restoration.
+Keeping the full SHA would continue exceeding the observed limit; shortening any
+other field would violate the approved preservation requirement. No new public
+interface, dependency, ADR, runner, recovery procedure or release evidence follows.
+The 12-digit marker is attribution text, not a unique run identifier; exclusive
+access and the existing prior-marker guard remain required.
+
+Validation adds both-lab synthetic tests with a nonuniform 40-digit SHA: an
+88-character prefix plus the separating space and 38-character payload totals 127;
+independent original and temporary field boundaries accept 128 and reject 129
+without writes. Boundary originals preserve trailing spaces. A valid 64-character
+caller still passes grammar validation but may make the composed field too long;
+literal `[stderr]` text remains acceptable while actual native stderr is rejected.
+Keep existing drift, lost-reply and restoration tests. Remove the 12-digit slice
+and each length comparison in turn to prove the new tests fail, then restore.
+The procedure specifies the same composition and preflight limits. Human prose
+gets consistency/link review, not string-snapshot tests. No hardware runs here.
