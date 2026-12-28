@@ -229,36 +229,44 @@ async def restore(
 async def check(
     args: argparse.Namespace, config: api.HMCConfig, commit: str, status: Status
 ) -> None:
-    async with api.HMCClient(config) as hmc:
-        original = await observe(hmc, args, config)
-        if MARKER in original:
-            raise ValueError("Resolve the earlier pilot before another attempt")
-        temporary_text = MARKER + commit
-        temporary = (
-            prefix(original, config.agent_id or "hmcpctl") + " " + temporary_text
-        )
-        if await observe(hmc, args, config) != original:
-            raise ValueError("Original description drifted before dispatch")
-        status.cleanup = "unresolved"
-        try:
-            written = await api.set_lpar_ownership_description(
-                hmc,
-                args.lpar_uuid,
-                temporary_text,
-                system_name_or_uuid=args.system_uuid,
-                ownership_override=False,
+    try:
+        async with api.HMCClient(config) as hmc:
+            original = await observe(hmc, args, config)
+            if MARKER in original:
+                raise ValueError("Resolve the earlier pilot before another attempt")
+            temporary_text = MARKER + commit
+            temporary = (
+                prefix(original, config.agent_id or "hmcpctl") + " " + temporary_text
             )
-        except (Exception, asyncio.CancelledError, KeyboardInterrupt) as error:
-            status.interrupted = isinstance(
-                error, (asyncio.CancelledError, KeyboardInterrupt)
-            )
+            if await observe(hmc, args, config) != original:
+                raise ValueError("Original description drifted before dispatch")
+            status.cleanup = "unresolved"
+            try:
+                written = await api.set_lpar_ownership_description(
+                    hmc,
+                    args.lpar_uuid,
+                    temporary_text,
+                    system_name_or_uuid=args.system_uuid,
+                    ownership_override=False,
+                )
+            except (Exception, asyncio.CancelledError, KeyboardInterrupt) as error:
+                status.interrupted = isinstance(
+                    error, (asyncio.CancelledError, KeyboardInterrupt)
+                )
+                await restore(hmc, args, config, original, status, temporary=temporary)
+                raise
+            if (
+                written.value != temporary
+                or await observe(hmc, args, config) != temporary
+            ):
+                raise ValueError(
+                    "Temporary field verification failed; stop without another write"
+                )
             await restore(hmc, args, config, original, status, temporary=temporary)
-            raise
-        if written.value != temporary or await observe(hmc, args, config) != temporary:
-            raise ValueError(
-                "Temporary field verification failed; stop without another write"
-            )
-        await restore(hmc, args, config, original, status, temporary=temporary)
+    finally:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            status.interrupted = True
 
 
 def main(argv: list[str] | None = None) -> int:

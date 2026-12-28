@@ -23,6 +23,7 @@ from hmcpctl import api
 
 SHA = "a" * 40
 REAL_COMMIT = pilot.tested_commit
+REAL_CLIENT = api.HMCClient
 
 
 @pytest.fixture(
@@ -466,6 +467,44 @@ def test_valid_boundary_caller_and_literal_stderr_text(lab, capsys):
     original = lab.remote.current
     result(lab, capsys, 0, "PASS", "restored")
     assert lab.remote.current == original
+
+
+@pytest.mark.parametrize("body_failure", [False, True])
+def test_first_cancel_during_real_client_logoff(lab, capsys, monkeypatch, body_failure):
+    client = REAL_CLIENT(lab.config)
+    monkeypatch.setattr(client, "logon", AsyncMock())
+
+    async def cancel_logoff():
+        asyncio.current_task().cancel()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(client, "logoff", cancel_logoff)
+    lab.constructor.return_value = client
+
+    def change(number):
+        if body_failure and number == 5:
+            lab.remote.current = lab.remote.prefix + " external-change"
+
+    lab.remote.hook = change
+    result(
+        lab, capsys, 130, "INTERRUPTED", "unresolved" if body_failure else "restored"
+    )
+    assert client._http.is_closed
+
+
+@pytest.mark.parametrize("sample", [2, 4])
+@pytest.mark.parametrize("resource", ["sys", "lpar"])
+def test_native_only_uuid_drift(lab, capsys, sample, resource):
+    async def replace(config, command, **kwargs):
+        text = await lab.native(config, command, **kwargs)
+        if lab.remote.samples == sample and f"-r {resource} " in command:
+            original = lab.args.system_uuid if resource == "sys" else lab.args.lpar_uuid
+            return text.replace(original, "99999999-9999-9999-9999-999999999999", 1)
+        return text
+
+    pilot.run_hmc_command.side_effect = replace
+    result(lab, capsys, 1, "FAIL", "not-needed" if sample == 2 else "unresolved")
+    assert api.set_lpar_ownership_description.await_count == (0 if sample == 2 else 1)
 
 
 @pytest.mark.parametrize(
