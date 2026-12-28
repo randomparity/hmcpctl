@@ -102,7 +102,8 @@ security: needs-attention, no separate scan/verdict/artifact. Remaining reviews 
 
 The [repair scope](https://github.com/randomparity/hmcpctl/issues/2646#issuecomment-8164114359)
 and operator approval supersede only the former full-SHA temporary payload. HMC
-HSCLC474 rejected an oversized temporary field; the original was independently
+HSCLC474 rejected an oversized temporary field at
+`f333390c71894808c54da02a1cad25a39a13449a`; the original was independently
 confirmed intact. Keep the existing pilot flow and ownership helper unchanged:
 compose the shorter marker in `check`, then check both complete field lengths
 before changing cleanup state or dispatching a write. No owner transition is needed.
