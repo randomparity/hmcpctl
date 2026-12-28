@@ -118,14 +118,27 @@ def selected(text: str, name: str, width: int) -> list[str]:
 
 
 def field(text: str, label: str, pattern: str) -> str:
-    matches = re.findall(re.escape(label) + r"\s*" + pattern, text)
+    prefixes = {
+        "VOLUME GROUP:": "^",
+        "PP SIZE:": r"^VG STATE:[ 	]+\S+[ 	]+",
+        "TOTAL PPs:": r"^VG PERMISSION:[ 	]+\S+[ 	]+",
+        "FREE PPs:": r"^MAX LVs:[ 	]+[0-9]+[ 	]+",
+    }
+    suffix = r"[ 	]*$"
+    if label == "VOLUME GROUP:":
+        suffix = r"[ 	]+VG IDENTIFIER:[ 	]+\S+[ 	]*$"
+    matches = re.findall(
+        prefixes[label] + re.escape(label) + r"[ 	]+" + pattern + suffix,
+        text,
+        re.MULTILINE,
+    )
     if text.count(label) != 1 or len(matches) != 1:
         raise ValueError("Unreadable native volume group")
     return matches[0]
 
 
 def partition_capacity(text: str, label: str, size: int) -> int:
-    value = field(text, label, r"([0-9]+\s+\([0-9]+ megabytes\))")
+    value = field(text, label, r"([0-9]+[ \t]+\([0-9]+ megabytes\))")
     count, displayed = (int(number) for number in re.findall(r"[0-9]+", value))
     if count * size != displayed:
         raise ValueError("Inconsistent native capacity")
@@ -133,9 +146,9 @@ def partition_capacity(text: str, label: str, size: int) -> int:
 
 
 def native_capacity(text: str, name: str) -> tuple[int, int]:
-    if field(text, "VOLUME GROUP:", rf"({VG_NAME})(?=\s|$)") != name:
+    if field(text, "VOLUME GROUP:", rf"({VG_NAME})") != name:
         raise ValueError("Native volume-group identity changed")
-    size = int(field(text, "PP SIZE:", r"([0-9]+) megabyte\(s\)(?=\s|$)"))
+    size = int(field(text, "PP SIZE:", r"([0-9]+) megabyte\(s\)"))
     total = partition_capacity(text, "TOTAL PPs:", size)
     free = partition_capacity(text, "FREE PPs:", size)
     if size <= 0 or free > total:

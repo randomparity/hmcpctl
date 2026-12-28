@@ -323,6 +323,25 @@ def test_invalid_native_values(lab, before, after):
     assert pilot.main(invocation(args)) == 1
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("FREE PPs:", "NOT FREE PPs:"),
+        ("TOTAL PPs:", "NOT TOTAL PPs:"),
+        ("VOLUME GROUP:", "NOT VOLUME GROUP:"),
+        ("PP SIZE:", "NOT PP SIZE:"),
+        ("megabytes)", "megabytes)x"),
+        ("FREE PPs: 897", "FREE PPs:\n897"),
+        ("PP SIZE: 512", "PP SIZE:\n512"),
+    ],
+)
+def test_native_fields_need_complete_line_boundaries(lab, before, after):
+    args, _, outputs, native, _ = lab
+    outputs[3] = outputs[3].replace(before, after)
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+
+
 def test_multiple_groups(lab):
     args, _, outputs, native, _ = lab
     first = api.list_volume_groups.return_value[0]
