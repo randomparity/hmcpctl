@@ -105,12 +105,20 @@ hardware access. Never invoke it from CI, a `just` recipe or an automatic retry.
    effective agent, optionally followed immediately by one `[caller TOKEN]`.
    Caller tokens follow the existing 1–64 printable ASCII character grammar, with
    no whitespace, record delimiters, brackets or backslash.
-   Preserve the complete original, including spaces and caller. Never use `.strip()`;
+   Require the entire original field to contain at most 128 ASCII characters so it
+   can be restored. Preserve the complete original, including spaces and caller.
+   Never use `.strip()`;
    remove only one final record LF from facade stdout. An earlier
    `hmcpctl description pilot ` marker prohibits another attempt.
-4. Privately pre-record the intended plain text `hmcpctl description pilot FULL_SHA`
-   and complete temporary field: original ownership/caller prefix, one space and
-   that text. Record approval, identities, baseline and the recovery sequence below
+4. Privately retain the full tested commit and pre-record the intended plain text:
+   `hmcpctl description pilot ` followed by its first 12 hexadecimal digits. The
+   complete temporary field is the unchanged original ownership/caller prefix, one
+   space and that text. Require this entire field to contain at most 128 ASCII
+   characters too; never truncate or normalize the owner, caller, original or spaces
+   to fit. An 88-character prefix plus the 39-character separator/payload totals 127.
+   The script refuses either oversized entire field before writing, with
+   `FAIL cleanup=not-needed`. Results and private records retain the full commit.
+   Record approval, identities, baseline and the recovery sequence below
    before any write. The same commit produces the same marker, so the marker alone
    cannot identify a run: exclusive access and absence of earlier uncertain writes
    are required. The flag acknowledges these prior operator checks; it grants no access.
