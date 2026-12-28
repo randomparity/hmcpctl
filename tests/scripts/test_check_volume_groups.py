@@ -270,6 +270,14 @@ def test_wrong_targets_never_issue_vios_command(lab, problem):
     assert all("viosvrcmd" not in call.args[1] for call in native.await_args_list)
 
 
+def test_native_system_mismatch_stops_before_partition_read(lab):
+    args, _, outputs, native, _ = lab
+    outputs[0] = outputs[0].replace(api.get_system.return_value.uuid, GROUP)
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+    assert native.await_count == 1
+
+
 @pytest.mark.parametrize("collision", ["leading-zero-id", "uuid-alias"])
 def test_native_identity_collisions_fail_before_vios(lab, collision):
     args, _, outputs, native, _ = lab

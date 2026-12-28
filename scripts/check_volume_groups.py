@@ -216,13 +216,13 @@ async def target(
     system_row = selected(
         await native(config, "lssyscfg -r sys -F uuid,name"), args.system, 2
     )
+    if resource_uuid_key(system_row[0]) != system_key:
+        raise ValueError("Independent system identity differs")
     command = (
         f"lssyscfg -r lpar -m {shlex.quote(args.system)} -F uuid,name,lpar_id,lpar_env"
     )
     row = selected(await native(config, command), args.vios, 4)
-    if resource_uuid_key(system_row[0]) != system_key or resource_uuid_key(
-        row[0]
-    ) != resource_uuid_key(vios.uuid):
+    if resource_uuid_key(row[0]) != resource_uuid_key(vios.uuid):
         raise ValueError("Independent identities differ")
     if (
         not re.fullmatch(r"[1-9][0-9]*", row[2])
