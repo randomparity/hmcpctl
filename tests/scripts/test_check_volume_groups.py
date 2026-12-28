@@ -219,6 +219,22 @@ def test_wrong_targets_never_issue_vios_command(lab, problem):
     assert all("viosvrcmd" not in call.args[1] for call in native.await_args_list)
 
 
+@pytest.mark.parametrize("collision", ["leading-zero-id", "uuid-alias"])
+def test_native_identity_collisions_fail_before_vios(lab, collision):
+    args, _, outputs, native, _ = lab
+    row = outputs[1].strip().split(",")
+    other = row.copy()
+    other[1] = "other"
+    if collision == "leading-zero-id":
+        other[0], other[2] = GROUP, "0" + row[2]
+    else:
+        other[0], other[2] = row[0].upper(), str(int(row[2]) + 1)
+    outputs[1] += ",".join(other) + "\n"
+    native.side_effect = outputs
+    assert pilot.main(invocation(args)) == 1
+    assert all("viosvrcmd" not in call.args[1] for call in native.await_args_list)
+
+
 @pytest.mark.parametrize(
     "problem",
     [

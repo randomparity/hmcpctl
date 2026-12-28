@@ -105,8 +105,15 @@ def selected(text: str, name: str, width: int) -> list[str]:
     matches = [row for row in rows if row[1] == name]
     if len(matches) != 1:
         raise ValueError("Missing or duplicate native target")
-    if width == 4 and sum(row[2] == matches[0][2] for row in rows) != 1:
-        raise ValueError("Duplicate native partition ID")
+    keys = [resource_uuid_key(row[0]) for row in rows]
+    if len(set(keys)) != len(keys):
+        raise ValueError("Duplicate native UUID")
+    if width == 4:
+        identifiers = [row[2] for row in rows]
+        if any(not re.fullmatch(r"[1-9][0-9]*", value) for value in identifiers):
+            raise ValueError("Unreadable native partition ID")
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError("Duplicate native partition ID")
     return matches[0]
 
 
