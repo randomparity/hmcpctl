@@ -67,10 +67,6 @@ tool-docs:
 tool-docs-check:
     uv run --no-sync python scripts/gen_tool_reference.py --check
 
-# regenerate scripts/live_test/scenario_definitions.json from the capability ledger
-scenario-definitions:
-    uv run --no-sync python scripts/gen_scenario_definitions.py
-
 # verify every decision record in docs/adr/ carries a unique number
 adr-numbering:
     uv run --no-sync python scripts/check_adr_numbering.py
@@ -87,10 +83,6 @@ doc-links:
 live-vocabulary:
     uv run --no-sync python scripts/check_live_vocabulary.py
 
-# fail when a live-scenario dispatch is unregistered, mismatched, or unreadable (offline)
-scenario-gap:
-    uv run --no-sync python scripts/scenario_gap_report.py --fail-on-dispatch
-
 # require reviewed occurrences of independent HMC resource UUID handling
 resource-uuid:
     uv run --no-sync python scripts/check_resource_uuid.py
@@ -98,7 +90,7 @@ resource-uuid:
 # local and hosted static-analysis gate
 static: lint format-check typecheck secrets workflow-security env-vars nicknames test-layout \
         capability-inventory tool-docs-check adr-numbering doc-freshness doc-links \
-        live-vocabulary scenario-gap resource-uuid
+        live-vocabulary resource-uuid
 
 # measure the two-module string mutation pilot on the committed checkout
 mutation-pilot:

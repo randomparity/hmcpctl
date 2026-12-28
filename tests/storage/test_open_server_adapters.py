@@ -4,14 +4,11 @@ No capture shows such an adapter. These rows assume REST sends 65535 for "any"
 until #2466 captures one.
 """
 
-import sys
 from copy import deepcopy
-from pathlib import Path
 
 import pytest
 from conftest import assert_no_mutating_requests, make_config
 from defusedxml import ElementTree as DET
-from live_connection import offline_hmc_config
 from storage.volume_group_fixtures import (
     SYSTEM,
     VIOS,
@@ -24,9 +21,6 @@ from hmcpctl._api_storage_mutations import scoped_mappings
 from hmcpctl.client.core import HMCClient
 from hmcpctl.errors import HMCError
 from hmcpctl.operations.lpar.decommission.core import checked_storage_detail
-
-sys.path.insert(0, str(Path(__file__).parents[2] / "scripts"))
-from live_test import network_mappings
 
 CLIENT = "00000006-abcd-4ef0-8abc-000000000006"
 OTHER = "00000007-abcd-4ef0-8abc-000000000007"
@@ -52,13 +46,8 @@ async def decommission():
     return len(entry["Resource"]["VirtualSCSIMappings"]["VirtualSCSIMapping"])
 
 
-async def live_test_reader():
-    result = await network_mappings.read_all(SYSTEM, VIOS, 100)
-    return len(result["mappings"]) + len(result["unmapped"])
-
-
 # Each caller, and how many of the five rows it reports. Three rows are mapped.
-CALLERS = {optical_listing: 2, guarded_view: 5, decommission: 5, live_test_reader: 5}
+CALLERS = {optical_listing: 2, guarded_view: 5, decommission: 5}
 
 
 def inventory(*, pairs, slots=("8", "9"), mapped=None):
@@ -89,17 +78,13 @@ def inventory(*, pairs, slots=("8", "9"), mapped=None):
     return root
 
 
-async def run(monkeypatch, mock_hmc, caller, root, *, backwards):
+async def run(mock_hmc, caller, root, *, backwards):
     group = root.find(".//{*}VirtualSCSIMappings")
     if backwards:
         rows = group.findall("{*}VirtualSCSIMapping")
         for row in rows:
             group.remove(row)
         group.extend(reversed(rows))
-    monkeypatch.setattr(
-        "hmcpctl.client.client_factory.build_config",
-        lambda **kwargs: offline_hmc_config(verify_ssl=True),
-    )
     body = serialized(root)
     if caller is decommission:
         groups = "?group=ViosSCSIMapping"
@@ -142,12 +127,12 @@ CONFLICTS = {
 @pytest.mark.parametrize("caller", CALLERS)
 @pytest.mark.parametrize("case", CONFLICTS)
 async def test_only_adapters_open_to_any_client_may_share_a_remote_pair(
-    monkeypatch, mock_hmc, caller, case, backwards
+    mock_hmc, caller, case, backwards
 ):
     refused, accepted = (inventory(**options) for options in CONFLICTS[case])
     with pytest.raises(HMCError) as error:
-        await run(monkeypatch, mock_hmc, caller, refused, backwards=backwards)
+        await run(mock_hmc, caller, refused, backwards=backwards)
     assert str(error.value.__cause__) == "Contradictory mapping ownership"
     mock_hmc.reset()
-    count = await run(monkeypatch, mock_hmc, caller, accepted, backwards=backwards)
+    count = await run(mock_hmc, caller, accepted, backwards=backwards)
     assert count == CALLERS[caller]

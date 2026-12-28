@@ -605,11 +605,9 @@ async def _verify_devices(
     affected: dict[str, str],
     *,
     extending: bool,
-    vios_uuid: str | None = None,
+    vios_uuid: str,
 ) -> dict[str, object]:
     identity = vios_identity(target.detail)
-    if vios_uuid is None:
-        vios_uuid = target.detail["UUID"]
     if identity[0] != resource_uuid_key(vios_uuid):
         raise HMCError("VIOS detail conflicts with the selected VIOS")
     entries = (
@@ -637,8 +635,7 @@ async def _verify_devices(
         raise HMCError(
             "selected VIOS name is ambiguous in the managed-system inventory"
         )
-    # ST42 checks ungrouped candidates before it has a group to select.
-    selected_key = resource_uuid_key(vg_uuid) if vg_uuid else ""
+    selected_key = resource_uuid_key(vg_uuid)
     local_ids: dict[str, object] = {}
     for peer_key, (key, peer) in peers.items():
         local = peer_key == identity[0]

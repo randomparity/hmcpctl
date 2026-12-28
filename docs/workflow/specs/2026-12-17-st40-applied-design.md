@@ -57,4 +57,4 @@ Python >=3.11 with existing dependencies. Offline fixtures only. No production o
 Exercise release selection offline and drive the storage harness against a scripted HMC.
 Cover matching and adverse inventory, loss of applied resources between cycles, incomplete
 work and residual disks, plus existing stand-alone group tests. See the
-[live guide](../../live-testing.md#the-storage-arm) for the operator procedure.
+[live guide](https://github.com/randomparity/hmcpctl/blob/02e0885892fa5258bf052f20d89415f26e0162c1/docs/live-testing.md#the-storage-arm) for the operator procedure.

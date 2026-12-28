@@ -5,7 +5,7 @@
 
 Calls every MCP tool whose ``readOnlyHint`` is true, then a declared list of raw
 REST GETs and ``ls*`` commands no tool issues, recording everything through
-``scripts/live_test/capture.py`` in raw mode (answers unredacted; logons, requests
+``scripts/capture.py`` in raw mode (answers unredacted; logons, requests
 and session values still redacted). A guard below the harness refuses, before
 transport, any REST call that is not a GET (logon and logoff excepted) and any CLI
 command that is not ``ls*``; the harness records the refusal.
@@ -37,7 +37,7 @@ from urllib.parse import quote, urlsplit
 import asyncssh
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_test.capture import capture, inside_work_tree
+from capture import capture, inside_work_tree
 
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key
 from hmcpctl.client.core import HMCClient
@@ -655,9 +655,12 @@ async def sweep_raw(
 
 
 async def sweep(out: Path, context: Context) -> str:
-    from live_test.runner import served_client
+    from fastmcp import Client
 
+    from hmcpctl.authorization.access_policy import DEFAULT_CONNECTION_TOKEN
+    from hmcpctl.cli_commands.legacy_policy import compile_legacy_policy
     from hmcpctl.client.client_factory import client_from_env
+    from hmcpctl.server import TOOL_SECURITY, create_mcp
 
     directory = prepare_output(out)
     log = ToolLog(directory / "tools.capture.jsonl")
@@ -666,7 +669,8 @@ async def sweep(out: Path, context: Context) -> str:
             read_only_guard(),
             capture(directory / "sweep.capture.jsonl", raw=True) as cap,
         ):
-            async with served_client() as client:
+            policy = compile_legacy_policy(TOOL_SECURITY, (DEFAULT_CONNECTION_TOKEN,))
+            async with Client(create_mcp(policy, catalog="registered")) as client:
                 calls, skips = await sweep_tools(client, context, log, cap.step)
             async with client_from_env() as hmc:
                 sent = await sweep_raw(

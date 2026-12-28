@@ -50,11 +50,11 @@ Verification requires waitable child exit statuses. If a launcher ignores
 Serial execution cannot recover exit statuses discarded by that signal policy;
 the test runner refuses to start verification in this environment.
 
-CI distributes each supported Python version across five groups:
-`domain-and-unit`, `application` (CLI/MCP), `procedure-arms-pairing` and
-`procedure-arms-rest` (offline), and `tooling`. Files and test identities stay in
-place, and shared fixtures still require the application dependencies. For a focused
-local run:
+CI distributes each supported Python version across
+[five groups](workflow/agent-operations.md#what-a-green-just-verify-does-not-cover)
+called `domain`, `application`, `unit`, `cli-integration`, and `tooling`.
+Shared fixtures still require the application dependencies. To run the application
+group locally, use the following command.
 
 ```bash
 just test-group application
@@ -84,8 +84,9 @@ The count is what a client's `tools/list` carries: the primary catalog the polic
 
 ### 3. Live check against a real HMC
 
-With credentials configured (TOML profile, env vars, or flags), the cheapest end-to-end check
-is `console info` — one Logon + one ManagementConsole GET:
+Follow [live hardware access](live-testing.md) and obtain operator approval first.
+With credentials configured, `console info` makes one Logon request and one
+ManagementConsole GET.
 
 ```bash
 hmcpctl console info
@@ -126,7 +127,7 @@ src/hmcpctl/
   cli.py             # CLI registration aggregator
 tests/           # pytest + respx, no real HMC needed
 scripts/         # repository guardrails, generators, test runners, smoke checks,
-                 # and live-test harnesses
+                 # and read-only capture tools
 ```
 
 ## Notes on the HMC API
@@ -163,69 +164,16 @@ currency or age decay. Ordinary development does not require live reruns.
 
 ### Core release sequence
 
-The operator is the maintainer who owns the release. The core operation IDs are
-fixed in [ADR 0454](adr/0454-consumer-driven-release-verification.md#decision)
-from epic #2258, including the required network-boot scenario. Non-core operations
-ship available but unpromised. MCP lists the core tools the active policy permits.
-The CLI warns on stderr for commands mapped to non-core operations.
-See [the core contract](compatibility.md#the-030-core-contract).
-
-1. Finish and review repository preparation before selecting the final candidate:
-   dependency updates, user-facing docs, changelog, README pins and packaged data.
-   Keep the itemized Keep a Changelog categories. The release notes lead with the
-   consumer contract, then **Verified** core coverage linked to the final matrix,
-   **Known issues** including non-core hardware-history states, then the categories.
-   Do not predeclare an unrun candidate qualified. Publish the final verification
-   outcome with the release; the candidate's changelog cannot contain its own
-   future run's results.
-2. Name the full final candidate SHA on the release epic. Freeze core code until
-   the tag is pushed, including shared code affecting core behavior. Non-core-only
-   code and documentation work may continue on `main`; this never advances the
-   selected candidate. Do not tag a newer `main` tip with the earlier SHA's evidence.
-3. Obtain explicit authorization for that candidate's hardware window: named arms,
-   mutation boundary, VIOS access when needed and independent read-only baselines.
-   Record the public-safe authorization summary on the release epic.
-   Keep the exact authorization and hardware identifiers private. Use a clean,
-   separate candidate checkout and `just setup`. Follow
-   [live testing](live-testing.md#2-run-the-authorized-window): preflight → named arm
-   → recovery for each attempted arm, including failures, with independent
-   before/after baseline comparison and asserted `record_verified` postconditions.
-   Failed or unreadable recovery, baseline drift or incomplete coverage holds the release.
-4. Generate the commit-stamped filtered matrix with `scripts/live_test_evidence.py`.
-   Keep raw results private. Require passing coverage of the core's consumer-required
-   scenarios at exactly the tag SHA; missing, failed, skipped and partial coverage
-   cannot qualify it. Keep this final matrix outside the candidate tree and publish
-   it with the release. A run at any other SHA is historical evidence only.
-5. Require green CI and `just verify` on the clean intended tag commit, then check
-   that its full SHA equals the hardware matrix's tested SHA. Record the candidate
-   SHA, check commands and outcomes on the release epic. A new repository edit
-   intended for the tag, even documentation or history, creates a new candidate:
-   obtain authorization and complete hardware verification for that SHA. Passing
-   old closure/age gates is insufficient. The operator separately authorizes and
-   creates the annotated tag and GitHub release. Retain the clean tagged-build,
-   exact version and artifact checks described below as offline checks; the legacy
-   `--release` check is not the new hardware qualification gate.
-6. Append the final run to hardware history in a later reviewed commit, retaining
-   its original tested SHA and filtered matrix reference. Do not tag that new commit
-   using the preceding run. A tagged package's history can predate its own release
-   matrix; the published matrix establishes `verified-at-vX.Y.Z`, not a later
-   projection silently attributed to that package. Pushing the tag ends the core freeze.
-
-History is append-only: first and last successful asserted observations carry
-date, tested commit, scenario and filtered matrix reference. Authorized ad-hoc
-runs can append without registered claim routes or promotion PRs. Hardware states
-are `never-on-hardware`, `hardware-verified (last …)` and `verified-at-vX.Y.Z`;
-failed attempts remain in their matrices rather than becoming positive evidence
-or a fourth state. Implementation-state information remains separate.
-
-### Installed release procedure
+**Hardware qualification is on hold.** The previous release runner has been
+retired. Do not tag or publish until an approved procedure demonstrates the
+required behavior on the exact candidate. The offline checks below still apply.
 
 #### Scope
 
 The accepted core table in [ADR 0454](adr/0454-consumer-driven-release-verification.md)
 at the selected candidate is canonical. There is no second committed claims catalog.
-The release epic names its consumer contract and immutable candidate. #2264/operator
-selects the actual scenario plan and owns hardware execution, changelog, tag and release.
+The release epic names the consumer contract and immutable candidate. The operator
+owns hardware execution, changelog, tag and release.
 Before candidate selection, finish the documentation, packaged data and required dependency
 maintenance, including the [coupled dependency bump](../CONTRIBUTING.md#coupled-dependency-bumps).
 
@@ -236,41 +184,14 @@ Unrelated main-branch work does not move that candidate. A repository edit that 
 requires a new candidate and new authorization/evidence, including a documentation edit.
 History appended after the run names the original SHA and does not qualify its own commit.
 
-#### Live window
-
-Use the [authorized window procedure](live-testing.md#2-run-the-authorized-window).
-Configure both `LIVE_TEST_ENV_HMC_RELEASE` and `LIVE_TEST_ENV_HARDWARE_FAMILY`
-and export a valid `HMC_SCHEMA_VERSION` before its dry run. Preparation checks
-these existing observation prerequisites before any hardware phase.
-Its external plan binds the candidate, selected existing named arms and each core
-operation's required asserted scenario/postconditions, including network boot.
-The exact plan is part of authorization together with mutation boundaries and VIOS access.
-The window keeps independent baseline capture/comparison, preflight, recovery after each
-attempted arm, bounded private logs and signal cleanup. Failed or unreadable recovery or
-baseline drift holds the window. It writes no candidate files or branches.
-
 #### Evidence gate
 
-The window generates filtered Markdown, JSON matrices and `candidate-coverage.json`
-outside the checkout. Offline qualification rechecks every required scenario/assertion,
-selected arm and exact SHA. Dirty, partial, failed, skipped, missing or repeated-arm inputs
-refuse. A raw PASS or a generated argument-template definition supplies no asserted coverage.
-
-For separately authorized named arms, the same offline check is available after recovery:
-
-```sh
-uv run --no-sync python scripts/hardware_matrix.py qualify --plan "$VERIFICATION_PLAN" \
-  --matrix "$MATRIX_OUTPUT" --output "$COVERAGE_OUTPUT"
-```
-
-Repeat `--matrix` once per selected arm. Both output paths remain outside the candidate.
-The plan must cover the candidate's complete ADR core, without a fixed operation count.
-The [authorized window](live-testing.md#2-run-the-authorized-window) includes ST46
-(`fresh-profile-saved` for `lpar_profile.save_current`) and ends with ST77
-(`network-boot-started` for `lpar.power_on`). A profile overwrite or an ordinary
-activation into firmware cannot qualify those scenarios. Follow the runbook for
-operator restoration and independent recovery. Offline fixtures exercise the
-qualification engine. Hardware coverage still requires the authorized candidate run.
+Follow [live hardware access](live-testing.md). Require explicit authorization
+for the hardware and effects, independent checks of the initial and final state,
+and successful recovery. Keep raw results private. Each core operation needs
+evidence of its required outcomes at the candidate SHA. Missing, failed, skipped
+or partial checks leave qualification open. Offline tests, historical observations
+and read-only captures cannot satisfy this gate.
 
 #### Docs and changelog
 
@@ -308,31 +229,6 @@ test can validate the new release heading only after the local tag exists (ADR 0
 Do not push the tag until all offline checks pass.
 Publish the filtered matrices with the release, keeping authorization, raw results,
 baselines and child logs private. Do not move the tag to a later evidence commit.
-
-#### After the release
-
-A later reviewed branch may append history and retain generated exact-tag evidence.
-Prepare the original candidate Git object and annotated tag locally, and the external
-coverage and public matrix reference. This offline command verifies the binding:
-
-```sh
-mkdir -p docs/capabilities/releases
-uv run --no-sync python scripts/hardware_matrix.py bind-release \
-  --coverage "$COVERAGE_OUTPUT" --tag vX.Y.Z --reference "$MATRIX_REFERENCE" \
-  --output docs/capabilities/releases/vX.Y.Z.json
-just capability-metadata
-just tool-docs
-```
-
-Stage the evidence and regenerated files, then run `just secrets`. Review new findings
-against the public source IDs and digests; update only those reviewed baseline entries
-and their exact count pins in `tests/test_ci_pipeline.py` as needed. Preserve the scanner's
-scope and filters. Run the baseline tests and all-file prek hook before committing.
-
-The retained file contains only the filtered plan/matrices and tag/reference; no private
-authorization or paths. Both regeneration and inventory checking validate it again against
-the original tested candidate and annotated tag. This command creates no tag and publishes
-nothing. The tagged package may precede that history update; cite its published matrix.
 
 ## Measuring test effectiveness with the local mutation pilot
 

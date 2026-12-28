@@ -138,7 +138,6 @@ def _operation(
             {
                 "tests/lpar/test_lpar_rmw.py",
                 "tests/lpar/test_dlpar_operations.py",
-                "tests/test_live_processor_sharing_weight_arm.py",
             },
         ),
         (
@@ -1042,8 +1041,6 @@ def test_hardware_memory_creation_catalog_contract(operation: str) -> None:
         "tests/lpar/test_hardware_memory_creation.py",
         "tests/app/test_app_lpar_hardware_memory.py",
     }
-    if operation == "lpar.create":
-        required_tests.add("tests/test_live_lpar_hardware_memory_arm.py")
     assert all((ROOT / path).is_file() for path in required_tests)
     assert required_tests <= set(record["tests"])
 
@@ -1129,8 +1126,6 @@ def test_affinity_group_creation_catalog_contract(operation: str) -> None:
         "tests/lpar/test_affinity_group_creation.py",
         "tests/app/test_app_lpar_affinity_group.py",
     }
-    if operation == "lpar.create":
-        required.add("tests/test_live_lpar_affinity_group_arm.py")
     assert required <= set(record["tests"])
     assert all((ROOT / path).is_file() for path in required)
     registry = capability_registry.discover_registry()

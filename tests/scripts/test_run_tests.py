@@ -1858,10 +1858,10 @@ def test_hang():
 
 
 _GROUPS = (
-    "domain-and-unit",
+    "domain",
     "application",
-    "procedure-arms-pairing",
-    "procedure-arms-rest",
+    "unit",
+    "cli-integration",
     "tooling",
 )
 
@@ -1883,8 +1883,8 @@ def _group_project(root: Path) -> None:
         "tests/app/test_cli_future.py",
         "tests/app/nested/test_future.py",
         "tests/scripts/test_tooling.py",
-        "tests/test_live_case.py",
-        *run_tests.PAIRING_ARMS,
+        "tests/unit/test_future_unit.py",
+        "tests/test_future_root.py",
         "tests/unit/test_tool_registry.py",
         "tests/unit/test_tool_schema_templates.py",
         "tests/domain/test_domain.py",
@@ -1927,18 +1927,18 @@ def test_group_selection_partitions_current_and_future_files(tmp_path: Path) -> 
         }
 
     baseline = collect(["tests"])
-    members = [
-        collect(run_tests._group_arguments(group, tmp_path)) for group in _GROUPS
-    ]
+    members = [collect(run_tests._group_arguments(group)) for group in _GROUPS]
     assert set.union(*members) == baseline
-    assert sum(map(len, members)) == len(baseline) == 15
+    assert sum(map(len, members)) == len(baseline) == 12
     assert any("future_test.py" in item for item in members[0])
-    assert len(members[0]) == 4
+    assert len(members[0]) == 3
     assert len(members[1]) == 5
-    assert members[2] == {f"{path}::test_case" for path in run_tests.PAIRING_ARMS}
-    assert members[3] == {"tests/test_live_case.py::test_case"}
-    for name in ("test_cli_commands.py", "test_cli_e2e.py"):
-        assert f"tests/app/{name}::test_case" in members[0]
+    assert members[2] == {"tests/unit/test_future_unit.py::test_case"}
+    assert members[3] == {
+        "tests/app/test_cli_commands.py::test_case",
+        "tests/app/test_cli_e2e.py::test_case",
+    }
+    assert members[4] == {"tests/scripts/test_tooling.py::test_case"}
     assert "tests/app/test_cli_future.py::test_case" in members[1]
     assert "tests/app/nested/test_future.py::test_case" in members[1]
 
@@ -1981,7 +1981,7 @@ def test_group_selection_partitions_repository_collection() -> None:
     root = MODULE_PATH.parents[1]
     baseline = _collect_group_nodes(root, ["tests"])
     members = [
-        _collect_group_nodes(root, run_tests._group_arguments(group, root))
+        _collect_group_nodes(root, run_tests._group_arguments(group))
         for group in _GROUPS
     ]
     union = set.union(*members)
@@ -1989,21 +1989,8 @@ def test_group_selection_partitions_repository_collection() -> None:
     assert sum(map(len, members)) == len(union), "groups overlap"
 
 
-def test_pairing_group_fails_when_a_listed_file_is_missing(tmp_path: Path) -> None:
-    _group_project(tmp_path)
-    missing = run_tests.PAIRING_ARMS[-1]
-    (tmp_path / missing).rename(tmp_path / "tests/test_live_renamed.py")
-    result = _group_command(tmp_path, "--group", "procedure-arms-pairing")
-    assert result.returncode == 1
-    assert missing in result.stderr
-
-
-@pytest.mark.parametrize(
-    "group", ["unknown", "procedure-arms-pairing", "procedure-arms-rest"]
-)
-def test_group_unknown_and_empty_arm_refuse_before_popen(tmp_path, monkeypatch, group):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(run_tests, "GROUP", group, raising=False)
+def test_unknown_group_refused_before_popen(monkeypatch):
+    monkeypatch.setattr(run_tests, "GROUP", "unknown", raising=False)
     monkeypatch.setattr(
         run_tests.subprocess,
         "Popen",

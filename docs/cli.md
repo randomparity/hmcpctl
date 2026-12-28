@@ -413,8 +413,7 @@ The automated journey in `tests/app/test_cli_e2e.py` uses real subprocess I/O,
 synthetic HTTPS responses, and a substituted SSH command transport. It proves
 offline composition, including guard refusals and injected partial failures;
 it is **not live HMC evidence**. Hardware verification remains outstanding until
-a separately authorized window follows [live testing](live-testing.md), including
-preflight, the named arm, recovery, and commit-stamped generated evidence.
+a separately authorized test meets the [hardware requirements](live-testing.md).
 
 ## Inventory output and migration
 

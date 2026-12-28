@@ -1121,7 +1121,7 @@ def test_delete_logical_unit_wait_true_polls_to_completion(monkeypatch, mock_hmc
 def test_mount_optical_media_keeps_the_mapping_keys_beside_its_location(
     monkeypatch, mock_hmc
 ):
-    """#981: scripts/live_test reads the mapping identity from top-level keys."""
+    """Keep the mapping identity at the top level of the tool result."""
     _hmc_env(monkeypatch)
     location = ChangeLocation("Disabled", "current-configuration")
     mount = AsyncMock(

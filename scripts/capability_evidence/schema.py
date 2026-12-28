@@ -1,48 +1,14 @@
-"""Closed schemas and privacy grammars for capability evidence."""
+"""Schemas for the capability inventory and implementation scope."""
 
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeGuard
 
 MATURITY_STATES = {"absent", "partial", "implemented"}
-EVIDENCE_CHANNELS = {"live"}
-EVIDENCE_RESULTS = {"failed", "passed"}
-SHA_1 = re.compile(r"[0-9a-f]{40}")
-TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
-#: Implementation-only catalog; hardware history and live sidecars are separate.
 MATURITY_FORMAT_VERSION = 5
-#: Current live sidecar shape, with asserted postconditions and no closure currency.
-ATTEMPTED_KEYS = {
-    "id",
-    "channel",
-    "result",
-    "scenario",
-    "tested_commit",
-    "observed_at",
-    "hmc_release",
-    "hardware_family",
-    "schema_version",
-    "cleanup",
-    "assertions",
-}
-CLEANUP = {"not-run", "not-required", "failed", "passed"}
-OBSERVATION_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
-SCENARIO_ID = re.compile(r"st[0-9]+-[a-z0-9-]+")
-ASSERTION_ID = re.compile(r"[a-z][a-z0-9-]{1,62}[a-z0-9]")
-GAP_VARIANT = re.compile(r"[a-z][a-z0-9-]{0,63}")
-#: Narrow grammars, not a permissive character class with an address rejection:
-#: `[A-Za-z0-9 ._-]{0,39}` admits a hostname, a serial and a location code
-#: verbatim while rejecting only a dotted quad.
-HMC_RELEASE = re.compile(r"V\d+R\d+(?:M\d+)?")
-HARDWARE_FAMILY = re.compile(r"POWER\d+")
-#: What a run may record for `HMC_SCHEMA_VERSION` (ADR 0186): the header token, or
-#: the run header's own rendering of an unset or empty variable.
-SCHEMA_VERSION = re.compile(r"V\d+(?:_\d+)+|\(not set\)")
 
 
 class InventoryError(ValueError):
@@ -107,10 +73,6 @@ def one_of(value: object, choices: set[str]) -> bool:
     return isinstance(value, str) and value in choices
 
 
-def matches(pattern: re.Pattern[str], value: object) -> bool:
-    return isinstance(value, str) and pattern.fullmatch(value) is not None
-
-
 def scope_identity(
     value: object, label: str, errors: list[str]
 ) -> tuple[object, ...] | None:
@@ -169,86 +131,6 @@ def _validate_implementation(
     if not valid_lists.get(state, False) or implemented_ids & missing_ids:
         errors.append(f"{label}: contradictory implementation scope")
     return implemented_ids
-
-
-def _validate_timestamp(
-    value: object, label: str, errors: list[str]
-) -> datetime | None:
-    if not isinstance(value, str) or not TIMESTAMP.fullmatch(value):
-        errors.append(f"{label}: observed_at must be canonical UTC")
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        errors.append(f"{label}: observed_at is not a calendar timestamp")
-        return None
-
-
-def validate_observation(
-    observation: object,
-    operation: str,
-    evidence_ids: set[str],
-    errors: list[str],
-) -> None:
-    """Validate a live sidecar observation before generating filtered evidence."""
-    if not exact_keys(
-        observation, ATTEMPTED_KEYS, f"maturity operation {operation} evidence", errors
-    ):
-        return
-    identity = observation["id"]
-    label = (
-        f"maturity evidence {identity}"
-        if isinstance(identity, str)
-        else f"maturity operation {operation} evidence"
-    )
-    if not matches(OBSERVATION_ID, identity):
-        errors.append(f"{label}: id must match {OBSERVATION_ID.pattern}")
-        return
-    if identity in evidence_ids:
-        errors.append(f"{label}: id must be catalog-wide unique")
-        return
-    assert isinstance(identity, str)
-    evidence_ids.add(identity)
-    if not one_of(observation["channel"], EVIDENCE_CHANNELS) or not one_of(
-        observation["result"], EVIDENCE_RESULTS
-    ):
-        errors.append(f"{label}: invalid channel or result")
-        return
-    if not matches(SCENARIO_ID, observation["scenario"]):
-        errors.append(f"{label}: scenario must match st<n>-<slug>")
-    if not matches(SHA_1, observation["tested_commit"]):
-        errors.append(f"{label}: tested_commit must be a full SHA")
-    _validate_timestamp(observation["observed_at"], label, errors)
-    if not matches(HMC_RELEASE, observation["hmc_release"]) or not matches(
-        HARDWARE_FAMILY, observation["hardware_family"]
-    ):
-        errors.append(f"{label}: environment values do not match their grammar")
-    schema_version = observation["schema_version"]
-    if not matches(SCHEMA_VERSION, schema_version):
-        errors.append(f"{label}: schema_version must be V<n>_<n>[_<n>...] or (not set)")
-    if not one_of(observation["cleanup"], CLEANUP):
-        errors.append(f"{label}: invalid cleanup")
-    _validate_assertions(observation, label, errors)
-
-
-def _validate_assertions(
-    observation: dict[str, object], label: str, errors: list[str]
-) -> None:
-    """Validate the held-assertion list and what a `passed` observation requires."""
-    assertions = observation["assertions"]
-    if not isinstance(assertions, list) or not all(
-        matches(ASSERTION_ID, item) for item in assertions
-    ):
-        errors.append(f"{label}: assertions must be closed-shape tokens")
-        return
-    if len(set(assertions)) != len(assertions):
-        errors.append(f"{label}: assertions must be unique")
-    if observation["result"] != "passed":
-        return
-    if not assertions:
-        errors.append(f"{label}: passed evidence requires assertions")
-    if not one_of(observation["cleanup"], {"passed", "not-required"}):
-        errors.append(f"{label}: a passed observation requires successful cleanup")
 
 
 def validate_maturity(

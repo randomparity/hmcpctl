@@ -1,4 +1,4 @@
-"""Project independent implementation, historical hardware and exact-tag evidence."""
+"""Project implementation status and historical hardware observations."""
 
 from __future__ import annotations
 
@@ -18,12 +18,10 @@ def render_runtime_projection(
     records: Sequence[Mapping[str, object]],
     registry: Collection[RegistryTool],
     history: list[dict[str, Any]],
-    release: Mapping[str, Mapping[str, object]] | None = None,
 ) -> str:
     """Derive immutable packaged presentation without currency or admission rules."""
     registered = {tool.operation for tool in registry}
     views = hardware_history.observation_views(history)
-    releases = release or {}
     operations = []
     for record in sorted(records, key=lambda row: str(row["operation"])):
         operation = str(record["operation"])
@@ -32,20 +30,14 @@ def render_runtime_projection(
         implementation = record["implementation"]
         assert isinstance(implementation, dict)
         observed = views.get(operation, {"first": [], "last": []})
-        exact = releases.get(operation)
-        if exact:
-            state = f"verified-at-{exact['tag']}"
-        elif observed["last"]:
-            state = "hardware-verified"
-        else:
-            state = "never-on-hardware"
+        state = "hardware-verified" if observed["last"] else "never-on-hardware"
         operations.append(
             {
                 "operation": operation,
                 "implementation": implementation["state"],
                 "verification": state,
                 **observed,
-                "release": exact,
+                "release": None,
             }
         )
     return (

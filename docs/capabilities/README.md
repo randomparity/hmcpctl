@@ -84,83 +84,18 @@ uncertain date-only ties. Legacy catalog/manual sources remain distinct from gen
 matrices and cannot qualify a release tag. Historical evidence never expires merely because
 code or time changes, and it does not establish fitness at another SHA or environment.
 
-The packaged `_operation_maturity.json` format 2 derives implementation plus first/last
-history and separate exact-tag evidence. `just capability-metadata` regenerates it;
-`just tool-docs` regenerates the references. `hmcpctl capabilities --json`, CLI tables,
-MCP metadata and generated references expose these hardware states:
-
-- `never-on-hardware`: no successful asserted observation is recorded.
-- `hardware-verified` (displayed with its last date): historical observations only.
-- `verified-at-vX.Y.Z`: separately validated generated core coverage at that tag's exact SHA.
-
-A tagged package may contain earlier history: the external published release matrix is
-its authoritative exact-tag evidence. A later reviewed commit may retain filtered coverage
-and tag binding in `releases/vX.Y.Z.json` and regenerate its own packaged presentation.
-Inventory checks revalidate the original candidate's ADR 0454 table, annotated tag target,
-plan and matrices, never a later HEAD's core set. Missing Git objects/tags require fetching
-them locally before checking. The initial cutover adds no release qualification record.
+The packaged `_operation_maturity.json` format 2 derives implementation and
+first/last historical observations. `just capability-metadata` regenerates it and
+`just tool-docs` regenerates the references. Operations with observations display
+`hardware-verified` with the last date. Other operations display `never-on-hardware`.
+The release field remains empty. No exact-tag qualification is recorded.
 
 ### Recording an observation
 
-Follow [live testing](../live-testing.md) for explicit candidate-bound authorization,
-preflight, asserted postconditions, independent recovery and before/after baselines.
-Raw results and observation sidecars remain private and ignored. The runner still
-requires clean attribution and validates environment/schema tokens for its sidecars;
-no closure hash or registered release route is required.
-
-After successful recovery and baseline comparison, from the tested candidate checkout:
-
-```sh
-uv run --no-sync python scripts/live_test_evidence.py test-results-round2.json
-uv run --no-sync python scripts/hardware_matrix.py matrix test-results-round2.json \
-  --output "$MATRIX_OUTPUT"
-```
-
-`MATRIX_OUTPUT` is a new file outside the checkout. Publish only the generated filtered
-Markdown and JSON. The JSON has a closed field set with asserted operation/scenario rows
-and filtered outcomes; it omits raw data, notes, labels, hostnames and accounts. It records
-failed/skipped outcomes without turning them into positive history.
-
-In a later ordinary reviewed branch, after publishing the filtered matrix, append its
-successful observations using its public GitHub issue/PR comment or release asset reference:
-
-```sh
-uv run --no-sync python scripts/hardware_matrix.py append --matrix "$MATRIX_OUTPUT" \
-  --reference "$MATRIX_REFERENCE"
-just capability-metadata
-just tool-docs
-```
-
-Stage the evidence and regenerated files, then run `just secrets`. Review new findings
-against the public source IDs and digests; update only those reviewed baseline entries
-and their exact count pins in `tests/test_ci_pipeline.py` as needed. Preserve the scanner's
-scope and filters. Run the baseline tests and all-file prek hook before committing.
-
-The append retains the original tested SHA and canonical JSON matrix digest, validates
-attribution, and rejects conflicting source/event identities. Exact replays change no bytes.
-It writes hardware history only; regeneration updates the presentation separately.
-No command here authorizes a live run, publishes evidence, creates a tag or proves source truth.
-See [release verification](../development.md#evidence-gate) for complete exact-candidate coverage.
-
-Live scenarios remain hand-written; declared definitions (below) are not evidence.
-`uv run --no-sync python scripts/scenario_gap_report.py` reports, offline, the operations
-and rows no registered live scenario exercises, dispatches in scenario functions `SUBTASKS`
-no longer reaches, tools or operations the registry no longer has, and dispatches whose
-argument names the served input schema rejects. It exits 0; `--fail-on-dispatch` exits 1
-on an unregistered, mismatched or unreadable dispatch. `just scenario-gap`
-runs it with that flag as a `static` member, so a dispatch finding fails `just verify`.
-
-Declared scenario definitions (ADR 0247) live in
-`scripts/live_test/scenario_definitions.json`, validated by `scripts/live_test/definitions.py`:
-one `st100-<operation slug>` definition per operation, its read-only or mutating class, and
-arguments in which every target identity is a `{"target": "<kind>"}` placeholder. The report
-checks each definition's arguments against the served schema (`definition-mismatch:`) and
-counts defined operations; a definition never counts as exercised, and nothing runs one.
-`just scenario-definitions` regenerates the registry from `operations.json` and the served
-schemas (ADR 0249): an operation is defined only when every required argument is a target,
-and a mutating one only when every other argument it declares is a target selector, the
-connection argument or `ownership_override`. It prints every other operation as needing a
-hand-written scenario; the suite fails when the committed registry is stale.
+The former release runner and matrix importer are retired. The retained
+[hardware history](hardware-history.md) covers reviewed sources only.
+Read-only captures provide fixtures for offline tests. They do not add a hardware
+observation or meet the [release requirements](../development.md#evidence-gate).
 
 The catalog records no runtime eligibility. `existing-runtime-guards` neither grants
 nor revokes admission: authorization, ownership, validation, capability, and safety

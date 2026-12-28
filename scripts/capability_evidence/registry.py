@@ -1,15 +1,11 @@
-"""Lazy discovery of capability handlers and source observation routes."""
+"""Lazy discovery of capability handlers."""
 
 from __future__ import annotations
 
-import ast
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
-from types import ModuleType
-from typing import cast
 
-from capability_evidence import schema as capability_schema
 from capability_evidence.schema import InventoryError
 
 
@@ -117,94 +113,3 @@ def discover_registry() -> tuple[RegistryTool, ...]:
             )
         )
     return tuple(result)
-
-
-def _source_value(node: ast.AST | None, constants: Mapping[str, object]) -> object:
-    if isinstance(node, ast.Constant):
-        return node.value
-    if isinstance(node, ast.Name):
-        return constants.get(node.id)
-    return None
-
-
-def _module_observation_sites(
-    module: ModuleType | None,
-) -> set[tuple[str, int, str, str | None]]:
-    if module is None:
-        raise InventoryError("cannot resolve observation source module")
-    tree = ast.parse(inspect.getsource(module))
-    constants = {
-        target.id: node.value.value
-        for node in tree.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-        for target in node.targets
-        if isinstance(target, ast.Name)
-    }
-    sites: set[tuple[str, int, str, str | None]] = set()
-    for node in ast.walk(tree):
-        if not (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "record_verified"
-        ):
-            continue
-        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
-        operation = keywords.get("operation")
-        if not isinstance(operation, ast.Constant) or not isinstance(
-            operation.value, str
-        ):
-            raise InventoryError("observation operation must be a literal")
-        values = []
-        arguments = [*node.args, None, None]
-        for field in (
-            arguments[0],
-            keywords.get("scenario"),
-            arguments[1],
-        ):
-            values.append(_source_value(field, constants))
-        row, scenario, label = values
-        if (
-            type(row) is not int
-            or row < 0
-            or not capability_schema.matches(capability_schema.SCENARIO_ID, scenario)
-        ):
-            raise InventoryError(
-                "observation row and scenario must resolve from source constants"
-            )
-        sites.add(
-            (
-                operation.value,
-                row,
-                cast(str, scenario),
-                label if isinstance(label, str) else None,
-            )
-        )
-    return sites
-
-
-def discover_observation_sites() -> dict[tuple[str, int], str]:
-    """Associate result-row identities with scenarios, independently of dispatch IDs."""
-    from live_test.runner import _SCENARIO_MODULES
-
-    sites: dict[tuple[str, int], str] = {}
-    for module in _SCENARIO_MODULES:
-        for operation, row, scenario, _ in _module_observation_sites(module):
-            key = (operation, row)
-            if key in sites and sites[key] != scenario:
-                raise InventoryError(
-                    "observation result-row identity has ambiguous scenarios"
-                )
-            sites[key] = scenario
-    return sites
-
-
-def discover_observation_labels() -> dict[tuple[str, int], set[str]]:
-    """Resolve literal recording labels for observations without a registry tool."""
-    from live_test.runner import _SCENARIO_MODULES
-
-    labels: dict[tuple[str, int], set[str]] = {}
-    for module in _SCENARIO_MODULES:
-        for operation, row, _, label in _module_observation_sites(module):
-            if label is not None:
-                labels.setdefault((operation, row), set()).add(label)
-    return labels

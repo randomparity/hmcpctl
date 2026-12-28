@@ -11,7 +11,6 @@ from hmcpctl.tool_security import Authorize
 
 from .._app import run_sync
 from ..config import build_config
-from ..ssh import _direct
 from ..ssh.transport import run_hmc_command
 from ..tool_registry import (
     annotations_for,
@@ -34,7 +33,7 @@ def hmc_run_command(cmd: str, profile: str | None = None) -> str:
         cmd: Complete HMC CLI command to execute without shell mediation.
         profile: TOML profile name, or the environment-default HMC when omitted.
     """
-    config = _direct.admitted_config(profile) or build_config(profile=profile)
+    config = build_config(profile=profile)
     return run_sync(
         lambda: run_hmc_command(config, cmd, max_output_bytes=_SERVED_OUTPUT_BYTES)
     )

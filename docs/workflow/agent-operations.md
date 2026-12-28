@@ -45,8 +45,7 @@ pager, or a prompt will stall the agent with no recovery path.
       field by `just env-vars`), `docs/hmc-cli-cheatsheet.md` and
       `docs/authorization-audit.md` (opened by `tests/`), ADR 0029's inventory
       block (parsed by `tests/unit/test_public_api.py`), and `CHANGELOG.md`,
-      `CONTRIBUTING.md`, `README.md`, `SECURITY.md`, and root `AGENTS.md`
-      (live-evidence wording in `tests/test_live_testing_doc.py`).
+      `CONTRIBUTING.md`, `README.md`, and `SECURITY.md`.
     - **Name-asserted only:** `just adr-numbering` checks an ADR's *filename*
       and H1, never its body — so editing an ADR's prose is not caught by that
       gate. Most ADRs are in this class, which is why a prose-only ADR edit is
@@ -376,21 +375,13 @@ locally. Hosted CI no longer supplies native arm64 evidence (ADR 0210).
 
 **CI distributes tests and combines coverage per Python version (ADR 0309).**
 Each version runs `UV_NO_SYNC=1 uv run --no-sync prek run --all-files` once
-and, starting at the same time (ADR 0383), five separate test groups:
-`domain-and-unit`, `application`, `procedure-arms-pairing`, `procedure-arms-rest` and
-`tooling`.
-[ADR 0387](../adr/0387-rebalance-four-test-groups.md) assigns the broad CLI integration
-suites `tests/app/test_cli_commands.py` and `tests/app/test_cli_e2e.py` to
-`domain-and-unit`. Other application children and the two application-unit files
-remain in `application`; script tests run in `tooling`.
-[ADR 0558](../adr/0558-split-procedure-arms.md) divides the root `tests/test_live*.py` files:
-`procedure-arms-pairing` runs the four files in `PAIRING_ARMS` in `scripts/run_tests.py`,
-and `procedure-arms-rest` runs all others, new files included. When the two jobs drift
-apart, measure the files from the JUnit artifacts and change that list.
-The selector keeps a catch-all for other tests and complementary application exclusions.
+and, starting at the same time (ADR 0383), five separate test groups.
+`cli-integration` runs `tests/app/test_cli_commands.py` and `tests/app/test_cli_e2e.py`.
+`application` runs the rest of `tests/app/` and the two registry and schema tests listed
+in `APPLICATION_UNITS`. The remaining `tests/unit/` files run in `unit`. Script tests
+run in `tooling`, and `domain` collects all remaining tests.
 A paired-runner regression compares actual full-suite node IDs with the disjoint
-five-group union on each normal CI interpreter. The
-[timing evidence](test-group-rebalance-1998.md) records the measured basis and limits.
+five-group union on each normal CI interpreter.
 `just test-group <group>` retains timings, JUnit and branch data; its success
 means combined coverage is still pending.
 The existing per-version `ci` verification checks require successful producers

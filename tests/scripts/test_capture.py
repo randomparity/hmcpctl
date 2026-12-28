@@ -17,9 +17,9 @@ import pytest
 from conftest import live_fixture
 from defusedxml import ElementTree
 
-LIVE_TEST_ROOT = Path(__file__).parents[2] / "scripts"
-sys.path.insert(0, str(LIVE_TEST_ROOT))
-from live_test import capture  # noqa: E402
+SCRIPTS_ROOT = Path(__file__).parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS_ROOT))
+import capture  # noqa: E402
 
 from hmcpctl.client.core import HMCClient  # noqa: E402
 from hmcpctl.jobs.requests import deploy_partition_template_job  # noqa: E402

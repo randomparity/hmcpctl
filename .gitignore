@@ -1,10 +1,9 @@
 # Live integration test results (contains raw API data with internal hostnames/IPs/serials)
 test-results*.json
-# Raw HMC captures from scripts/live_test/capture.py (hostnames, UUIDs, serials)
+# Raw HMC captures from scripts/capture.py (hostnames, UUIDs, serials)
 *.capture.jsonl
 hmc-captures/
-# `_write_results` writes through `tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp")`,
-# so a crash between the write and the rename strands the whole document here.
+# Keep temporary copies of private legacy results out of Git.
 .test-results*.tmp
 
 # Python-generated files

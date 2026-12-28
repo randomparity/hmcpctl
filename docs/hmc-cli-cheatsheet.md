@@ -61,8 +61,7 @@ lshmc -n          # network settings
 ```
 
 **Repository use:** `read_sriov_environment` calls `lshmc -V` to obtain the
-HMC release string that drives SR-IOV capability admission.  `scripts/live_test_runner.py`
-calls it as a smoke-test sanity check.
+HMC release string that drives SR-IOV capability admission.
 
 ---
 
@@ -129,8 +128,7 @@ Common filter names: `lpar_names`, `lpar_ids`, `profile_names`.
 **Repository use:** UUID→name resolution (`resolve_system_cli_name`, `_ssh_lpar_name`);
 LPAR description, MSP, proc-compat reads (`get_lpar_description`, `get_lpar_msp`,
 `get_lpar_proc_compat`); SR-IOV LPAR-state and profile reads
-(`read_sriov_lpar_state`, `read_sriov_profile_ports`); live-test baseline and
-final inventory in `scripts/live_test_runner.py`.
+(`read_sriov_lpar_state`, `read_sriov_profile_ports`).
 
 ---
 
@@ -258,9 +256,6 @@ viosvrcmd -m <system> -p <vios-name> -c "lsmap -all -npiv"
 
 **`-c`** takes an ioscli command *without* the `ioscli` prefix.  The command
 string is run inside the VIOS shell by the HMC; do not prefix it with `ioscli`.
-
-**Repository use:** `scripts/live_test_runner.py` uses `viosvrcmd` during
-live-test cleanup to inspect VIOS state.
 
 ---
 
@@ -570,8 +565,7 @@ rmvterm -m <system> --id <lpar-id>
 Must be run before `rmsyscfg` when an open virtual terminal is attached to the
 LPAR.
 
-**Repository use:** place_lpars cleanup loops; `scripts/live_test_runner.py`
-cleanup; available via `hmc_run_command`.
+**Repository use:** place_lpars cleanup loops; available via `hmc_run_command`.
 
 ---
 
@@ -671,4 +665,3 @@ Validated against live P9, P10, and P11 managed systems on HMC V10R3M1060 and HM
 - [IBM HMC commands reference (Power10)](https://www.ibm.com/docs/en/power10/7063-CR1?topic=hmc-commands)
 - [`src/hmcpctl/ssh/commands.py`](../src/hmcpctl/ssh/commands.py) — shared SSH command construction
 - [`src/hmcpctl/server_tools/vios/core.py`](../src/hmcpctl/server_tools/vios/core.py) — VIOS backup commands
-- [`scripts/live_test_runner.py`](../scripts/live_test_runner.py) — live-test uses of HMC CLI

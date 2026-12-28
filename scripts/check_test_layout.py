@@ -11,13 +11,9 @@ from pathlib import Path, PurePosixPath
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CANONICAL_CONFTEST = "tests/conftest.py"
 
-# AGENTS.md documents two scripts that predate the tests/scripts/test_<name>.py
-# convention. Each maps to the module that actually covers it, and that module
-# must exist: an exception whose target was deleted would otherwise excuse the
-# script from coverage entirely.
+# Check the documented exception against the module that covers it.
 _TEST_MODULE_EXCEPTIONS = {
     "scripts/check_env_vars.py": "tests/test_env_var_guard.py",
-    "scripts/live_test_runner.py": "tests/test_live_runner.py",
 }
 
 
@@ -55,12 +51,7 @@ def unexpected_conftests(repo_root: Path) -> tuple[str, ...]:
 
 
 def _executable_scripts(paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Return the top-level ``scripts/*.py`` entry points.
-
-    Modules under ``scripts/live_test/`` are library code the runner imports,
-    never invoked directly, and they are covered by behaviour-grouped modules
-    rather than one apiece. The convention governs what an operator can run.
-    """
+    """Return top-level entry points, excluding library modules in subpackages."""
     return tuple(
         sorted(
             path

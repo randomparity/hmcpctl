@@ -471,7 +471,6 @@ def _check_or_write_runtime_projection(
     inventory: Path,
 ) -> list[str]:
     import hardware_history
-    import hardware_matrix
 
     try:
         context = hardware_history.HistoryContext(
@@ -480,9 +479,8 @@ def _check_or_write_runtime_projection(
         history = hardware_history.validate_history(
             hardware_history.load_json(inventory / "hardware-history.json"), context
         )
-        release = hardware_matrix.release_evidence(ROOT, inventory)
         rendered = capability_verification.render_runtime_projection(
-            records, registry, history, release
+            records, registry, history
         )
         if output is None:
             return _check_runtime_projection(DEFAULT_RUNTIME_PROJECTION, rendered)
@@ -491,7 +489,6 @@ def _check_or_write_runtime_projection(
         OSError,
         InventoryError,
         hardware_history.HistoryError,
-        hardware_matrix.MatrixError,
     ) as error:
         return [f"cannot process runtime projection: {error}"]
     print(f"wrote runtime projection: {output}")

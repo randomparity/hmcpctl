@@ -9,9 +9,8 @@
   when complete and preserve durable decisions in ADRs or specs.
 - The optional `refs/` corpus is local-only. Cite `docs/refs/<path>:<line>` and
   report search results; never reproduce its prose in tracked files.
-- Live matrices must come from `scripts/live_test_evidence.py` and identify the
-  tested commit. Check subsequent changes before citing evidence. Never publish
-  raw `test-results-*.json`; see [live testing](live-testing.md).
+- Cite historical observations only for the tested commit. Keep raw results
+  private and follow [live testing](live-testing.md) for hardware access.
 - Documentation extensions are not proof of squash eligibility: consult the
   [merge classification](workflow/agent-operations.md#non-interactive-shell-discipline).
 

@@ -36,31 +36,16 @@ def test_command_accepts_empty_history(tmp_path: Path) -> None:
     assert result.stdout == "hardware history: 0 validated observations\n"
 
 
-def forget_script_modules(loaded: set[str]) -> None:
-    """Drop modules imported from scripts/ since ``loaded`` was taken."""
-    scripts = f"{SCRIPT.parent}{os.sep}"
-    for name in sorted(set(sys.modules) - loaded, reverse=True):
-        if str(getattr(sys.modules[name], "__file__", "")).startswith(scripts):
-            del sys.modules[name]
-            parent, _, child = name.rpartition(".")
-            if parent in sys.modules:
-                vars(sys.modules[parent]).pop(child, None)
-
-
 @pytest.fixture
 def history(monkeypatch):
     import importlib.util
 
-    loaded = set(sys.modules)
-    # validate_provenance imports its sibling hardware_matrix by name.
-    monkeypatch.syspath_prepend(str(SCRIPT.parent))
     spec = importlib.util.spec_from_file_location("hardware_history", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
-    yield module
-    forget_script_modules(loaded)
+    return module
 
 
 @pytest.fixture
@@ -1095,3 +1080,20 @@ def test_missing_unasserted_snapshot_row_preserves_both_outputs(
     output = capsys.readouterr()
     assert output.out == "" and "source snapshot" in output.err
     assert {name: (inventory / name).read_bytes() for name in before} == before
+
+
+def test_unreviewed_matrix_cannot_add_hardware_history(history, context):
+    record = manual_record(history)
+    reference = "https://github.com/randomparity/hmcpctl/issues/1#issuecomment-1"
+    record["provenance"].update(
+        kind="generated-matrix",
+        reference=reference,
+        event="row-1",
+        limitations=[],
+        recovery_reference=None,
+    )
+    record["id"] = history.record_identity(reference, "row-1")
+    record["observed_at"] = "2026-01-01T00:00:00Z"
+    record["scenario"] = "st1-read"
+    with pytest.raises(history.HistoryError, match="reviewed source"):
+        history.validate_record(record, context)

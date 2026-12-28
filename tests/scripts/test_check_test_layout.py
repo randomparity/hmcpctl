@@ -55,29 +55,26 @@ def test_accepts_script_with_its_test_module(tmp_path: Path) -> None:
     root = _repository(
         tmp_path,
         "tests/conftest.py",
-        "scripts/live_test_evidence.py",
-        "tests/scripts/test_live_test_evidence.py",
+        "scripts/example.py",
+        "tests/scripts/test_example.py",
     )
 
     assert check_test_layout.main(["--repo-root", str(root)]) == 0
 
 
 def test_rejects_script_without_a_test_module(tmp_path: Path, capsys) -> None:
-    root = _repository(tmp_path, "tests/conftest.py", "scripts/live_test_evidence.py")
+    root = _repository(tmp_path, "tests/conftest.py", "scripts/example.py")
 
     assert check_test_layout.main(["--repo-root", str(root)]) == 1
     error = capsys.readouterr().err
-    assert (
-        "scripts/live_test_evidence.py -> tests/scripts/test_live_test_evidence.py"
-        in error
-    )
+    assert "scripts/example.py -> tests/scripts/test_example.py" in error
     assert "one test module per scripts/ entry point" in error
 
 
-def test_ignores_live_test_package_modules(tmp_path: Path) -> None:
-    """Library modules under scripts/live_test/ are outside the convention."""
+def test_ignores_nested_package_modules(tmp_path: Path) -> None:
+    """Library modules under scripts/capability_evidence/ are outside the convention."""
     root = _repository(
-        tmp_path, "tests/conftest.py", "scripts/live_test/arms/vmedia.py"
+        tmp_path, "tests/conftest.py", "scripts/capability_evidence/schema.py"
     )
 
     assert check_test_layout.main(["--repo-root", str(root)]) == 0
@@ -87,8 +84,8 @@ def test_accepts_a_documented_exception(tmp_path: Path) -> None:
     root = _repository(
         tmp_path,
         "tests/conftest.py",
-        "scripts/live_test_runner.py",
-        "tests/test_live_runner.py",
+        "scripts/check_env_vars.py",
+        "tests/test_env_var_guard.py",
     )
 
     assert check_test_layout.main(["--repo-root", str(root)]) == 0
@@ -96,11 +93,11 @@ def test_accepts_a_documented_exception(tmp_path: Path) -> None:
 
 def test_rejects_an_exception_whose_module_is_gone(tmp_path: Path, capsys) -> None:
     """A deleted exception target is a violation, not a silent pass."""
-    root = _repository(tmp_path, "tests/conftest.py", "scripts/live_test_runner.py")
+    root = _repository(tmp_path, "tests/conftest.py", "scripts/check_env_vars.py")
 
     assert check_test_layout.main(["--repo-root", str(root)]) == 1
     assert (
-        "scripts/live_test_runner.py -> tests/test_live_runner.py"
+        "scripts/check_env_vars.py -> tests/test_env_var_guard.py"
         in capsys.readouterr().err
     )
 

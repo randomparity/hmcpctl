@@ -138,8 +138,8 @@ def _scalar(element: Element, tag: str) -> str:
 
 
 def _entry_key(element: Element) -> str:
-    # Atom envelope whitespace is accepted on ST42 receipts. Only the envelope
-    # can carry a URN prefix. Validate the UUID inside it without further trimming.
+    # Only the Atom envelope can carry a URN prefix. Validate the UUID inside
+    # it without further trimming.
     value = _scalar(element, _ATOM + "id")
     return resource_uuid_key(value.removeprefix("urn:uuid:"))
 
