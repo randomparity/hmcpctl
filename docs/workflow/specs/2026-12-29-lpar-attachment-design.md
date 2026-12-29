@@ -68,6 +68,22 @@ links, registry relations, shorthand and unbound aliases. Keep the framing
 and header checks on the transport. Logon, quick JSON, the empty delete
 acknowledgement and absent-resource status have no resource link contract.
 
+Run one spelling check on the decoded XML values before resolving links or
+folding relation names. Use the existing network URI component parser. Require
+ASCII roles and explicit paths rooted at `/rest/api/uom/`, either root-relative
+with exactly one opening slash or absolute HTTPS with authority. Refuse even
+empty query or fragment delimiters, encoded aliases and dot segments. Only
+a job entry's matching `nulljobs` SELF and the job's direct relative save
+request echo can omit the root. Retain the existing placement, exact relation,
+origin, parent, identity and request-path comparisons after this check.
+
+- Inventory reads and the creation receipt enter through the checked XML root.
+  This includes console, system, switches, guest, controls, profiles and both
+  adapter kinds. Check a nonempty attachment receipt at this same boundary
+  before the network reader projects it. Empty replies supply no links.
+- Job submission, public waiting and verification enter through the original
+  document inspection hook before selecting an entry. Refuse unsupported
+  spellings at the first affected reply, before a subsequent write.
 - Read the console version before the baseline. Pin the console entry UUID
   and version at admission and on both save paths. Require management console
   references to identify this console or the console collection.
