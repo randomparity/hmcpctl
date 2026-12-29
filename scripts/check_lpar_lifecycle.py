@@ -616,6 +616,7 @@ class ControlClient(api.HMCClient):
 
     def switches(self, response, root, path):
         for entry, node in checked_entries(root, response, "VirtualSwitch", path):
+            check_placement(node, "VirtualSwitch")
             self.check_system(node, str(response.request.url))
             check_field(node, "Metadata/Atom/AtomID", _entry_key(entry), required=True)
             for field in ("SwitchName", "SwitchID"):
@@ -737,6 +738,7 @@ class ControlClient(api.HMCClient):
         uuid, original = observed(self.adapter)
         require(mac == original)
         check_field(card, "AdapterUUID", uuid)
+        check_field(card, "AdapterType", "Client")
 
     def resources(self, node, processor, memory):
         cpu = one(node, processor)
@@ -902,9 +904,8 @@ def resource_placement(node, approved):
             if (
                 ("Processor" in name and name != "DesiredProcessorCompatibilityMode")
                 or "ProcessingUnits" in name
-                or name
+                or name.removeprefix("Current")
                 in {
-                    "CurrentSharingMode",
                     "UncappedWeight",
                     "SharingMode",
                     "ProfileMemory",
@@ -923,16 +924,10 @@ def clean_job(root):
     # The facade projects the selected job, leaving feed-level evidence behind.
     for item in root.iter():
         for key in (item.tag, *item.attrib):
+            name = localname(key).casefold()
             require(
-                localname(key).casefold()
-                not in {
-                    "errordata",
-                    "error",
-                    "errors",
-                    "result",
-                    "returncode",
-                    "detailedstatus",
-                }
+                "error" not in name
+                and name not in {"result", "returncode", "detailedstatus"}
             )
     jobs = [node for node in root.iter() if node.tag in _JOB_TAGS]
     [job] = jobs
@@ -991,6 +986,7 @@ PLACEMENT = {
     "LogicalPartition": LPAR,
     "VirtualIOServer": LPAR,
     "LogicalPartitionProfile": PROFILE,
+    "VirtualSwitch": SYSTEM | {"SwitchID", "SwitchName", "SwitchMode"},
 }
 RESERVED = LPAR | PROFILE | set(PLACEMENT) | {"AtomID", "AtomCreated", "UUID"}
 MEMORY = "AssociatedSystemMemoryConfiguration"
@@ -1034,6 +1030,12 @@ def check_placement(node, kind):
     for field in ("AtomID", "AtomCreated"):
         direct.add(optional_element(node, UOM_NS, "Metadata/Atom/" + field))
     reserved = RESERVED
+    if kind == "VirtualSwitch":
+        reserved = (
+            RESERVED
+            | PLACEMENT[kind]
+            | {"SwitchUUID", "VirtualSwitchUUID", "ManagedSystemUUID"}
+        )
     if kind == "ManagedSystem":
         direct.update(
             optional_element(node, UOM_NS, field)

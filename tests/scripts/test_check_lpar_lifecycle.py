@@ -31,7 +31,7 @@ from hmcpctl import config as settings
 from hmcpctl.documents.common import UOM_NS
 from hmcpctl.operations import jobs
 from hmcpctl.ssh import lpar, profiles
-from hmcpctl.xmlutil import ATOM_NS
+from hmcpctl.xmlutil import ATOM_NS, WEB_NS
 
 SCRIPT = Path(__file__).parents[2] / "scripts/check_lpar_lifecycle.py"
 SHA = "ab" * 20
@@ -1296,7 +1296,7 @@ def job_reply(lab):
     )
 
 
-def cycle_documents(lab):
+def cycle_documents(lab, *, saved_io):
     docs = lab.documents
     for key in ("list", "guest"):
         path, body = docs[key]
@@ -1322,7 +1322,7 @@ def cycle_documents(lab):
         "<ProfileType>REG_LPAR_PROFILE_TYPE</ProfileType>"
         + CPU
         + MEMORY
-        + IO
+        + saved_io
         + "</LogicalPartitionProfile>",
     )
     docs["fresh"] = profile_path.replace(original, saved), fresh
@@ -1401,7 +1401,14 @@ def child_routes(router, lab, fault):
 
 def routes(router, lab, fault, lost, absence):
     mock_session(router)
-    cycle_documents(lab)
+    saved_io = IO
+    if fault == "client":
+        saved_io = changed(
+            IO,
+            "<MaCAddressValue>",
+            "<AdapterType>Client</AdapterType><MaCAddressValue>",
+        )
+    cycle_documents(lab, saved_io=saved_io)
     listings = observations(lab, fault)
     shown = listings[-2]
     inventory = listings[:8] + [with_children(lab, shown, saved=False)] * 5
@@ -1824,6 +1831,7 @@ def check_stop(actual, expected, order, index, field):
         "job",
         "save",
         "attach",
+        "switch",
         "profiles",
         "member",
         "fresh",
@@ -1970,6 +1978,15 @@ def test_lost_observation(cycle, monkeypatch, index):
     "old,new",
     [
         ("</feed>", "<ErrorData/></feed>"),
+        (
+            "</feed>",
+            (
+                f'<HttpErrorResponse xmlns="{WEB_NS}">'
+                "<Message>failed</Message></HttpErrorResponse></feed>"
+            ),
+        ),
+        ("<feed ", '<feed ErrorMessage="failed" '),
+        ("<Status>", '<Status errorCode="42">'),
         ("</feed>", "<result>failed</result></feed>"),
         ("</feed>", "<detailedStatus>failed</detailedStatus></feed>"),
         ("<feed ", '<feed returnCode="1" '),
@@ -2035,6 +2052,7 @@ def test_job_stops_after_one_poll(cycle, monkeypatch, fault):
     "extra",
     [
         "<SharedProcessorConfiguration/>",
+        "<CurrentUncappedWeight>9</CurrentUncappedWeight>",
         (
             "<ProcessorAttributes>"
             "<HasDedicatedProcessors>false</HasDedicatedProcessors></ProcessorAttributes>"
@@ -2044,6 +2062,10 @@ def test_job_stops_after_one_poll(cycle, monkeypatch, fault):
 def test_default_contents(cycle, monkeypatch, index, extra):
     marker = "<ProfileName>default"
     exercise(cycle, monkeypatch, index=index, field=(marker, extra + marker))
+
+
+def test_explicit_client_role(cycle):
+    assert cycle.cycle("client") == (0, report("PASS", "PASS", "restored"), (1, 1, 1))
 
 
 @pytest.mark.parametrize("index", positions("fresh") + positions("profiles")[-2:])
@@ -2088,6 +2110,12 @@ def test_default_contents(cycle, monkeypatch, index, extra):
         ("<MinimumProcessors>2", "<MinimumProcessors>1"),
         ("<MaximumMemory>131072", "<MaximumMemory>131073"),
         ("MaCAddressValue>02", "MaCAddressValue>04"),
+        ("<MaCAddressValue>", "<AdapterType>Server</AdapterType><MaCAddressValue>"),
+        (
+            "</ProcessorAttributes>",
+            "</ProcessorAttributes><CurrentUncappedWeight>9</CurrentUncappedWeight>",
+        ),
+        ("<ProcessorAttributes>", '<ProcessorAttributes CurrentUncappedWeight="9">'),
         (
             "<MaCAddressValue>",
             "<Extra><PortVLANID>1</PortVLANID></Extra><MaCAddressValue>",
@@ -2153,6 +2181,11 @@ def test_adapter_identity(cycle, monkeypatch, index):
     [
         (">lab<", ">other<"),
         ("<SwitchID>0", "<SwitchID>4"),
+        ("<VirtualSwitch ", '<VirtualSwitch SwitchID="9" '),
+        ("<VirtualSwitch ", '<VirtualSwitch SwitchName="other" '),
+        ("<VirtualSwitch ", '<VirtualSwitch SystemUUID="wrong" '),
+        ("<SwitchID>", "<Other><SystemUUID>wrong</SystemUUID></Other><SwitchID>"),
+        ("<SwitchID>", "<Other><AtomID>wrong</AtomID></Other><SwitchID>"),
         ("<SwitchID>", "<Extra><SwitchID>9</SwitchID></Extra><SwitchID>"),
     ],
 )
@@ -2184,6 +2217,10 @@ def test_collision(cycle, monkeypatch, index):
     [
         ("<DesiredProcessors>2", "<DesiredProcessors>4"),
         ("<PartitionID>7", "<PartitionID>8"),
+        (
+            "<PartitionID>7",
+            "<CurrentUncappedWeight>9</CurrentUncappedWeight><PartitionID>7",
+        ),
         ("<PartitionUUID>", "<PartitionUUID>wrong"),
         (STAMP, STAMP.replace("example", "different")),
     ],
