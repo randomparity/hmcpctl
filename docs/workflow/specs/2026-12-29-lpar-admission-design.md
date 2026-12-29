@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Implement #2635 under [the approved split](https://github.com/randomparity/hmcpctl/issues/2635#issuecomment-8194416886).
+Implement #2635 under [the approved redesign](https://github.com/randomparity/hmcpctl/issues/2635#issuecomment-8195615815).
 Replace the interim read command. Keep the checks from #2653, #2654, #2657 and #2659
 in one script, with one client and a private in-memory baseline. No saved proof or
 existing guest can authorize a write. Hold execution and #2643 for #2652.
@@ -50,6 +50,19 @@ Keep exact names and original UUID spelling on requests. No live testing or rele
    full commit when available, operation outcomes and cleanup. Exit zero only
    on both verified operations and restoration. Exercise both simulated labs.
 
+## Coverage of original replies
+
+Use one bounded exchange before the client or facade consumes a REST reply.
+Check framing and refuse Location and Content-Location even for equivalent targets.
+This costs false refusals but avoids ambiguous targets. Include logon and logoff,
+system summaries and details, LPAR and VIOS feeds, creation, guest and profile
+reads, adapter feed, final power, deletion and direct absence. Test one changed
+header at each position in both labs, including restoration after lost deletion.
+For each partition entry, compare supplied PartitionType with the native role
+by UUID. Include unrelated AIX/Linux, OS400 and Virtual IO Server controls.
+Permit sparse unrelated types. Require the guest type through deletion.
+Test each sample with one changed role and a matching control.
+
 ## Why the original replies matter
 
 The fleet memory path permits a sparse bound. REST refusal can select native
@@ -57,6 +70,8 @@ creation and lookup by name. A failed profile read can become an unavailable
 result. Even response-size errors carry HTTP status. Keep the facade for writes
 and extend existing checks before projection using the effective REST origin
 for links. Separate sessions would still need these checks and add authentication.
+Routing absence through normal inventory would need special state for the 404.
+Keep a distinct absence check using the same bounded exchange.
 
 ## Failure model
 
