@@ -166,6 +166,7 @@ async def check_controls(
         require(re.fullmatch("[1-9][0-9]*", slot) and int(slot) <= 65535)
         require(re.fullmatch("[1-9][0-9]*", vlan) and int(vlan) <= 4094)
         require(re.fullmatch("[0-9A-Fa-f]{12}", mac))
+        require(int(mac[:2], 16) & 1 == 0)
 
 
 async def check(args: argparse.Namespace, config: HMCConfig) -> None:
