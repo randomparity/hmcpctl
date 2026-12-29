@@ -442,6 +442,14 @@ def test_control_boundaries(lab):
 STAMP = "[hmcpctl owner:hmcpctl created:2026-01-01] [caller example]"
 
 
+SAVED_NIC = """<IOConfigurationInstance><ProfileVirtualIOAdapters>
+<ProfileVirtualIOAdapterSubclass><ProfileClientNetworkAdapter>
+<VirtualSlotNumber>4</VirtualSlotNumber><MaCAddressValue>001122334455</MaCAddressValue>
+<PortVLANID>42</PortVLANID><VirtualSwitchID>0</VirtualSwitchID>
+</ProfileClientNetworkAdapter></ProfileVirtualIOAdapterSubclass>
+</ProfileVirtualIOAdapters></IOConfigurationInstance>"""
+
+
 def control_documents(lab):
     def feed(body):
         return f'<feed xmlns="{ATOM_NS}">{body}</feed>'
@@ -541,6 +549,21 @@ def test_control(control):
     control.check(0)
 
 
+def test_control_parent_metadata(control):
+    path, xml = control.documents["member"]
+    extra = f"""<SystemName ksv="V1_0">{control.frame}</SystemName>
+        <SystemUUID>{control.system.upper()}</SystemUUID>
+        <PartitionUUID kxe="false">{control.guest.upper()}</PartitionUUID>
+        <PartitionName kb="ROR">other</PartitionName><PartitionID>7</PartitionID>
+        <AssociatedManagedSystem rel="related"
+            href="/rest/api/uom/ManagedSystem/{control.system}"/>"""
+    control.documents["member"] = (
+        path,
+        xml.replace("<ProfileName>", extra + "<ProfileName>"),
+    )
+    control.check(0)
+
+
 @pytest.mark.parametrize(
     "tail",
     [
@@ -599,6 +622,10 @@ def test_control_interrupt(control):
         ("guest", "owner:hmcpctl", "owner:other"),
         ("guest", "not activated", "running"),
         ("guest", ">false<", ">true<"),
+        ("guest", "<IsOperationInProgress>", '<IsOperationInProgress value="true">'),
+        ("system", "<SystemName>", '<SystemName value="other">'),
+        ("profiles", "<ProfileName>", SAVED_NIC + "<ProfileName>"),
+        ("member", "<ProfileName>", SAVED_NIC + "<ProfileName>"),
         ("list", "<PartitionID>", "<SystemName>different</SystemName><PartitionID>"),
         ("guest", "<PartitionID>", "<PartitionID>8</PartitionID><PartitionID>"),
         ("member", "<ProfileName>", '<ProfileName value="other">'),
@@ -633,6 +660,7 @@ def test_control_interrupt(control):
         ("member", "/LogicalPartition/", "/LogicalPartition/bad"),
         ("profiles", ">default<", ">other<"),
         ("profiles", ">17<", ">18<"),
+        ("member", "<SettingID>17</SettingID>", ""),
         ("profiles", "</SettingID>", "</SettingID><SettingID>17</SettingID>"),
         ("profiles", "MANAGEMENT_CONSOLE", "next"),
         ("profiles", "</feed>", "<itemsPerPage>0</itemsPerPage></feed>"),
@@ -649,6 +677,28 @@ def test_control_xml(control, target, old, new):
     path, xml = control.documents[target]
     assert old in xml
     control.documents[target] = (path, xml.replace(old, new))
+    control.check(1, target)
+
+
+@pytest.mark.parametrize(
+    "target,field",
+    [
+        ("guest", "<SystemName value='other'>{frame}</SystemName>"),
+        ("guest", "<SystemUUID>{vios}</SystemUUID>"),
+        ("profiles", "<PartitionUUID>{vios}</PartitionUUID>"),
+        ("member", "<PartitionID>8</PartitionID>"),
+        ("member", "<PartitionName>io</PartitionName>"),
+        (
+            "member",
+            '<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{vios}"/>',
+        ),
+    ],
+)
+def test_control_conflicting_parent(control, target, field):
+    path, xml = control.documents[target]
+    end = "</LogicalPartition>" if target == "guest" else "</LogicalPartitionProfile>"
+    extra = field.format(frame=control.frame, vios=control.vios)
+    control.documents[target] = (path, xml.replace(end, extra + end))
     control.check(1, target)
 
 

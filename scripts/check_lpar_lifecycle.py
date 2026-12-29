@@ -28,6 +28,7 @@ from hmcpctl.client.volume_group_inventory import (  # noqa: E402
     _ATOM,
     _UOM,
     _entry_key,
+    _parent,
     _path,
     _reference,
 )
@@ -203,12 +204,15 @@ async def check_controls(
 class ControlClient(api.HMCClient):
     """Check the original bounded replies before the facade flattens XML."""
 
-    async def bind(self, args, frame, guests):
+    def __init__(self, config, args):
+        super().__init__(config)
         self.system_name = args.system
         self.system = args.system_uuid
         self.guest = args.control_uuid
         self.key = resource_uuid_key(self.guest)
         self.profile_paths: set[str] = set()
+
+    async def bind(self, args, frame, guests):
         self.inventory = {
             resource_uuid_key(uid): (name, number, role)
             for uid, name, number, role in guests
@@ -249,15 +253,7 @@ class ControlClient(api.HMCClient):
     def inspect(self, response, path):
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
-        require(response.status_code == 200)
-        require(not {"location", "content-location"}.intersection(response.headers))
-        payload = _payload(response, path)
-        if not payload:
-            raise ValueError("Missing XML observation")
-        root = _root(payload)
-        for child in root.iter():
-            if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
-                require(child in root and root.tag == _ATOM + "feed")
+        root = checked_root(response, path)
         origin = str(response.request.url)
         if kind == "ClientNetworkAdapter":
             # list_adapters validates the network envelope and inventory.
@@ -265,35 +261,59 @@ class ControlClient(api.HMCClient):
                 check_link(link, origin, path)
             return
         pairs = checked_entries(root, response, kind, path)
+        for _, node in pairs:
+            self.check_system(node, origin)
         if kind in {"LogicalPartition", "VirtualIOServer"}:
             self.partitions(pairs, kind, origin)
         if kind == "LogicalPartitionProfile":
             [(_, node)] = pairs
             self.profile(node, root.tag == _ATOM + "feed")
 
+    def check_system(self, node, origin):
+        metadata = optional_element(node, UOM_NS, "Metadata")
+        if metadata is not None:
+            net._metadata(metadata)
+        check_field(node, "SystemName", self.system_name)
+        check_field(node, "SystemUUID", self.system)
+        check_field(node, "IsOperationInProgress", "false")
+        if optional_element(node, UOM_NS, "AssociatedManagedSystem") is not None:
+            _parent(
+                node,
+                "AssociatedManagedSystem",
+                origin,
+                _path("/rest/api/uom/ManagedSystem/" + self.system),
+            )
+
     def partitions(self, pairs, kind, origin):
         for entry, node in pairs:
-            name, number, role = self.inventory[_entry_key(entry)]
+            key = _entry_key(entry)
+            name, number, role = self.inventory[key]
             require((kind == "VirtualIOServer") == (role == "vioserver"))
-            require(scalar(node, "PartitionName") == name)
-            if optional_element(node, UOM_NS, "PartitionID") is not None:
-                require(scalar(node, "PartitionID") == number)
+            if key != self.key:
+                check_field(node, "PartitionName", name, required=True)
+                check_field(node, "PartitionID", number)
+                check_field(node, "PartitionUUID", key)
         if kind == "LogicalPartition":
             [control] = [node for entry, node in pairs if _entry_key(entry) == self.key]
             self.partition(control, origin)
 
     def profile(self, node, listing):
-        net._metadata(node.find(_UOM + "Metadata"))
-        require(scalar(node, "ProfileName") == self.expected["DefaultProfileName"])
+        check_field(node, "PartitionUUID", self.guest)
+        for field in ("PartitionName", "PartitionID"):
+            check_field(node, field, self.expected[field])
+        check_field(
+            node, "ProfileName", self.expected["DefaultProfileName"], required=True
+        )
         association = optional_element(node, UOM_NS, "AssociatedPartition")
         if association is None:
             raise ValueError("Missing profile parent")
         require(association.get("rel", "related") == "related")
         net._leaf(association, net._METADATA | {"href", "rel"})
         require_no_network(node)
-        net._leaf(node.find(_UOM + "ProfileName"), net._METADATA)
-        net._leaf(node.find(_UOM + "SettingID"), net._METADATA)
         setting = scalar(node, "SettingID")
+        if setting is None:
+            raise ValueError("Missing profile setting")
+        net._leaf(node.find(_UOM + "SettingID"), net._METADATA)
         created = scalar(node, "Metadata/Atom/AtomCreated")
         require(
             setting
@@ -307,26 +327,10 @@ class ControlClient(api.HMCClient):
             require(self.profile_identity == (setting, created))
 
     def partition(self, node, origin):
-        require(resource_uuid_key(scalar(node, "PartitionUUID")) == self.key)
-        net._leaf(node.find(_UOM + "PartitionUUID"), net._METADATA)
-        metadata = optional_element(node, UOM_NS, "Metadata")
-        if metadata is not None:
-            net._metadata(metadata)
-        if optional_element(node, UOM_NS, "SystemName") is not None:
-            require(scalar(node, "SystemName") == self.system_name)
+        require(optional_element(node, UOM_NS, "AssociatedManagedSystem") is not None)
+        check_field(node, "PartitionUUID", self.guest, required=True)
         for field, value in self.expected.items():
-            require(scalar(node, field) == value)
-            net._leaf(node.find(_UOM + field), net._METADATA)
-        parent = optional_element(node, UOM_NS, "AssociatedManagedSystem")
-        if parent is None:
-            raise ValueError("Missing guest parent")
-        require(
-            _reference(parent.get("href"), origin, "")
-            == _path("/rest/api/uom/ManagedSystem/" + self.system)
-        )
-        net._link(parent, net._METADATA | {"href", "rel"})
-        if optional_element(node, UOM_NS, "IsOperationInProgress") is not None:
-            require(scalar(node, "IsOperationInProgress") == "false")
+            check_field(node, field, value, required=True)
         require_no_network(node)
         self.profile_links(node, origin)
 
@@ -368,11 +372,42 @@ class ControlClient(api.HMCClient):
         require(not await self.list_adapters(self.guest, "ClientNetworkAdapter"))
 
 
+def check_field(node, field, expected, *, required=False):
+    element = optional_element(node, UOM_NS, field)
+    if element is None:
+        require(not required)
+        return
+    net._leaf(element, net._METADATA)
+    value = scalar(node, field)
+    if field.endswith("UUID"):
+        require(resource_uuid_key(value) == resource_uuid_key(expected))
+    else:
+        require(value == expected)
+
+
 def require_no_network(node):
+    for child in node.iter():
+        require(
+            localname(child.tag)
+            not in {"ClientNetworkAdapter", "ProfileClientNetworkAdapter"}
+        )
     network = optional_element(node, UOM_NS, "ClientNetworkAdapters")
     if network is not None:
         net._leaf(network, net._METADATA)
         require_element_content(network)
+
+
+def checked_root(response, path):
+    require(response.status_code == 200)
+    require(not {"location", "content-location"}.intersection(response.headers))
+    payload = _payload(response, path)
+    if not payload:
+        raise ValueError("Missing XML observation")
+    root = _root(payload)
+    for child in root.iter():
+        if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
+            require(child in root and root.tag == _ATOM + "feed")
+    return root
 
 
 def checked_entries(root, response, kind, path):
@@ -408,7 +443,7 @@ def check_link(link, origin, path):
 
 async def check(args: argparse.Namespace, config: HMCConfig) -> None:
     system = resource_uuid_key(args.system_uuid)
-    client = ControlClient(config) if args.control_uuid else api.HMCClient(config)
+    client = ControlClient(config, args) if args.control_uuid else api.HMCClient(config)
     async with client as hmc:
         target = await api.get_system(hmc, args.system)
         require(
