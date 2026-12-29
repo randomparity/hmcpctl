@@ -52,16 +52,12 @@ Keep exact names and original UUID spelling on requests. No live testing or rele
 
 ## Coverage of original replies
 
-Use one bounded exchange before the client or facade consumes a REST reply.
+Use one bounded exchange for session, inventory, admission, writes and recovery.
 Check framing and refuse Location and Content-Location even for equivalent targets.
-This costs false refusals but avoids ambiguous targets. Include logon and logoff,
-system summaries and details, LPAR and VIOS feeds, creation, guest and profile
-reads, adapter feed, final power, deletion and direct absence. Test one changed
-header at each position in both labs, including restoration after lost deletion.
-For each partition entry, compare supplied PartitionType with the native role
-by UUID. Include unrelated AIX/Linux, OS400 and Virtual IO Server controls.
-Permit sparse unrelated types. Require the guest type through deletion.
-Test each sample with one changed role and a matching control.
+Compare PartitionType to the native role by UUID. Only unrelated AIX/Linux,
+OS400 and Virtual IO Server controls can omit it. Exercise each reply position
+with altered and matching evidence, including conditional summaries for empty
+LPAR or VIOS feeds and restoration after lost deletion.
 
 ## Why the original replies matter
 
@@ -70,8 +66,7 @@ creation and lookup by name. A failed profile read can become an unavailable
 result. Even response-size errors carry HTTP status. Keep the facade for writes
 and extend existing checks before projection using the effective REST origin
 for links. Separate sessions would still need these checks and add authentication.
-Routing absence through normal inventory would need special state for the 404.
-Keep a distinct absence check using the same bounded exchange.
+Separate absence from inventory to avoid special 404 state.
 
 ## Failure model
 
