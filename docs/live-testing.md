@@ -190,13 +190,13 @@ manual cleanup never changes the pilot's failed result or supplies release evide
 
 This stage of #2635 checks the proposed name and baseline only. It gives no
 permission to contact hardware, create a guest or qualify a release. Resolve
-outstanding recovery first. Native profile and Ethernet checks belong to #2654.
-Hold #2635 until both stages land and repeat the checks before creation.
+outstanding recovery first. Repeat these checks immediately before creation.
 
 1. Use a separate clean checkout prepared with `just setup`. Confirm the deployed
    commit and imported facade. Privately obtain approval for that commit, named
    profile, endpoint, system name and UUID, proposed unused name and reads below.
-   Confirm full visibility and a stable system with at least one partition.
+   Confirm full visibility and a stable system with at least one partition,
+   one partition profile and one virtual Ethernet adapter across the system.
    Review the effective SSH route and settings for this account before
    authentication. Identity checks happen after login. Keep TLS and SSH host-key
    verification enabled. Require an explicit profile REST port and finite positive
@@ -211,10 +211,15 @@ Hold #2635 until both stages land and repeat the checks before creation.
    ```
 
 3. The facade and native `lssyscfg` must agree on the system, logical partitions
-   and VIOS separately. SSH reads system and partition inventory only. The
-   proposed name must be free in both populations. Sequential reads may miss
-   changes or resources hidden from both views. No baseline is saved.
-   Keep evidence private.
+   and VIOS separately. The proposed name must be free in both populations.
+   Include both additional system-wide SSH reads in the approval. The script
+   checks partition profiles (`lssyscfg -r prof`) before virtual Ethernet adapters
+   (`lshwres -r virtualio --rsubtype eth --level lpar`). Each row must match a
+   partition name and ID together. Profile names and adapter slots must each
+   be unique within that partition. Require slots 1–65535, nonzero unicast MACs
+   (12 hex digits), port VLAN IDs 1–4094 and nonempty switch names. Invalid CSV,
+   missing fields or an empty inventory stop the check. Sequential reads can
+   miss changes and hidden resources. No baseline is saved. Keep evidence private.
 4. The result reports the commit when available. Exit 0 means sampled agreement,
    1 a failed read or comparison, 2 a local refusal and 130 interruption.
    `cleanup=not-needed` refers to resources. A lost logoff response can leave
