@@ -249,6 +249,14 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   --switch-id '<switch-id>' --fresh '<new-profile-name>' --approve-write
 ```
 
+- Before the baseline, read the management console UUID and version. Require
+  agreement on the two later version reads. Check each resource link in its
+  original position. Match Atom SELF to the requested feed or identified
+  member and console links to this console or its collection. Match explicit
+  parent paths to the approved system and guest. Check referenced partitions
+  against native membership and referenced system switches against the switch
+  listing. For unrelated children without separate observations, check the
+  supported association, parent, resource type and UUID syntax only.
 - Resolve one virtual switch by both name and ID on the approved system.
   Its UUID must remain stable across the baseline, each subsequent inventory
   and the restoration check. Require two exact REST system lookups, agreeing summaries,
@@ -276,24 +284,37 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   link and native row, including switch name and a MAC unique to this guest.
   Repeat the snapshot before proceeding. No unrelated controls may change.
   At creation and on every subsequent guest read, require the client SCSI
-  group to be absent or empty, with no client members.
+  group to be absent or empty, with no client members. The approved slot
+  must be below each supplied configured or current maximum on the guest
+  and below the configured maximum when supplied on the fresh profile.
 - Require a supported console version and two checks that the requested profile
   is absent. Submit once. Wait within the facade's poll deadline, then verify
   using the same job ID and original link when supplied. Each acknowledgement,
   poll and verification must agree with this save and contain no error, including
   in the surrounding feed. Accept Atom job links only directly on the feed
-  or entry. Require successful completion, zero return code,
+  or entry. Route by the original job ID or a matching explicit job path.
+  A matching `nulljobs` companion can corroborate the job ID but cannot
+  select a route. Accept
+  request echoes only in the relative `LogicalPartition/<UUID>/do/SaveCurrentConfig`
+  form. Require successful completion, zero return code,
   no diagnostic result and matching target, operation and profile echoes.
 - Check both the profile feed and detail against the guest and the approved
   resources. Require consistent dedicated CPU and memory ranges, exactly
   the approved Ethernet adapter and no client SCSI adapters. Compare both
-  current configuration reads. Repeat the snapshot, including the unchanged
-  default, distinct fresh profile and both native profile names.
+  current configuration reads. Repeat the snapshot. Check that the default
+  profile identity and selection are unchanged, the fresh profile is distinct
+  and both native names match. Other default fields can go unmeasured.
 - Require final ownership and caller confirmation and the facade power check
   before one scoped deletion by the original UUID without override. Require an
   empty synchronous acknowledgement, a complete bounded 404 at that UUID and
   the restored baseline including absence of leftover profiles and adapters.
   A rejected response carrying status 404 cannot prove absence.
+
+This script can stop on valid firmware responses that use unfamiliar associations,
+registry relation URIs, shorthand paths or other unsupported forms. The facade
+can also refuse absolute job links with a mixed-case configured host (#2662).
+Confirm compatibility during planning. Do not change the approved target or
+retry a write after a refusal.
 
 ### Stop and recover
 

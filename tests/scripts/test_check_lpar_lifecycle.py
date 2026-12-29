@@ -73,6 +73,8 @@ def observe(lab, *, guest=None):
         async with lab.script.ControlClient(
             config, args, STAMP, lab.script.Result()
         ) as client:
+            if hasattr(lab, "documents"):
+                await lab.script._api_profiles._version(client)
             client.guest = guest
             await lab.script.observe(client, args)
 
@@ -106,6 +108,7 @@ def inventory_api(frame, system, guest, vios):
         return_value=api.ResourceSnapshot(system, frame, "operating", {})
     )
     client.memory_limits = []
+    client.references = set()
 
     def observe(hmc, name):
         if facade.get_system.await_count != hmc.omitted:
@@ -552,7 +555,7 @@ def control_documents(lab):
     partition = captured_lpar_entry(lab.guest, "other").replace(
         "</LogicalPartition>", extra + "</LogicalPartition>"
     )
-    entry = f"""<entry xmlns="{ATOM_NS}"><id>{profile}</id>
+    profile_entry = f"""<entry xmlns="{ATOM_NS}"><id>{profile}</id>
         <link rel="MANAGEMENT_CONSOLE" href="{console}"/><content>
         <LogicalPartitionProfile xmlns="{UOM_NS}">
         <Metadata><Atom><AtomID>{profile}</AtomID><AtomCreated>123</AtomCreated></Atom></Metadata>
@@ -563,12 +566,16 @@ def control_documents(lab):
         "LogicalPartition", "VirtualIOServer"
     )
     return {
+        "console": (
+            root + "/ManagementConsole",
+            feed(entry("ManagementConsole", lab.vios, VERSION)),
+        ),
         "system": (system, feed(captured_system_entry(lab.system, lab.frame))),
         "list": (system + "/LogicalPartition", feed(partition)),
         "io": (system + "/VirtualIOServer", feed(vios)),
         "guest": (guest, feed(partition)),
-        "profiles": (profiles, feed(entry)),
-        "member": (member, entry),
+        "profiles": (profiles, feed(profile_entry)),
+        "member": (member, profile_entry),
         "network": (guest + "/ClientNetworkAdapter", feed("")),
     }
 
@@ -952,7 +959,9 @@ def test_captured_profile(control):
         "https://hmc.test:12443", f"https://{control.profile['host']}:443"
     )
     member = control.documents["member"][0]
-    for i, uid in enumerate((member.split("/")[-1], control.system, control.guest), 1):
+    for i, uid in enumerate(
+        (member.split("/")[-1], control.system, control.guest, control.vios), 1
+    ):
         body = body.replace(f"00000000-0000-4000-8000-{i:012d}", uid)
     body = body.replace(">base<", ">default<")
     feed = f'<feed xmlns="{ATOM_NS}">{body}</feed>'
@@ -1066,6 +1075,8 @@ def test_system_capture(control, conflict):
         body = body.replace(f"<AtomID>{uid}", f"<AtomID>{MIXED}", 1)
     args = SimpleNamespace(
         system="sys-R1",
+        switch_id=0,
+        switch="lab",
         system_uuid=uid,
         lpar="unused",
         memory_mib=4096,
@@ -1076,11 +1087,26 @@ def test_system_capture(control, conflict):
         async with control.script.ControlClient(
             config, args, STAMP, control.script.Result()
         ) as client:
+            await control.script._api_profiles._version(client)
+            await client.check_switch()
             return await client.get_managed_system(uid)
 
     with respx.mock(base_url="https://hmc.test:443") as router:
         mock_session(router)
         router.get(path).respond(200, text=body)
+        console = "00000011-abcd-4ef0-8abc-000000000011"
+        router.get("/rest/api/uom/ManagementConsole").respond(
+            200, text=feed(entry("ManagementConsole", console, VERSION))
+        )
+        switches = [
+            entry(
+                "VirtualSwitch",
+                f"0000001{i + 8}-abcd-4ef0-8abc-00000000001{i + 8}",
+                f"<SwitchID>{i}</SwitchID><SwitchName>{name}</SwitchName>",
+            )
+            for i, name in enumerate(("lab", "other"))
+        ]
+        router.get(path + "/VirtualSwitch").respond(200, text=feed(*switches))
         if conflict:
             with pytest.raises(ValueError):
                 asyncio.run(read())
@@ -1332,10 +1358,6 @@ def cycle_documents(lab, *, saved_io):
         + "</LogicalPartitionProfile>",
     )
     docs["fresh"] = profile_path.replace(original, saved), fresh
-    docs["console"] = (
-        "/rest/api/uom/ManagementConsole",
-        feed(entry("ManagementConsole", lab.vios, VERSION)),
-    )
     docs["switch"] = (
         docs["system"][0] + "/VirtualSwitch",
         feed(
@@ -1694,6 +1716,7 @@ def exchange_order(*, vios):
     current = ["guest", "network", "scsi"]
     return [
         "login",
+        "console",
         *SYSTEM_READS,
         *empty,
         *admission,
@@ -1834,6 +1857,7 @@ def expected_failure(order, index):
 
 def check_stop(actual, expected, order, index, field):
     if order[index] in {
+        "console",
         "job",
         "save",
         "attach",
@@ -1862,7 +1886,9 @@ def check_stop(actual, expected, order, index, field):
         assert actual == expected[: stop + 1] + expected[-1:]
 
 
-def exercise(lab, monkeypatch, *, role="vioserver", index=None, field="", lost=False):
+def exercise(
+    lab, monkeypatch, *, role="vioserver", index=None, field="", lost=False, valid=False
+):
     order = typed_documents(lab, role)
     actual, altered = [], []
     send = httpx.AsyncClient.send
@@ -1894,7 +1920,9 @@ def exercise(lab, monkeypatch, *, role="vioserver", index=None, field="", lost=F
     monkeypatch.setattr(httpx.AsyncClient, "send", observe_send)
     outcome = lab.cycle(lost=lost)
     expected = requests_for(lab, order)
-    if index is None:
+    if valid:
+        assert altered == [index]
+    if index is None or valid:
         assert actual == expected
         assert outcome == (
             int(lost),
@@ -2332,3 +2360,371 @@ def test_child_failure(cycle, operation, failure):
     )
     assert cycle.attach.call_count == 1 and cycle.save.call_count == int(saving)
     assert cycle.ssh.call_count == (15 if saving else 10) + (4 if lost else 0)
+
+
+REGISTRY_SELF = "http://www.iana.org/assignments/relation/self"
+ATTACHED = positions("attach") + positions("network")[2:]
+SAVE_REPLIES = positions("save") + positions("job")
+
+
+def added_link(
+    lab, monkeypatch, index, target, *, role="SELF", valid=False, marker="<content"
+):
+    link = f'<link rel="{role}" href="{target}"/>'
+    exercise(lab, monkeypatch, index=index, field=(marker, link + marker), valid=valid)
+
+
+@pytest.mark.parametrize("index", ATTACHED)
+@pytest.mark.parametrize(
+    "shape", ["bound", "foreign", "alias", "foreign alias", "wrong switch"]
+)
+def test_switch_reference(cycle, monkeypatch, index, shape):
+    path = cycle.documents["system"][0]
+    uid = cycle.guest.replace("2-", "5-", 1)
+    if shape.startswith("foreign"):
+        path = path.replace(cycle.system, cycle.vios)
+    if shape == "wrong switch":
+        uid = cycle.vios
+    if "alias" not in shape:
+        path += "/VirtualSwitch"
+    added_link(
+        cycle,
+        monkeypatch,
+        index,
+        path + "/" + uid,
+        role="related",
+        valid=shape == "bound",
+    )
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+@pytest.mark.parametrize("marker", ["<content>", "</feed>"])
+@pytest.mark.parametrize(
+    "role,target",
+    [
+        ("SELF", JOB_URL),
+        ("SELF", "/rest/api/uom/jobs/J2"),
+        (REGISTRY_SELF, JOB_URL),
+        (REGISTRY_SELF, "/rest/api/uom/jobs/J2"),
+    ],
+)
+def test_job_link(cycle, monkeypatch, index, marker, role, target):
+    valid = (
+        role == "SELF"
+        and target == JOB_URL
+        and (marker == "<content>" or index != positions("save")[0])
+    )
+    added_link(cycle, monkeypatch, index, target, role=role, valid=valid, marker=marker)
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+@pytest.mark.parametrize("target", ["nulljobs/J1", "nulljobs/J2", "other/J1"])
+def test_job_companion(cycle, monkeypatch, index, target):
+    added_link(cycle, monkeypatch, index, target, valid=target == "nulljobs/J1")
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+@pytest.mark.parametrize(
+    "relation", ["via", "related", "foreign", "absolute", "other host", "normalized"]
+)
+def test_request_link(cycle, monkeypatch, index, relation):
+    uid = cycle.vios if relation == "foreign" else cycle.guest
+    role = "related" if relation == "related" else "via"
+    path = f"LogicalPartition/{uid}/do/SaveCurrentConfig"
+    if relation == "absolute":
+        path = f"https://{cycle.profile['host']}:443/rest/api/uom/" + path
+    if relation == "other host":
+        path = "HTTPS://elsewhere.example/rest/api/uom/" + path
+    if relation == "normalized":
+        path = (
+            f"/rest/api/uom/LogicalPartition/{cycle.vios}/../{uid}/do/SaveCurrentConfig"
+        )
+    url = f'<RequestURL rel="{role}" href="{path}"/>'
+    if index in positions("job")[1:]:
+        marker = (
+            f'<RequestURL href="LogicalPartition/{cycle.guest}/do/SaveCurrentConfig"/>'
+        )
+        replacement = url
+    else:
+        marker = "<JobID>"
+        replacement = url + marker
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, replacement),
+        valid=relation == "via",
+    )
+
+
+@pytest.mark.parametrize(
+    "index", GUEST_OBSERVATIONS + positions("profiles")[-2:] + positions("fresh")
+)
+@pytest.mark.parametrize("value", ["2", "4", "5", "invalid"])
+def test_virtual_slot_limit(cycle, monkeypatch, index, value):
+    limit = f"<MaximumVirtualIOSlots>{value}</MaximumVirtualIOSlots>"
+    if index in GUEST_OBSERVATIONS:
+        marker = "</LogicalPartition>"
+        extra = f"<PartitionIOConfiguration>{limit}</PartitionIOConfiguration>"
+    else:
+        marker = "<ProfileVirtualIOAdapters>"
+        extra = limit
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, extra + marker),
+        valid=value == "5",
+    )
+
+
+def member_path(lab, name):
+    docs = lab.documents
+    root = docs["system"][0]
+    original = docs["member"][0]
+    return {
+        "system": root,
+        "io": docs["io"][0] + "/" + lab.vios,
+        "list": docs["guest"][0],
+        "guest": docs["guest"][0],
+        "create": docs["list"][0] + "/" + lab.guest,
+        "switch": root + "/VirtualSwitch/" + lab.guest.replace("2-", "5-", 1),
+        "profiles": original,
+        "member": original,
+        "fresh": original.replace("4-", "6-", 1),
+        "console": docs["console"][0] + "/" + lab.vios,
+        "attach": docs["network"][0] + "/" + lab.guest.replace("2-", "7-", 1),
+        "network": docs["network"][0] + "/" + lab.guest.replace("2-", "7-", 1),
+    }[name]
+
+
+MEMBERS = (
+    GUEST_OBSERVATIONS
+    + ATTACHED
+    + [
+        i
+        for i, name in enumerate(VIOS_ONLY)
+        if name in {"system", "io", "switch", "profiles", "member", "fresh", "console"}
+    ]
+)
+
+
+@pytest.mark.parametrize("index", MEMBERS)
+@pytest.mark.parametrize("shape", ["valid", "foreign", "unsupported", "other console"])
+def test_member_reference(cycle, monkeypatch, index, shape):
+    target = member_path(cycle, VIOS_ONLY[index])
+    role = "SELF"
+    if shape == "foreign":
+        target = target.rpartition("/")[0] + "/99999999-1111-4111-8111-111111111111"
+    if shape == "unsupported":
+        role = REGISTRY_SELF
+    if shape == "other console":
+        role = "MANAGEMENT_CONSOLE"
+        target = cycle.documents["console"][0] + "/" + cycle.guest
+    added_link(cycle, monkeypatch, index, target, role=role, valid=shape == "valid")
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        i
+        for i, name in enumerate(VIOS_ONLY)
+        if name
+        in {
+            "system",
+            "io",
+            "switch",
+            "list",
+            "guest",
+            "console",
+            "profiles",
+            "scsi",
+            "network",
+            "create",
+        }
+    ],
+)
+@pytest.mark.parametrize("shape", ["valid", "foreign", "unsupported"])
+def test_feed_reference(cycle, monkeypatch, index, shape):
+    name = VIOS_ONLY[index]
+    if name == "switch":
+        target = cycle.documents["system"][0] + "/VirtualSwitch"
+    elif name == "scsi":
+        target = cycle.documents["guest"][0] + "/VirtualSCSIClientAdapter"
+    else:
+        target = cycle.documents["list" if name == "create" else name][0]
+    if shape == "foreign":
+        target += "/" + cycle.vios
+    role = REGISTRY_SELF if shape == "unsupported" else "SELF"
+    added_link(
+        cycle,
+        monkeypatch,
+        index,
+        target,
+        role=role,
+        marker="</feed>",
+        valid=shape == "valid",
+    )
+
+
+@pytest.mark.parametrize("index", positions("system"))
+@pytest.mark.parametrize("shape", ["valid", "wrong system", "unknown", "stale"])
+def test_system_links(cycle, monkeypatch, index, shape):
+    base = cycle.documents["system"][0]
+    group = "Other" if shape == "unknown" else "AssociatedVirtualIOServers"
+    uid = cycle.guest if shape == "stale" else cycle.vios
+    if shape == "wrong system":
+        base = base.replace(cycle.system, cycle.guest)
+    marker = "<State>"
+    link = (
+        f'<{group}><link rel="related" href="{base}/VirtualIOServer/{uid}"/></{group}>'
+    )
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, link + marker),
+        valid=shape == "valid",
+    )
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+def test_rotating_job_links(cycle, monkeypatch, index):
+    host = cycle.profile["host"].lower()
+    cycle.profile["host"] = cycle.argv[cycle.argv.index("--hmc-host") + 1] = host
+    sample = SCRIPT.parents[1] / "tests/fixtures/live/save-current-fresh.xml"
+    reply = sample.read_text().replace(
+        "https://hmc.test:443", f"https://{cycle.profile['host']}:443"
+    )
+    start = reply.index('<link rel="SELF"')
+    end = reply.index("<author>")
+    marker = f'<link rel="SELF" href="{JOB_URL}"/>'
+    exercise(
+        cycle, monkeypatch, index=index, field=(marker, reply[start:end]), valid=True
+    )
+
+
+@pytest.mark.parametrize(
+    "index", positions("profiles") + positions("member") + positions("fresh")
+)
+@pytest.mark.parametrize("shape", ["bound", "other parent", "misplaced", "normalized"])
+def test_profile_parent_link(cycle, monkeypatch, index, shape):
+    parent = cycle.documents["system"][0]
+    if shape == "other parent":
+        parent = parent.replace(cycle.system, cycle.guest)
+    if shape == "normalized":
+        parent = parent.replace(cycle.system, cycle.vios + "/../" + cycle.system)
+    tag = "AssociatedManagedSystem" if shape != "misplaced" else "Other"
+    marker = "<ProfileName>"
+    field = f'<{tag} rel="related" href="{parent}"/>' + marker
+    exercise(
+        cycle, monkeypatch, index=index, field=(marker, field), valid=shape == "bound"
+    )
+
+
+@pytest.mark.parametrize("index", positions("network")[2:] + positions("attach"))
+@pytest.mark.parametrize("shape", ["bound", "other parent", "unsupported"])
+def test_switch_association(cycle, monkeypatch, index, shape):
+    base = cycle.documents["system"][0]
+    uid = cycle.guest.replace("2-", "5-", 1)
+    if shape == "other parent":
+        base = base.replace(cycle.system, cycle.guest)
+    rel = "other" if shape == "unsupported" else "related"
+    href = f"{base}/VirtualSwitch/{uid}"
+    link = (
+        f'<AssociatedVirtualSwitch><link rel="{rel}" href="{href}"/>'
+        "</AssociatedVirtualSwitch>"
+    )
+    marker = "<LocalPartitionID>"
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, link + marker),
+        valid=shape == "bound",
+    )
+
+
+@pytest.mark.parametrize("index", GUEST_OBSERVATIONS)
+@pytest.mark.parametrize("value,configured", [("4", False), ("4", True), ("5", True)])
+def test_current_slot_limit(cycle, monkeypatch, index, value, configured):
+    limit = "<MaximumVirtualIOSlots>6</MaximumVirtualIOSlots>" if configured else ""
+    limit += f"<CurrentMaximumVirtualIOSlots>{value}</CurrentMaximumVirtualIOSlots>"
+    marker = "</LogicalPartition>"
+    group = f"<PartitionIOConfiguration>{limit}</PartitionIOConfiguration>"
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, group + marker),
+        valid=value == "5",
+    )
+
+
+@pytest.mark.parametrize("index", positions("profiles")[-2:])
+@pytest.mark.parametrize("shape", ["bound", "wrong", "unsupported"])
+@pytest.mark.parametrize("parent", [True, False])
+def test_combined_profile_links(cycle, monkeypatch, index, shape, parent):
+    original = cycle.documents["member"][0]
+    fresh = original.replace("4-", "6-", 1)
+    if parent:
+        marker = "<ProfileName>saved"
+        target = cycle.documents["system"][0]
+        if shape == "wrong":
+            target = target.replace(cycle.system, cycle.guest)
+        role = "unknown" if shape == "unsupported" else "related"
+        altered = f'<AssociatedManagedSystem rel="{role}" href="{target}"/>' + marker
+    else:
+        marker = f"<id>{fresh.split('/')[-1]}</id>"
+        target = original if shape == "wrong" else fresh
+        role = REGISTRY_SELF if shape == "unsupported" else "SELF"
+        altered = marker + f'<link rel="{role}" href="{target}"/>'
+    exercise(
+        cycle, monkeypatch, index=index, field=(marker, altered), valid=shape == "bound"
+    )
+
+
+@pytest.mark.parametrize("index", positions("io"))
+@pytest.mark.parametrize("shape", ["bound", "wrong", "unsupported"])
+def test_control_child_links(cycle, monkeypatch, index, shape):
+    parent = cycle.guest if shape == "wrong" else cycle.vios
+    role = "unknown" if shape == "unsupported" else "related"
+    target = f"/rest/api/uom/VirtualIOServer/{parent}/VolumeGroup/{cycle.system}"
+    marker = "</VirtualIOServer>"
+    record = f'<StoragePools><link rel="{role}" href="{target}"/></StoragePools>'
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, record + marker),
+        valid=shape == "bound",
+    )
+
+
+@pytest.mark.parametrize("index", positions("system"))
+@pytest.mark.parametrize("shape", ["bound", "stale", "wrong", "unsupported"])
+def test_system_switches(cycle, monkeypatch, index, shape):
+    base = cycle.documents["system"][0]
+    if shape == "wrong":
+        base = base.replace(cycle.system, cycle.guest)
+    uid = cycle.guest.replace("2-", "5-", 1) if shape != "stale" else cycle.vios
+    role = "unknown" if shape == "unsupported" else "related"
+    link = f'<link rel="{role}" href="{base}/VirtualSwitch/{uid}"/>'
+    marker = "<State>"
+    field = f"""<AssociatedSystemIOConfiguration><AssociatedSystemVirtualNetwork>
+    <VirtualSwitches>{link}</VirtualSwitches></AssociatedSystemVirtualNetwork>
+    </AssociatedSystemIOConfiguration>"""
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, field + marker),
+        valid=shape == "bound",
+    )
+
+
+@pytest.mark.parametrize("index", GUEST_OBSERVATIONS)
+def test_guest_parent_spelling(cycle, monkeypatch, index):
+    original = cycle.documents["system"][0]
+    indirect = original.replace(cycle.system, cycle.vios + "/../" + cycle.system)
+    exercise(cycle, monkeypatch, index=index, field=(original, indirect))
