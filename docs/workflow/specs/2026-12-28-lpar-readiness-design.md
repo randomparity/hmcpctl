@@ -31,10 +31,9 @@ Use offline simulations only. No resource mutations, saved baseline or new depen
   complete (UUID, name) pairs separately for logical partitions and VIOS on this
   system. Reject omitted systems, duplicate identities, ambiguous names or IDs,
   invalid roles, wrong parents and an occupied name in either population.
-- Require nonempty native profile and virtual Ethernet inventories as positive
-  controls. Match each parent name and partition number to one native partition.
-  Reject duplicate profile names or slots per parent, missing or malformed fields,
-  invalid slot, MAC, VLAN or switch. These are native controls only.
+- Require nonempty, well-formed native system and partition inventories.
+  #2654 owns the separate profile and Ethernet checks, including their parents.
+  Both stages must land before #2635 proceeds.
 - Exit zero only on agreement. Print one short scenario result with full commit
   (unavailable if attribution failed), outcome and cleanup=not-needed. Pair the
   procedure with two offline lab simulations covering success and failure.
@@ -42,7 +41,7 @@ Use offline simulations only. No resource mutations, saved baseline or new depen
 ## Failure model
 
 - **Actors and deployments** — Approved operator in a trusted, stable checkout
-  with a compatible, fully visible lab and existing guests, profiles and adapters.
+  with a stable, fully visible lab and at least one partition.
 - **Invariants and assets at stake** — Exact targets, private evidence, read-only
   resources and no success on incomplete, conflicting or interrupted reads.
 - **Accepted failure classes** — Incompatible labs or ambiguous evidence can fail
