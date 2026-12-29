@@ -1,4 +1,4 @@
-"""Create and delete one approved disposable LPAR. Read docs/live-testing.md first."""
+"""Create, attach and delete one approved disposable LPAR. Read docs/live-testing.md first."""
 
 from __future__ import annotations
 
@@ -14,16 +14,24 @@ import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Never
+from typing import Never, TypeVar
 
 from hmcpctl._dependency_warnings import silence_dependency_import_warnings
 
 silence_dependency_import_warnings()
 
 from hmcpctl import api  # noqa: E402 - install the executable's warning filter first
-from hmcpctl._api_xml import _entry, _feed, _payload, _root, scalar  # noqa: E402
+from hmcpctl._api_profile_evidence import _resources  # noqa: E402
+from hmcpctl._api_xml import (  # noqa: E402
+    _entry,
+    _feed,
+    _payload,
+    _root,
+    scalar,
+)
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.client import _network_response as net  # noqa: E402
+from hmcpctl.client._network_uri import _parts  # noqa: E402
 from hmcpctl.client._response_text import observed_payload  # noqa: E402
 from hmcpctl.client.discovery import _href  # noqa: E402 - install the warning filter first
 from hmcpctl.client.discovery import _one as optional_element  # noqa: E402
@@ -38,6 +46,7 @@ from hmcpctl.client.volume_group_inventory import (  # noqa: E402
 from hmcpctl.config import HMCConfig, _resolved_profile_fields, load_config_document  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
 from hmcpctl.documents.native_records import build_attribute_record  # noqa: E402
+from hmcpctl.documents.partition_profile import one  # noqa: E402
 from hmcpctl.errors import HMCError, HMCTransportError  # noqa: E402
 from hmcpctl.operations.lpar.ownership import (  # noqa: E402
     _STAMP_PREFIX,
@@ -110,6 +119,15 @@ def require(condition: object) -> None:
         raise ValueError("Reconcile the approved targets and observations privately")
 
 
+T = TypeVar("T")
+
+
+def observed(value: T | None) -> T:
+    if value is None:
+        raise ValueError("Missing evidence for this operation")
+    return value
+
+
 def arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = SafeParser(description=__doc__, allow_abbrev=False)
     for flag in (
@@ -121,6 +139,10 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
         "caller",
         "cpus",
         "memory-mib",
+        "slot",
+        "vlan",
+        "switch",
+        "switch-id",
     ):
         parser.add_argument("--" + flag, required=True, action=StoreOnce)
     parser.add_argument("--approve-write", required=True, action="count")
@@ -133,10 +155,14 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
     require(
         not is_uuid(args.system) and not is_uuid(args.lpar) and args.approve_write == 1
     )
-    for field in ("cpus", "memory_mib"):
+    for field in ("cpus", "memory_mib", "slot", "vlan", "switch_id"):
         value = getattr(args, field)
-        require(re.fullmatch("[1-9][0-9]*", value))
+        require(
+            (field == "switch_id" and value == "0")
+            or re.fullmatch("[1-9][0-9]*", value)
+        )
         setattr(args, field, int(value))
+    require(args.slot <= 65535 and args.vlan <= 4094 and args.switch_id <= 65535)
     return args
 
 
@@ -201,6 +227,12 @@ def check_parents(
         seen.add((number, key))
 
 
+def checked_mac(mac):
+    require(mac and re.fullmatch("[0-9A-Fa-f]{12}", mac))
+    require(int(mac, 16) != 0 and int(mac[:2], 16) & 1 == 0)
+    return mac.upper()
+
+
 async def check_controls(
     config: HMCConfig, frame: str, parents: set[tuple[str, str]]
 ) -> tuple[list[list[str]], list[list[str]]]:
@@ -217,14 +249,14 @@ async def check_controls(
     for _, _, slot, mac, vlan, _ in adapters:
         require(re.fullmatch("[1-9][0-9]*", slot) and int(slot) <= 65535)
         require(re.fullmatch("[1-9][0-9]*", vlan) and int(vlan) <= 4094)
-        require(re.fullmatch("[0-9A-Fa-f]{12}", mac))
-        require(int(mac, 16) != 0 and int(mac[:2], 16) & 1 == 0)
+        checked_mac(mac)
     return profiles, adapters
 
 
 @dataclass
 class Result:
     create: str = "FAIL"
+    attach: str = "SKIP"
     delete: str = "SKIP"
     cleanup: str = "not-needed"
 
@@ -234,6 +266,14 @@ class ControlClient(api.HMCClient):
 
     def __init__(self, config, args, stamp: str, result: Result):
         super().__init__(config)
+        self.args = args
+        self.switch = None
+        self.switches_seen: set[str] = set()
+        self.adapter: tuple[str, str] | None = None
+        self.attached = False
+        self.console = None
+        self.references: set[tuple[str, str]] = set()
+        self.sharing = None
         self.memory_limits: list[int] = []
         self.system_name = args.system
         self.system = args.system_uuid
@@ -303,6 +343,7 @@ class ControlClient(api.HMCClient):
         require(path == f"/rest/api/uom/ManagedSystem/{self.system}/LogicalPartition")
         require(self.result.cleanup == "not-needed")
         require(len(self.memory_limits) == 3)
+        self.check_members()
         require(
             len(set(self.memory_limits)) == 1
             and self.memory_limits[0] >= self.memory_mib
@@ -322,7 +363,9 @@ class ControlClient(api.HMCClient):
 
     async def receipt(self, response, path):
         root = checked_root(response, path, created=True)
-        [(entry, node)] = checked_entries(root, response, "LogicalPartition", path)
+        [(entry, node)] = self.entries(
+            root, response, "LogicalPartition", path, receipt=True
+        )
         check_placement(node, "LogicalPartition")
         origin = str(response.request.url)
         self.check_system(node, origin)
@@ -350,12 +393,28 @@ class ControlClient(api.HMCClient):
         self.expected["Description"] = self.stamp
 
     async def _request(self, method, path, **kwargs):
+        # Optional facade lookups may catch ValueError or HMCError. A conflict in
+        # an original reply must terminate the cycle even at those boundaries.
+        try:
+            return await self.checked_request(method, path, kwargs)
+        except HMCTransportError:
+            raise
+        except (ValueError, HMCError) as exc:
+            if self.result.cleanup == "not-needed":
+                raise
+            raise RuntimeError("Reconcile the original response privately") from exc
+
+    async def checked_request(self, method, path, kwargs):
         if path == "/rest/api/web/Logon":
             return await self.exchange(method, path, **kwargs)
         if method == "PUT":
+            if self.guest:
+                return await self.write_adapter(path, kwargs)
             return await self.submit(path, kwargs)
         if method == "DELETE":
-            require(self.authorized and not self.deleting)
+            require(
+                self.authorized and not self.deleting and self.result.attach == "PASS"
+            )
             require(path == f"/rest/api/uom/LogicalPartition/{self.guest}")
             self.deleting = True
             response = await self.exchange(method, path, **kwargs)
@@ -369,17 +428,207 @@ class ControlClient(api.HMCClient):
             self.inspect(response, path)
         return response
 
+    async def write_adapter(self, path, kwargs):
+        require(self.authorized and not self.attached)
+        self.authorized = False
+        require(_path(path) == f"/rest/api/uom/LogicalPartition/{self.key}/{NIC}")
+        try:
+            response = await self.exchange("PUT", path, **kwargs)
+        except HMCTransportError:
+            await self.sample_attachment()
+            raise
+        require(response.status_code in {200, 201, 204})
+        self.attached = True
+        if response.content:
+            checked_root(response, path, created=True)
+            self.network(response)
+        return response
+
+    async def sample_attachment(self):
+        frame = shlex.quote(self.system_name)
+        require(await native_inventory(self.config, frame) == self.inventory)
+        await self.bind(self.args, frame)
+        _, adapters = await check_controls(
+            self.config, frame, {(n, i) for n, i, _ in self.inventory.values()}
+        )
+        [row] = [r for r in adapters if r[0] == self.name]
+        self.native_adapter(adapters, observed_mac=row[3].upper())
+
+    def console_link(self, link, origin):
+        target = checked_reference(link, origin)
+        base = "/rest/api/uom/ManagementConsole"
+        require(target in {base, base + "/" + observed(self.console)})
+
+    def network(self, response):
+        args = self.args
+        pairs, links = net._checked(
+            response,
+            NIC,
+            observed(self.guest),
+            switch_number=args.switch_id,
+            switch_uuid=self.switch,
+        )
+        origin = str(response.request.url)
+        path = _path(response.request.url.path)
+        for source, _, target in links:
+            link = source.node
+            role = relation(link)
+            if role == "management_console":
+                require(source.placement in {"feed", "entry"})
+                self.console_link(link, origin)
+            elif role == "related":
+                require(source.placement in {"entry", "switch"})
+                require(observed(target).kind == "VirtualSwitch")
+                switch = "/VirtualSwitch/" + observed(self.switch)
+                require(checked_reference(link, origin) in self.system_paths(switch))
+            else:
+                require(role == "self" and source.placement in {"feed", "entry"})
+                expected = path
+                if source.placement == "entry":
+                    [(entry, node)] = pairs
+                    expected += "/" + resource_uuid_key(net._field_member(entry, node))
+                require(checked_reference(link, origin) == expected)
+        if not self.attached:
+            require(not pairs)
+            return
+        [(entry, node)] = pairs
+        identifier = resource_uuid_key(net._field_member(entry, node))
+        mac = self.placement(node)
+        require(self.adapter is None or self.adapter == (identifier, mac))
+        self.adapter = identifier, mac
+
+    def placement(self, node):
+        args = self.args
+        check_field(node, "LocalPartitionID", self.expected["PartitionID"])
+        check_field(node, "VirtualSlotNumber", str(args.slot), required=True)
+        check_field(node, "VirtualSwitchID", str(args.switch_id), required=True)
+        check_field(node, "VirtualSwitchName", args.switch)
+        check_field(node, "PortVLANID", str(args.vlan), required=True)
+        require(scalar(node, "TaggedVLANSupported") in {"false", "0"})
+        require(not scalar(node, "TaggedVLANIDs"))
+        return checked_mac(scalar(node, "MACAddress"))
+
     def inspect(self, response, path):
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
         root = checked_root(response, path)
         origin = str(response.request.url)
-        if kind == "ClientNetworkAdapter":
-            # list_adapters validates the network envelope and inventory.
-            for link in root.findall(_ATOM + "link"):
-                check_link(link, origin, path)
+        if kind == NIC:
+            self.network(response)
             return
+        if kind == "VirtualSwitch":
+            self.switches(response, root, path)
+            return
+        if kind == "ManagementConsole":
+            self.entries(root, response, kind, path)
+            return
+        pairs = self.entries(root, response, kind, path)
+        self.check_inventory(pairs, kind, origin, path)
+
+    def entries(self, root, response, kind, path, *, receipt=False):
+        origin = str(response.request.url)
         pairs = checked_entries(root, response, kind, path)
+        if kind == "ManagementConsole":
+            [(entry, node)] = pairs
+            self.console = _entry_key(entry)
+            check_field(node, "Metadata/Atom/AtomID", self.console)
+        approved = set()
+        if root.tag == _ATOM + "feed":
+            approved.update(self.atom_links(root, origin, {_path(path)}))
+        for entry, node in pairs:
+            uid = _entry_key(entry)
+            paths = self.member_paths(kind, uid)
+            approved.update(self.atom_links(entry, origin, paths))
+            guest = receipt or (
+                self.guest is not None and uid == resource_uuid_key(self.guest)
+            )
+            approved.update(self.associations(node, origin, kind, uid, guest))
+        require(links(root) == approved)
+        return pairs
+
+    def atom_links(self, source, origin, paths):
+        for link in source.findall(_ATOM + "link"):
+            role = relation(link)
+            if role == "management_console":
+                self.console_link(link, origin)
+            else:
+                require(role == "self")
+                require(checked_reference(link, origin) in paths)
+            yield link
+
+    def system_paths(self, suffix):
+        return {
+            BASE + suffix,
+            BASE + "/ManagedSystem/" + resource_uuid_key(self.system) + suffix,
+        }
+
+    def member_paths(self, kind, uid):
+        suffix = f"/{kind}/{uid}"
+        if kind in {"ManagementConsole", "ManagedSystem"}:
+            return {BASE + suffix}
+        if kind == PROFILE_KIND:
+            suffix = f"/LogicalPartition/{self.key}" + suffix
+        return self.system_paths(suffix)
+
+    def associations(self, node, origin, kind, uid, guest):
+        # These direct relationships are checked against the actual guest,
+        # system and child identities by the inventory and receipt checks.
+        if "AssociatedManagedSystem" in PLACEMENT.get(kind, set()):
+            for parent in node.findall(_UOM + "AssociatedManagedSystem"):
+                require(
+                    checked_reference(parent, origin)
+                    == BASE + "/ManagedSystem/" + resource_uuid_key(self.system)
+                )
+                yield parent
+        if kind == PROFILE_KIND:
+            for parent in node.findall(_UOM + "AssociatedPartition"):
+                require(
+                    checked_reference(parent, origin)
+                    in self.system_paths("/LogicalPartition/" + self.key)
+                )
+                yield parent
+        if kind == "LogicalPartition" and guest:
+            yield from node.findall(_UOM + "AssociatedPartitionProfile")
+            for group in ("PartitionProfiles", "ClientNetworkAdapters"):
+                yield from node.findall(_UOM + group + "/" + _UOM + "link")
+        else:
+            yield from control_links(node, origin, kind, uid)
+        yield from self.system_links(node, origin, kind)
+
+    def system_links(self, node, origin, kind):
+        parent = BASE + "/ManagedSystem/" + resource_uuid_key(self.system)
+        for field, child in SYSTEM_LINKS.get(kind, {}).items():
+            for link in node.findall(_UOM + field.replace("/", "/" + _UOM)):
+                uid = related_member(link, origin, parent, child)
+                if child == "VirtualSwitch":
+                    require(uid in self.switches_seen)
+                if child in {"LogicalPartition", "VirtualIOServer"}:
+                    self.references.add((child, uid))
+                yield link
+        if kind == "ManagedSystem":
+            for link in node.findall(_UOM + PORTS.replace("/", "/" + _UOM)):
+                path = checked_reference(link, origin)
+                parent_path = path.rpartition("/")[0].rpartition("/")[0]
+                owner = resource_uuid_key(parent_path.rpartition("/")[2])
+                related_member(
+                    link,
+                    origin,
+                    BASE + "/VirtualIOServer/" + owner,
+                    "SRIOVEthernetLogicalPort",
+                )
+                self.references.add(("VirtualIOServer", owner))
+                yield link
+
+    def check_members(self):
+        for kind, uid in self.references:
+            require(uid in self.inventory)
+            require(
+                (kind == "VirtualIOServer") == (self.inventory[uid][2] == "vioserver")
+            )
+        self.references.clear()
+
+    def check_inventory(self, pairs, kind, origin, path):
+        collection = path.endswith("/" + kind)
         if kind == "ManagedSystem":
             [(entry, node)] = pairs
             require(_entry_key(entry) == resource_uuid_key(self.system))
@@ -387,16 +636,37 @@ class ControlClient(api.HMCClient):
             require(identifier == identifier.strip())
             check_field(node, "State", "operating", required=True)
             check_field(node, "Metadata/Atom/AtomID", self.system)
-            check_related(node, origin, _path(path))
             self.memory_limits.append(system_memory(node))
         for _, node in pairs:
             check_placement(node, kind)
             self.check_system(node, origin)
         if kind in {"LogicalPartition", "VirtualIOServer"}:
-            self.partitions(pairs, kind, origin, collection=parts[-1] == kind)
-        if kind == "LogicalPartitionProfile":
+            self.partitions(pairs, kind, origin, collection=collection)
+        if kind == PROFILE_KIND:
             [(entry, node)] = pairs
             self.profile(node, _entry_key(entry))
+
+    def switches(self, response, root, path):
+        for entry, node in self.entries(root, response, "VirtualSwitch", path):
+            check_placement(node, "VirtualSwitch")
+            self.check_system(node, str(response.request.url))
+            check_field(node, "Metadata/Atom/AtomID", _entry_key(entry), required=True)
+            for field in ("SwitchName", "SwitchID"):
+                net._leaf(one(node, field), net._METADATA)
+
+    async def check_switch(self):
+        args = self.args
+        switches = await api.list_virtual_switches(self, self.system)
+        self.switches_seen = {resource_uuid_key(s.uuid) for s in switches}
+        [switch] = [
+            s
+            for s in switches
+            if s.switch_id == args.switch_id or s.name == args.switch
+        ]
+        require((switch.name, switch.switch_id) == (args.switch, args.switch_id))
+        uid = resource_uuid_key(switch.uuid)
+        require(self.switch is None or self.switch == uid)
+        self.switch = uid
 
     def check_system(self, node, origin):
         metadata = optional_element(node, UOM_NS, "Metadata")
@@ -444,7 +714,6 @@ class ControlClient(api.HMCClient):
     def profile(self, node, profile):
         check_field(node, "Metadata/Atom/AtomID", profile)
         check_field(node, "PartitionUUID", self.guest)
-        self.check_profile_key(profile)
         for field in ("PartitionName", "PartitionID"):
             check_field(node, field, self.expected[field])
         check_field(
@@ -454,52 +723,113 @@ class ControlClient(api.HMCClient):
         if association is None:
             raise ValueError("Missing profile parent")
         require(association.get("rel", "related") == "related")
-        net._leaf(association, net._METADATA | {"href", "rel"})
-        require_no_network(node)
+        net._leaf(association, LINK_ATTRIBUTES)
         identity = (profile, profile_identity(node))
+        self.check_profile_key(profile)
+        if self.result.cleanup == "required":
+            if optional_element(node, UOM_NS, "ProcessorAttributes") is not None:
+                self.resources(node, "ProcessorAttributes", "ProfileMemory")
+            else:
+                resource_placement(node, set())
+        check_devices(node)
         require(self.profile_identity is None or self.profile_identity == identity)
         self.profile_identity = identity
 
+    def resources(self, node, processor, memory):
+        cpu = one(node, processor)
+        ram = one(node, memory)
+        values = _resources(cpu, ram, active=False)
+        require(values["HasDedicatedProcessors"] == "true")
+        dedicated = one(cpu, "DedicatedProcessorConfiguration")
+        paths = {
+            processor: node,
+            memory: node,
+            "DedicatedProcessorConfiguration": cpu,
+            "HasDedicatedProcessors": cpu,
+            "SharingMode": cpu,
+        }
+        for prefix in ("Minimum", "Desired", "Maximum"):
+            paths[prefix + "Processors"] = dedicated
+            paths[prefix + "Memory"] = ram
+            require(values[prefix + "Processors"] == self.args.cpus)
+            require(values[prefix + "Memory"] == self.args.memory_mib)
+        approved = {one(parent, key) for key, parent in paths.items()}
+        resource_placement(node, approved)
+        for parent in (cpu, dedicated, ram):
+            net._unique_children(parent)
+            for child in parent:
+                if child.tag == _UOM + "Metadata":
+                    net._metadata(child)
+                else:
+                    require(child in approved)
+        sharing = values["SharingMode"]
+        require(self.sharing is None or self.sharing == sharing)
+        self.sharing = sharing
+
     def partition(self, node, origin):
+        check_slots(node, self.args.slot)
         require(optional_element(node, UOM_NS, "AssociatedManagedSystem") is not None)
         check_field(node, "PartitionUUID", self.guest, required=True)
         for field, value in self.expected.items():
             check_field(node, field, value, required=True)
-        require_no_network(node)
+        if self.guest and self.result.cleanup == "required":
+            self.resources(
+                node, "PartitionProcessorConfiguration", "PartitionMemoryConfiguration"
+            )
+        if self.attached:
+            links = one(node, "ClientNetworkAdapters")
+            check_devices(node, allowed=links)
+            net._attributes(links, net._METADATA)
+            require_element_content(links)
+            [child] = list(links)
+            require(child.tag == _UOM + "link")
+            target = self.guest_link(child, origin, NIC)
+            require(target == observed(self.adapter)[0])
+        else:
+            check_devices(node)
         self.profile_links(node, origin)
 
+    def guest_link(self, child, origin, kind):
+        net._link(child, LINK_ATTRIBUTES)
+        require(child.get("rel") == "related")
+        path = checked_reference(child, origin)
+        member = resource_uuid_key(path.rsplit("/", 1)[-1])
+        suffix = f"/LogicalPartition/{self.key}/{kind}/{member}"
+        require(path in self.system_paths(suffix))
+        return member
+
     def profile_links(self, node, origin):
-        for field in ("PartitionProfiles", "AssociatedPartitionProfile"):
-            child = optional_element(node, UOM_NS, field)
-            if child is None:
-                continue
-            if field == "PartitionProfiles":
-                net._attributes(child, net._METADATA)
-                require_element_content(child)
-                [child] = list(child)
-                require(child.tag == _UOM + "link")
-            net._link(child, net._METADATA | net._LINK_ATTRS)
-            require(child.get("rel") == "related")
-            path = checked_reference(child, origin)
-            profile = resource_uuid_key(path.rsplit("/", 1)[-1])
-            self.check_profile_key(profile)
-            suffix = f"/LogicalPartition/{self.key}/LogicalPartitionProfile/{profile}"
-            system = resource_uuid_key(self.system)
-            require(
-                path
-                in {
-                    "/rest/api/uom" + suffix,
-                    f"/rest/api/uom/ManagedSystem/{system}" + suffix,
-                }
-            )
+        current = optional_element(node, UOM_NS, "AssociatedPartitionProfile")
+        if current is not None:
+            self.check_profile_key(self.guest_link(current, origin, PROFILE_KIND))
+        group = optional_element(node, UOM_NS, "PartitionProfiles")
+        if group is None:
+            return
+        net._attributes(group, net._METADATA)
+        require_element_content(group)
+        require(all(child.tag == _UOM + "link" for child in group))
+        [profile] = list(group)
+        self.check_profile_key(self.guest_link(profile, origin, PROFILE_KIND))
+
+    def native_adapter(self, adapters, *, observed_mac=None):
+        mac = observed_mac or observed(self.adapter)[1]
+        [row] = [r for r in adapters if r[0] == self.name or r[3].upper() == mac]
+        name, number, slot, address, vlan, switch = row
+        require(name == self.name and number == self.expected["PartitionID"])
+        require(
+            (int(slot), address.upper(), int(vlan), switch)
+            == (self.args.slot, mac, self.args.vlan, self.args.switch)
+        )
 
     async def confirm(self, profiles, adapters):
         if not self.guest:
             raise ValueError("Missing guest UUID")
-        target = self.expected["PartitionName"]
         default = self.expected["DefaultProfileName"]
-        require([r[2] for r in profiles if r[0] == target] == [default])
-        require(not any(r[0] == target for r in adapters))
+        require([row[2] for row in profiles if row[0] == self.name] == [default])
+        if self.attached:
+            self.native_adapter(adapters)
+        else:
+            require(not any(r[0] == self.name for r in adapters))
         detail = await api.get_lpar(self, self.guest, system_name_or_uuid=self.system)
         if detail is None or detail.default_profile is None:
             raise ValueError("Missing default profile")
@@ -508,7 +838,12 @@ class ControlClient(api.HMCClient):
         )
         profile = resource_uuid_key(detail.default_profile.uuid)
         require(self.profile_identity is not None and self.profile_key == profile)
-        require(not await self.list_adapters(self.guest, "ClientNetworkAdapter"))
+        rows = await self.list_adapters(self.guest, NIC)
+        require(len(rows) == int(self.attached))
+
+    async def snapshot(self):
+        await self.check_switch()
+        return await observe(self, self.args)
 
     def check_profile_key(self, profile):
         require(self.profile_key is None or self.profile_key == profile)
@@ -518,15 +853,43 @@ class ControlClient(api.HMCClient):
         require(raw in {self.stamp, self.stamp + "\n", self.stamp + "\r\n"})
         self.authorized = True
 
-    async def restored(self, args, baseline):
+    async def restored(self, baseline):
         path = f"/rest/api/uom/LogicalPartition/{self.guest}"
         response = await self.exchange(
             "GET", path, headers=self._uom_headers("LogicalPartition")
         )
         require(response.status_code == 404)
         self.guest = None
-        require(await observe(self, args) == baseline)
+        require(await self.snapshot() == baseline)
         self.result.cleanup = "restored"
+
+
+LINK_ATTRIBUTES = net._METADATA | {"href", "rel"}
+NIC = "ClientNetworkAdapter"
+PROFILE_KIND = "LogicalPartitionProfile"
+
+
+def resource_placement(node, approved):
+    for child in node.iter():
+        for key in (child.tag, *child.attrib):
+            name = localname(key)
+            if (
+                ("Processor" in name and name != "DesiredProcessorCompatibilityMode")
+                or "ProcessingUnits" in name
+                or name.removeprefix("Current")
+                in {
+                    "UncappedWeight",
+                    "SharingMode",
+                    "ProfileMemory",
+                    "PartitionMemoryConfiguration",
+                    "DesiredMemory",
+                    "MaximumMemory",
+                    "MinimumMemory",
+                }
+            ):
+                require(key == child.tag and child in approved)
+        if child in approved:
+            net._attributes(child, net._METADATA)
 
 
 SYSTEM = {
@@ -556,26 +919,76 @@ PLACEMENT = {
     "LogicalPartition": LPAR,
     "VirtualIOServer": LPAR,
     "LogicalPartitionProfile": PROFILE,
+    "VirtualSwitch": SYSTEM | {"SwitchID", "SwitchName", "SwitchMode"},
 }
 RESERVED = LPAR | PROFILE | set(PLACEMENT) | {"AtomID", "AtomCreated", "UUID"}
 MEMORY = "AssociatedSystemMemoryConfiguration"
 LIMIT = "ConfigurableSystemMemory"
 
 
-def check_related(node, origin, path):
-    for child in node.iter():
-        if localname(child.tag) == "link" or {"href", "rel"} & child.attrib.keys():
-            require(child.tag == _UOM + "link")
-            net._link(child, net._METADATA | net._LINK_ATTRS)
-            require(child.get("rel") == "related")
-            target = checked_reference(child, origin)
-            require(target.startswith("/rest/api/uom/"))
-            parts = target.split("/")[4:]
-            require(len(parts) % 2 == 0 and all(is_uuid(uid) for uid in parts[1::2]))
-            require(all(re.fullmatch("[A-Z][A-Za-z0-9]*", kind) for kind in parts[::2]))
-            require("ManagedSystem" not in parts[2::2])
-            if parts[0] == "ManagedSystem":
-                require(target.startswith(path + "/"))
+BASE = "/rest/api/uom"
+NETWORKS = "AssociatedSystemIOConfiguration/AssociatedSystemVirtualNetwork/"
+PORTS = (
+    "AssociatedSystemIOConfiguration/SRIOVAdapters/IOAdapterChoice/"
+    "SRIOVAdapter/EthernetLogicalPorts/link"
+)
+SYSTEM_LINKS = {
+    "ManagedSystem": {
+        "AssociatedLogicalPartitions/link": "LogicalPartition",
+        "AssociatedVirtualIOServers/link": "VirtualIOServer",
+        "AssociatedSystemProcessorConfiguration/SharedProcessorPool/link": "SharedProcessorPool",
+        NETWORKS + "NetworkBridges/link": "NetworkBridge",
+        NETWORKS + "VirtualNetworks/link": "VirtualNetwork",
+        NETWORKS + "VirtualSwitches/link": "VirtualSwitch",
+    },
+    "VirtualSwitch": {"VirtualNetworks/link": "VirtualNetwork"},
+    "LogicalPartition": {"ProcessorPool": "SharedProcessorPool"},
+}
+
+
+def related_member(link, origin, parent, kind):
+    require(relation(link) == "related")
+    path = checked_reference(link, origin)
+    prefix, _, uid = path.rpartition("/")
+    require(prefix == f"{parent}/{kind}")
+    return resource_uuid_key(uid)
+
+
+def control_links(node, origin, kind, uid):
+    if kind not in {"LogicalPartition", "VirtualIOServer"}:
+        return
+    parent = f"{BASE}/{kind}/{uid}"
+    fields = {
+        "AssociatedPartitionProfile": PROFILE_KIND,
+        "PartitionProfiles/link": PROFILE_KIND,
+        "ClientNetworkAdapters/link": NIC,
+        "VirtualSCSIClientAdapters/link": "VirtualSCSIClientAdapter",
+    }
+    if kind == "VirtualIOServer":
+        fields["StoragePools/link"] = "VolumeGroup"
+    for field, child in fields.items():
+        for link in node.findall(_UOM + field.replace("/", "/" + _UOM)):
+            related_member(link, origin, parent, child)
+            yield link
+
+
+def check_slots(node, slot):
+    for field in ("MaximumVirtualIOSlots", "CurrentMaximumVirtualIOSlots"):
+        check_slot_field(node, field, slot)
+
+
+def check_slot_field(node, field, slot):
+    path = "PartitionIOConfiguration/" + field
+    limit = optional_element(node, UOM_NS, path)
+    for item in node.iter():
+        require(all(localname(key) != field for key in item.attrib))
+        if localname(item.tag) == field:
+            require(item is limit)
+    if limit is not None:
+        net._leaf(limit, net._METADATA)
+        value = observed(scalar(node, path))
+        require(re.fullmatch("[1-9][0-9]*", value))
+        require(slot < int(value))
 
 
 def system_memory(node):
@@ -599,6 +1012,12 @@ def check_placement(node, kind):
     for field in ("AtomID", "AtomCreated"):
         direct.add(optional_element(node, UOM_NS, "Metadata/Atom/" + field))
     reserved = RESERVED
+    if kind == "VirtualSwitch":
+        reserved = (
+            RESERVED
+            | PLACEMENT[kind]
+            | {"SwitchUUID", "VirtualSwitchUUID", "ManagedSystemUUID"}
+        )
     if kind == "ManagedSystem":
         direct.update(
             optional_element(node, UOM_NS, field)
@@ -650,8 +1069,9 @@ def check_field(node, field, expected, *, required=False):
         require(value == expected)
 
 
-NETWORK_DEVICES = {
+CLIENT_DEVICES = {
     "ClientNetworkAdapter",
+    "VirtualSCSIClientAdapter",
     "TrunkAdapter",
     "VirtualNICDedicated",
     "VirtualNICShared",
@@ -661,18 +1081,20 @@ NETWORK_DEVICES = {
 }
 
 
-def network_kind(field):
+def device_kind(field):
     return localname(field).removeprefix("Associated").removeprefix("Profile")
 
 
-def require_no_network(node):
+def check_devices(node, *, allowed=None):
     # Saved devices can be nested inside ProfileVirtualIOAdapterSubclass.
     for child in node.iter():
         for key in child.attrib:
-            require(network_kind(key).removesuffix("s") not in NETWORK_DEVICES)
-        name = network_kind(child.tag)
-        require(name not in NETWORK_DEVICES)
-        if name.removesuffix("s") in NETWORK_DEVICES:
+            require(device_kind(key).removesuffix("s") not in CLIENT_DEVICES)
+        if child is allowed:
+            continue
+        name = device_kind(child.tag)
+        require(name not in CLIENT_DEVICES)
+        if name.removesuffix("s") in CLIENT_DEVICES:
             require(optional_element(node, UOM_NS, localname(child.tag)) is child)
             net._leaf(child, net._METADATA)
             require_element_content(child)
@@ -684,6 +1106,7 @@ def checked_root(response, path, *, created=False):
     if not payload:
         raise ValueError("Missing XML observation")
     root = _root(payload)
+    check_spellings(root)
     for child in root.iter():
         if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
             require(child in root and root.tag == _ATOM + "feed")
@@ -699,13 +1122,8 @@ def checked_entries(root, response, kind, path):
         net._envelope(root, kind, len(pairs))
     else:
         pairs = [(root, _entry(root, tags))]
-    links = root.findall(_ATOM + "link")
     for entry, _ in pairs:
         net._envelope(entry, kind, None)
-        links.extend(entry.findall(_ATOM + "link"))
-    require(set(root.iter(_ATOM + "link")) == set(links))
-    for link in links:
-        check_link(link, origin, path)
     return pairs
 
 
@@ -715,19 +1133,36 @@ def checked_reference(link, origin):
     return target
 
 
-def check_link(link, origin, path):
-    target = checked_reference(link, origin)
-    relation = link.attrib["rel"].lower()
-    if relation == "management_console":
-        prefix, _, key = target.rpartition("/")
-        require(prefix == "/rest/api/uom/ManagementConsole" and is_uuid(key))
+def links(root):
+    return {
+        item
+        for item in root.iter()
+        if localname(item.tag) == "link" or {"href", "rel"} & item.attrib.keys()
+    }
+
+
+def check_spellings(root):
+    for link in links(root):
+        require(link.get("rel", "").isascii())
+        href = observed(link.get("href"))
+        parts = _parts(href)
+        require(parts.query is None and parts.fragment is None)
+        require("%" not in href)
+        check_rooted(parts)
+
+
+def check_rooted(parts):
+    if parts.scheme:
+        require(parts.scheme == "https" and parts.authority)
     else:
-        require(relation == "self")
-        if (
-            path.endswith("/ClientNetworkAdapter")
-            or path.split("/")[-2] == "ManagedSystem"
-        ):
-            require(target == _path(path))
+        require(parts.authority is None)
+    require(parts.path.startswith("/rest/api/uom/"))
+    require(not {"", ".", ".."}.intersection(parts.path.split("/")[1:]))
+
+
+def relation(link):
+    net._link(link, LINK_ATTRIBUTES)
+    return observed(link.get("rel")).casefold()
 
 
 async def native_inventory(config, frame):
@@ -767,6 +1202,8 @@ async def observe(client, args):
     frame = shlex.quote(args.system)
     inventory = await native_inventory(config, frame)
     client.inventory = inventory
+    if client.references:
+        client.check_members()
     if client.guest:
         await client.bind(args, frame)
     else:
@@ -785,6 +1222,7 @@ async def observe(client, args):
         await client.confirm(profiles, adapters)
         del controls[client.key]
         profiles = [r for r in profiles if r[0] != args.lpar]
+        adapters = [r for r in adapters if r[0] != args.lpar]
     return controls, sorted(profiles), sorted(adapters)
 
 
@@ -813,9 +1251,26 @@ def preparation(args, config):
     return stamp, creation
 
 
+async def attach(client, args):
+    spec = api.ClientNetworkAdapterSpec(args.vlan, args.slot, args.switch_id)
+    added = await api.add_network_adapter(
+        client, client.guest, spec, system_name_or_uuid=args.system_uuid
+    )
+    require(resource_uuid_key(added.lpar_uuid) == client.key)
+    nic = added.adapter
+    if not client.attached or nic is None:
+        raise ValueError("Missing adapter evidence")
+    require((resource_uuid_key(nic.uuid), nic.mac) == client.adapter)
+    require(
+        (nic.slot_number, nic.port_vlan_id, nic.virtual_switch_id)
+        == (args.slot, args.vlan, args.switch_id)
+    )
+
+
 async def check(args, config, stamp, creation, result):
     async with ControlClient(config, args, stamp, result) as client:
-        baseline = await observe(client, args)
+        require(await client.get_console_info() is not None)
+        baseline = await client.snapshot()
         created = await api.create_lpar(
             client, args.system_uuid, creation, api.LparPcieAssignments()
         )
@@ -831,23 +1286,34 @@ async def check(args, config, stamp, creation, result):
             raise ValueError("Missing original guest or profile")
         require(created.profile_source == "ok" and client.profile_identity is not None)
         require(resource_uuid_key(created.default_profile.uuid) == client.profile_key)
-        require(await observe(client, args) == baseline)
-        result.create, result.delete = "PASS", "FAIL"
+        require(await client.snapshot() == baseline)
+        result.create, result.attach = "PASS", "FAIL"
         witness = _OwnerWitness(
             args.system_uuid, args.system, client.guest, args.lpar, client.authorize
         )
         with _observe_mutation_owner(witness):
+            await attach(client, args)
+            require(await client.snapshot() == baseline)
+            result.attach, result.delete = "PASS", "FAIL"
+            client.authorized = False
             try:
                 deleted = await api.delete_lpar(
                     client, client.guest, system_name_or_uuid=args.system_uuid
                 )
             except HMCTransportError:
                 if client.deleting:
-                    await client.restored(args, baseline)
+                    await client.restored(baseline)
                 raise
         require(client.deleting and resource_uuid_key(deleted.lpar_uuid) == client.key)
-        await client.restored(args, baseline)
+        await client.restored(baseline)
     result.delete = "PASS"
+
+
+OPERATIONS = {
+    "create": "lpar.create",
+    "attach": "adapter.add_network",
+    "delete": "lpar.delete",
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -869,18 +1335,18 @@ def main(argv: list[str] | None = None) -> int:
         code = 0
     except (KeyboardInterrupt, asyncio.CancelledError):
         code = 130
-        if result.create == "PASS":
-            result.delete = "INTERRUPTED"
-        else:
-            result.create = "INTERRUPTED"
+        for key in OPERATIONS:
+            if getattr(result, key) == "FAIL":
+                setattr(result, key, "INTERRUPTED")
+                break
     except Exception:  # noqa: BLE001 - private errors become a failing safe result.
         code = 1 if started else 2
     finally:
         logging.disable(previous)
-    for operation in ("create", "delete"):
-        outcome = getattr(result, operation)
+    for key, operation in OPERATIONS.items():
+        outcome = getattr(result, key)
         print(
-            f"lpar-lifecycle lpar.{operation} commit={commit} {outcome} cleanup={result.cleanup}"
+            f"lpar-lifecycle {operation} commit={commit} {outcome} cleanup={result.cleanup}"
         )
     return code
 

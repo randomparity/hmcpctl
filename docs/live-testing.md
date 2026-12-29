@@ -188,9 +188,11 @@ manual cleanup never changes the pilot's failed result or supplies release evide
 
 ## Standalone disposable LPAR lifecycle
 
-**Hold live execution and the #2643 checklist for #2652.** This part of #2635
-checks only `lpar.create` and `lpar.delete`. Network attachment and profile save
-belong to #2652. Expansion approval grants no hardware access or release credit.
+**Hold execution and the #2643 checklist until #2652 and #2663 both land.**
+This cycle creates a guest, attaches an Ethernet adapter and deletes the
+guest. Fresh profile saving belongs to #2663. Each live run needs separate
+operator approval.
+Expansion approval grants no hardware access or release credit.
 Never run this command from CI, a `just` recipe or an automatic retry.
 
 ### Before approval
@@ -207,17 +209,22 @@ Never run this command from CI, a `just` recipe or an automatic retry.
 2. Obtain explicit approval for this commit, profile, endpoint, exact system
    name and UUID, all reads below, a fresh unused name, dedicated CPU count,
    memory in MiB and one fresh caller token. Include creation of one inactive
-   AIX/Linux guest and its default profile, the native ownership stamp and
-   irreversible deletion of that guest by its original UUID. Use positive
-   decimal counts. Each sets minimum, desired and maximum to the same value.
-   Verify available resources separately. Configurable memory is a ceiling.
+   AIX/Linux guest and its default profile, the native ownership stamp,
+   addition of one untagged client adapter and
+   irreversible deletion of the guest by original UUID including its children.
+   Use positive decimal CPU and memory counts. Each sets minimum, desired
+   and maximum to the same value. Verify availability separately. Configurable
+   memory is a ceiling. Approve the free slot (1–65535), port VLAN (1–4094),
+   exact switch name and numeric ID (0–65535). Use decimal numbers without
+   leading zeros.
 3. Reserve exclusive access through recovery. Require full visibility, a stable
    operating system and no outstanding operations or unresolved recovery.
    Under the approved read scope, privately record the authorizations, exact
    targets, baseline below, expected stamp, recovery steps and operator contact.
    Arrange to retain independent observations including the original creation
-   receipt and job or audit evidence outside Git. The command keeps its baseline
-   in memory and prints no guest identity. Stop if this record cannot be kept.
+   receipt, adapter UUID and MAC and default profile UUID outside Git. The
+   command keeps its baseline in memory and prints no guest identity. Stop if
+   this record cannot be kept. Remain the sole writer for the entire interval.
 4. Use a caller of 1–64 printable ASCII characters without spaces, comma, equals,
    double quote, brackets or backslash. Require the complete description to fit
    128 ASCII characters and the native attribute record. Expect exactly
@@ -235,10 +242,22 @@ The flag acknowledges prior approval for the whole cycle.
 uv run --no-sync python scripts/check_lpar_lifecycle.py \
   --profile '<profile>' --hmc-host '<profile-host>' --system '<system-name>' \
   --system-uuid '<system-uuid>' --lpar '<unused-name>' --caller '<fresh-token>' \
-  --cpus '<dedicated-count>' --memory-mib '<memory-MiB>' --approve-write
+  --cpus '<dedicated-count>' --memory-mib '<memory-MiB>' \
+  --slot '<slot>' --vlan '<port-vlan>' --switch '<switch-name>' \
+  --switch-id '<switch-id>' --approve-write
 ```
 
-- For the baseline, require two exact REST system lookups, agreeing summaries,
+- Before the baseline, read the management console UUID to verify console
+  links. Check each resource link in its
+  original position. Match Atom SELF to the requested feed or identified
+  member and console links to this console or its collection. Match explicit
+  parent paths to the approved system and guest. Check referenced partitions
+  against native membership and referenced system switches against the switch
+  listing. For unrelated children without separate observations, check the
+  supported association, parent, resource type and UUID syntax only.
+- Resolve one virtual switch by both name and ID on the approved system.
+  Its UUID must remain stable across the baseline, each subsequent inventory
+  and the restoration check. Require two exact REST system lookups, agreeing summaries,
   operating details, parent identities and a positive `ConfigurableSystemMemory`
   in MiB. The direct admission read must agree before creation. Check native
   `lssyscfg` system and partition UUIDs, names, IDs and roles against the
@@ -256,28 +275,58 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   guest reads, ID-filtered native detail and profile feed and detail. Expect
   one default profile, inactive state, the exact stamp, no network devices and
   an empty client adapter feed. Unrelated controls must still match the baseline.
+- Check identity, native ownership and caller before each dependent write.
+  Add one adapter to the original UUID with an empty pre-write feed.
+  Compare any returned adapter with the new scoped inventory, including
+  UUID, slot, MAC, port VLAN, switch ID and disabled tagging. Check the guest
+  link and native row, including switch name and a MAC unique to this guest.
+  Repeat the snapshot before proceeding. No unrelated controls may change.
+  At creation and on every subsequent guest read, require the client SCSI
+  group to be absent or empty, with no client members. The approved slot
+  must be below each supplied configured or current maximum on the guest.
+- Check the dedicated CPU and memory ranges on the guest and any populated
+  default processor configuration. Require that the default profile identity
+  and selection remain unchanged. Other default fields can go unmeasured.
 - Require final ownership and caller confirmation and the facade power check
   before one scoped deletion by the original UUID without override. Require an
   empty synchronous acknowledgement, a complete bounded 404 at that UUID and
   the restored baseline including absence of leftover profiles and adapters.
   A rejected response carrying status 404 cannot prove absence.
 
+The script checks original link spellings before resolving their targets.
+Require ASCII relations and paths starting with `/rest/api/uom/` on the
+approved origin, either with one leading slash or in an absolute HTTPS URL.
+Encoded aliases, dot segments, queries and fragments stop the script,
+even a trailing `?` or `#` with no value.
+
+This script can stop on valid firmware responses that use unfamiliar associations,
+registry relation URIs, shorthand paths or other unsupported forms. Guest
+profile and adapter links must use the exact relation `related`. Even a matching
+optional `type` declaration on those links stops this script.
+Confirm compatibility during planning. Do not change the approved target or
+retry a write after a refusal.
+
 ### Stop and recover
 
 The command checks response framing throughout, including session and power reads.
 It refuses any `Location` or `Content-Location` header, even one identifying the
-correct target. This can stop a valid cycle. After a write, reconcile privately
-even if a reply appears to identify the intended guest.
+correct target. Sparse or unsupported resource layouts
+or an unfamiliar console response can also stop a valid cycle. After a write,
+reconcile privately even if a reply appears to identify the intended guest.
 
-Expect one line per operation with scenario, full commit when available, outcome
-and cleanup. Exit 0 requires two passes and `cleanup=restored`. Exit 2 means a
+Expect three lines for `lpar.create`, `adapter.add_network` and
+`lpar.delete`. Each gives the scenario, full
+commit when available, PASS/FAIL/INTERRUPTED/SKIP and cleanup. Exit 0 requires
+three passes and `cleanup=restored`. Exit 2 means a
 local refusal, 1 a failed check and 130 interruption. `cleanup=not-needed` means
 no guest creation attempted. A lost logoff can leave a session until timeout.
 
 On any failure, missing result, interruption or `cleanup=required`, stop and keep
 exclusive access. Never rerun to recover. A lost creation reply allows at most one
-native inventory check. A lost deletion reply allows one bounded absence and
-restoration check. Even verified restoration then leaves deletion failed.
+native inventory check. A lost attachment reply allows one read-only
+native sample of the inventory, guest, profiles and adapters. In either case
+leave cleanup to the operator. A lost deletion reply allows one bounded absence
+and restoration check. Even verified restoration then leaves deletion failed.
 Interruption or a trust failure can prevent reconciliation entirely.
 
 With the operator, verify the terminal outcome of every submitted operation using
