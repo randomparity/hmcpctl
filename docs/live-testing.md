@@ -186,80 +186,100 @@ write. If it already equals the original and no write remains pending, record th
 verified restoration without writing. Retain failures and recovery evidence privately;
 manual cleanup never changes the pilot's failed result or supplies release evidence.
 
-## Read-only LPAR readiness
+## Standalone disposable LPAR lifecycle
 
-This stage of #2635 checks an unused name or an inactive control guest. It gives no
-permission to contact hardware, create a guest or qualify a release. Resolve
-outstanding recovery first. Repeat these checks immediately before creation.
+**Hold live execution and the #2643 checklist for #2652.** This part of #2635
+checks only `lpar.create` and `lpar.delete`. Network attachment and profile save
+belong to #2652. Expansion approval grants no hardware access or release credit.
+Never run this command from CI, a `just` recipe or an automatic retry.
 
-1. Use a separate clean checkout prepared with `just setup`. Confirm the deployed
-   commit and imported facade. Privately obtain approval for that commit, named
-   profile, endpoint, system name and UUID, chosen target and reads below.
-   Confirm full visibility and a stable system with at least one partition,
-   one partition profile and one virtual Ethernet adapter across the system.
-   Review the effective SSH route and settings for this account before
-   authentication. Identity checks happen after login. Keep TLS and SSH host-key
-   verification enabled. Require an explicit profile REST port and finite positive
-   HTTP and SSH timeouts. Remove `GIT_*`, `HMC_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
-   `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` in any letter case.
-2. For an approved unused name, substitute exact quoted values. The flag
-   acknowledges prior read approval.
+### Before approval
 
-   ```sh
-   uv run --no-sync python scripts/check_lpar_lifecycle.py \
-     --profile '<profile>' --hmc-host '<profile-host>' --system '<system-name>' \
-     --system-uuid '<system-uuid>' --lpar '<unused-name>' --approve-read
-   ```
+1. Prepare a separate clean checkout with `just setup`. Confirm the deployed
+   checkout and imported facade match the full approved commit. Review the
+   existing named profile, credentials, exact host, explicit REST port, finite
+   positive HTTP and SSH timeouts, CA or pin and SSH host keys. Keep TLS and
+   SSH verification enabled. Check the native client's effective SSH route and
+   options for this account before approval. SSH configuration stays enabled
+   and identity checks happen after login. Remove overrides in any letter case,
+   including `GIT_*`, `HMC_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSLKEYLOGFILE`,
+   `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
+2. Obtain explicit approval for this commit, profile, endpoint, exact system
+   name and UUID, all reads below, a fresh unused name, dedicated CPU count,
+   memory in MiB and one fresh caller token. Include creation of one inactive
+   AIX/Linux guest and its default profile, the native ownership stamp and
+   irreversible deletion of that guest by its original UUID. Use positive
+   decimal counts. Each sets minimum, desired and maximum to the same value.
+   Verify available resources separately. Configurable memory is a ceiling.
+3. Reserve exclusive access through recovery. Require full visibility, a stable
+   operating system and no outstanding operations or unresolved recovery.
+   Under the approved read scope, privately record the authorizations, exact
+   targets, baseline below, expected stamp, recovery steps and operator contact.
+   Arrange to retain independent observations including the original creation
+   receipt and job or audit evidence outside Git. The command keeps its baseline
+   in memory and prints no guest identity. Stop if this record cannot be kept.
+4. Use a caller of 1–64 printable ASCII characters without spaces, comma, equals,
+   double quote, brackets or backslash. Require the complete description to fit
+   128 ASCII characters and the native attribute record. Expect exactly
+   `[hmcpctl owner:AGENT created:YYYY-MM-DD] [caller TOKEN]` with the profile's
+   agent ID (default `hmcpctl`). Avoid a local date change. If the date changes
+   between preparation and stamping, the stamp can differ and deletion stops.
+   A name or stamp alone never identifies a guest for recovery.
 
-3. The facade and native `lssyscfg` must agree on the system, logical partitions
-   and VIOS separately. An unused name must be free in both populations.
-   Approve two REST lookups by exact system name in either mode. Each must
-   return a fresh detail at the approved UUID in operating state. The entry ID,
-   supplied system UUID, direct metadata ID and system links must agree.
-   Each detail must report one positive `ConfigurableSystemMemory` limit in MiB.
-   The limits must match. Sparse summaries, fallback searches and ambiguous
-   details cannot establish readiness. Agreement grants no write permission.
+### One approved invocation
 
-   Include both additional system-wide SSH reads in the approval. The script
-   checks partition profiles (`lssyscfg -r prof`) before virtual Ethernet adapters
-   (`lshwres -r virtualio --rsubtype eth --level lpar`). Each row must match a
-   partition name and ID together. Profile names and adapter slots must each
-   be unique within that partition. Require slots 1–65535, nonzero unicast MACs
-   (12 hex digits), port VLAN IDs 1–4094 and nonempty switch names. Invalid CSV,
-   missing fields or an empty inventory stop the check. Sequential reads can
-   miss changes and hidden resources. No baseline is saved. Keep evidence private.
-4. The result reports the commit when available. Exit 0 means sampled agreement,
-   1 a failed read or comparison, 2 a local refusal and 130 interruption.
-   `cleanup=not-needed` refers to resources. A lost logoff response can leave
-   a session until timeout. Stop on failure and reconcile privately with the operator.
-
-### Prepared guest alternative
-
-Use the same prerequisites and system-wide checks. Obtain separate approval
-for an **existing** inactive AIX/Linux guest, its exact name and UUID, and
-the additional reads below. Replace `--lpar` with both control selectors.
+After the hold is lifted, substitute the exact approved, shell-quoted values.
+The flag acknowledges prior approval for the whole cycle.
 
 ```sh
 uv run --no-sync python scripts/check_lpar_lifecycle.py \
   --profile '<profile>' --hmc-host '<profile-host>' --system '<system-name>' \
-  --system-uuid '<system-uuid>' --control-lpar '<guest-name>' \
-  --control-uuid '<guest-uuid>' --approve-read
+  --system-uuid '<system-uuid>' --lpar '<unused-name>' --caller '<fresh-token>' \
+  --cpus '<dedicated-count>' --memory-mib '<memory-MiB>' --approve-write
 ```
 
-Approve the ID-filtered native `lssyscfg -r lpar` detail, scoped REST listing
-and guest detail, profile feed and detail, and client network adapter feed.
-The name, UUID, ID, type, inactive state, description and default profile must
-agree. Require an existing description containing only the ownership stamp for
-the profile's agent ID (default `hmcpctl`) and optional caller stamp.
-Require one matching profile under this guest and no virtual Ethernet adapters
-on it. Other partitions must still provide the system-wide Ethernet evidence.
-The script expects complete XML replies including an empty adapter feed.
-If either profile reply reports a profile type, both must report the same
-type. Misplaced identities and embedded guest or profile records stop the
-check. Unrelated processor configuration is outside this check.
-Conflicts, partial pages, missing evidence and reported pending work stop the
-check. Reconcile failures privately. Success samples the control guest only.
-It grants no permission to create or delete a guest, including this one.
+- For the baseline, require two exact REST system lookups, agreeing summaries,
+  operating details, parent identities and a positive `ConfigurableSystemMemory`
+  in MiB. The direct admission read must agree before creation. Check native
+  `lssyscfg` system and partition UUIDs, names, IDs and roles against the
+  scoped REST inventories. Include VIOS separately. Require the name free in both.
+- Include nonempty system-wide profile (`lssyscfg -r prof`) and Ethernet
+  (`lshwres -r virtualio --rsubtype eth --level lpar`) controls. Each row must
+  match a partition name and ID. Require unique profile names and adapter slots
+  per partition, slots 1–65535, nonzero unicast MACs (12 hex digits), port VLAN
+  IDs 1–4094 and nonempty switch names.
+- Require one synchronous REST receipt with the new UUID, matching parent,
+  guest identity and default profile. Confirm the new native inventory before
+  the SSH description write. Require agreement with subsequent scoped listings,
+  guest reads, ID-filtered native detail and profile feed and detail. Expect
+  one default profile, inactive state, the exact stamp, no network devices and
+  an empty client adapter feed. Unrelated controls must still match the baseline.
+- Require final ownership and caller confirmation and the facade power check
+  before one scoped deletion by the original UUID without override. Require an
+  empty synchronous acknowledgement, a complete bounded 404 at that UUID and
+  the restored baseline including absence of leftover profiles and adapters.
+  A rejected response carrying status 404 cannot prove absence.
+
+### Stop and recover
+
+Expect one line per operation with scenario, full commit when available, outcome
+and cleanup. Exit 0 requires two passes and `cleanup=restored`. Exit 2 means a
+local refusal, 1 a failed check and 130 interruption. `cleanup=not-needed` means
+no guest creation attempted. A lost logoff can leave a session until timeout.
+
+On any failure, missing result, interruption or `cleanup=required`, stop and keep
+exclusive access. Never rerun to recover. A lost creation reply allows at most one
+native inventory check. A lost deletion reply allows one bounded absence and
+restoration check. Even verified restoration then leaves deletion failed.
+Interruption or a trust failure can prevent reconciliation entirely.
+
+With the operator, verify the terminal outcome of every submitted operation using
+the private evidence. Recheck the approved system, original UUID, caller, ownership,
+power state and child identities before any separately authorized recovery. Never
+adopt an existing or replacement guest, override ownership or guess an unknown
+UUID. Require direct bounded absence for any created UUID and repeat the full
+baseline comparison after recovery. Sequential reads can miss concealed changes.
+If any effect or identity remains uncertain, keep recovery open with the operator.
 
 ## Capturing an HMC's vocabulary
 

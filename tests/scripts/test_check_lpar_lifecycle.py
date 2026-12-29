@@ -1,6 +1,7 @@
-"""Two offline labs for the standalone, read-only LPAR check."""
+"""Two offline labs for the standalone LPAR lifecycle check."""
 
 import asyncio
+import datetime
 import importlib
 import os
 import shlex
@@ -27,10 +28,18 @@ from resource_uuid_cases import INVALID_UUIDS, MIXED
 from hmcpctl import api
 from hmcpctl import config as settings
 from hmcpctl.documents.common import UOM_NS
+from hmcpctl.ssh import lpar, profiles
 from hmcpctl.xmlutil import ATOM_NS
 
 SCRIPT = Path(__file__).parents[2] / "scripts/check_lpar_lifecycle.py"
 SHA = "ab" * 20
+
+
+def report(create, delete, cleanup, commit=SHA):
+    return (
+        f"lpar-lifecycle lpar.create commit={commit} {create} cleanup={cleanup}\n"
+        f"lpar-lifecycle lpar.delete commit={commit} {delete} cleanup={cleanup}\n"
+    )
 
 
 def test_fresh_process():
@@ -43,18 +52,45 @@ def test_fresh_process():
         timeout=30,
     )
     assert result.returncode == 2
-    assert (
-        result.stdout
-        == "lpar-lifecycle baseline commit=unavailable FAIL cleanup=not-needed\n"
-    )
+    assert result.stdout == report("FAIL", "SKIP", "not-needed", "unavailable")
     assert not result.stderr
+
+
+def observe(lab, *, guest=None):
+    args = lab.script.arguments(lab.argv)
+    config = lab.script.configuration(args)
+
+    async def read():
+        async with lab.script.ControlClient(
+            config, args, STAMP, lab.script.Result()
+        ) as client:
+            client.guest = guest
+            await lab.script.observe(client, args)
+
+    try:
+        asyncio.run(read())
+    except asyncio.CancelledError:
+        return 130
+    except (ValueError, api.HMCError):
+        return 1
+    return 0
 
 
 def inventory_api(frame, system, guest, vios):
     client = MagicMock()
     facade = MagicMock(
-        spec_set=["HMCClient", "get_system", "list_lpars", "list_vios", "__file__"]
+        spec_set=[
+            "LparResources",
+            "LparCreation",
+            "HMCClient",
+            "get_system",
+            "list_lpars",
+            "list_vios",
+            "__file__",
+        ]
     )
+    facade.LparResources = api.LparResources
+    facade.LparCreation = api.LparCreation
     facade.__file__ = api.__file__
     facade.HMCClient.return_value.__aenter__.return_value = client
     facade.get_system = AsyncMock(
@@ -101,7 +137,10 @@ def lab(request, monkeypatch, capsys):
         }
     )
     argv = ["--profile", name, "--system", frame, "--system-uuid", system]
-    argv.extend(["--hmc-host", host, "--lpar", name + "-guest", "--approve-read"])
+    argv.extend(["--hmc-host", host, "--caller", "example", "--cpus", "2"])
+    argv.extend(
+        ["--memory-mib", "131072", "--lpar", name + "-guest", "--approve-write"]
+    )
     git = MagicMock(
         side_effect=[SimpleNamespace(stdout=""), SimpleNamespace(stdout=SHA)]
     )
@@ -112,6 +151,7 @@ def lab(request, monkeypatch, capsys):
     monkeypatch.setattr(settings, "_read_config_document", document)
     facade, client = inventory_api(frame, system, guest, vios)
     monkeypatch.setattr(script, "api", facade)
+    client.config = config
     native = [
         f"{system.upper()},{frame}",
         f"{guest.upper()},other,7,aixlinux\n{vios},io,9,vioserver",
@@ -134,14 +174,13 @@ def lab(request, monkeypatch, capsys):
     def run(code, commit=SHA, *, reads=0, listings=0, omitted=None):
         monkeypatch.setattr(script, "ControlClient", facade.HMCClient)
         client.omitted = omitted
-        assert script.main(argv) == code
-        result = capsys.readouterr()
-        outcome = {0: "PASS", 1: "FAIL", 2: "FAIL", 130: "INTERRUPTED"}[code]
-        assert not result.err
-        assert (
-            result.out
-            == f"lpar-lifecycle baseline commit={commit} {outcome} cleanup=not-needed\n"
-        )
+        if code == 2:
+            assert script.main(argv) == code
+            result = capsys.readouterr()
+            assert not result.err
+            assert result.out == report("FAIL", "SKIP", "not-needed", commit)
+        else:
+            assert observe(SimpleNamespace(script=script, argv=argv)) == code
         assert not client.mock_calls
         expected = [
             call(config, cmd, include_stderr=True, max_output_bytes=1 << 20)
@@ -152,7 +191,9 @@ def lab(request, monkeypatch, capsys):
             facade.HMCClient.assert_not_called()
         else:
             document.assert_called_once()
-            facade.HMCClient.assert_called_once_with(config, script.arguments(argv))
+            facade.HMCClient.assert_called_once_with(
+                config, script.arguments(argv), STAMP, script.Result()
+            )
             assert facade.get_system.await_args_list == [call(client, frame)] * (
                 omitted or (2 if reads else 1)
             )
@@ -199,12 +240,12 @@ def test_admission(lab, flag, value):
     "extra",
     [
         [],
-        ["--approve-write"],
+        ["--approve-write", "--approve-write"],
         ["--approve-read", "--approve-write"],
         ["--approve-read", "--lpar", "other"],
     ],
 )
-def test_read_approval(lab, extra):
+def test_write_approval(lab, extra):
     lab.argv[-1:] = extra
     lab.run(2, "unavailable")
 
@@ -541,13 +582,8 @@ def mock_observations(router, lab, systems, inventories):
 @pytest.fixture
 def control(lab, monkeypatch, capsys):
     monkeypatch.setattr(lab.script, "api", api)
-    lab.argv[-3:] = [
-        "--approve-read",
-        "--control-lpar",
-        "other",
-        "--control-uuid",
-        lab.guest,
-    ]
+    lab.argv[-2] = "other"
+    lab.selected = lab.guest
     lab.native[3] = "io,9,2,001122aaBBcc,10,ETHERNET0"
     lab.native.insert(2, f"{lab.guest},other,7,aixlinux,Not Activated,default,{STAMP}")
     lab.commands.insert(
@@ -574,7 +610,7 @@ def control(lab, monkeypatch, capsys):
             alternate = router.get(f"/rest/api/uom/ManagedSystem/{lab.guest}").respond(
                 404
             )
-            assert lab.script.main(lab.argv) == code
+            assert observe(lab, guest=lab.selected) == code
             assert_no_mutating_requests(router)
             assert bool(router.calls) == (code != 2)
             paths = [c.request.url.path for c in router.calls]
@@ -592,14 +628,7 @@ def control(lab, monkeypatch, capsys):
             if not code:
                 assert {path for path, _ in documents.values()} <= observed
                 assert [c.args[1] for c in lab.ssh.call_args_list] == lab.commands
-        out, err = capsys.readouterr()
-        result = {0: "PASS", 1: "FAIL", 2: "FAIL", 130: "INTERRUPTED"}[code]
-        sha = SHA if code != 2 else "unavailable"
-        assert (
-            not err
-            and out
-            == f"lpar-lifecycle baseline commit={sha} {result} cleanup=not-needed\n"
-        )
+        assert capsys.readouterr() == ("", "")
 
     lab.check = run
     lab.documents = documents
@@ -636,15 +665,13 @@ def test_control_parent_metadata(control):
     ],
 )
 def test_control_selectors(control, tail):
-    if tail[0] == "--lpar":
-        control.argv.extend(tail)
-    else:
-        control.argv[-4:] = tail
-    control.check(2)
+    control.argv.extend(tail)
+    assert control.script.main(control.argv) == 2
+    control.ssh.assert_not_called()
 
 
 def test_control_wrong_uuid(control):
-    control.argv[-1] = control.vios
+    control.selected = control.vios
     control.check(1)
 
 
@@ -963,7 +990,8 @@ DRIFT = BOUND.replace("131072", "131073")
 def test_system_samples(control, unused, index, old, new):
     lab = control
     if unused:
-        lab.argv[-4:] = ["--lpar", "free"]
+        lab.argv[-2] = "free"
+        lab.selected = None
         del lab.native[2], lab.commands[2]
         for key in ("guest", "profiles", "member", "network"):
             del lab.documents[key]
@@ -1015,12 +1043,15 @@ def test_system_capture(control, conflict):
     args = SimpleNamespace(
         system="sys-R1",
         system_uuid=uid,
-        control_uuid=None,
+        lpar="unused",
+        memory_mib=4096,
     )
     config = api.HMCConfig.from_mapping(dict(control.profile, host="hmc.test"))
 
     async def read():
-        async with control.script.ControlClient(config, args) as client:
+        async with control.script.ControlClient(
+            config, args, STAMP, control.script.Result()
+        ) as client:
             return await client.get_managed_system(uid)
 
     with respx.mock(base_url="https://hmc.test:443") as router:
@@ -1037,3 +1068,366 @@ def test_system_capture(control, conflict):
 @pytest.mark.parametrize("position", [1, 2])
 def test_missing_detail(lab, position):
     lab.run(1, omitted=position)
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("--lpar", "scratch,one"),
+        ("--caller", "bad token"),
+        ("--caller", "a" * 64),
+        ("--cpus", "-1"),
+        ("--cpus", "1.5"),
+        ("--memory-mib", "0"),
+        ("--memory-mib", "９"),
+    ],
+)
+def test_write_arguments(lab, flag, value):
+    if len(value) == 64:
+        lab.profile["agent_id"] = "a" * 35
+    lab.argv[lab.argv.index(flag) + 1] = value
+    lab.run(2, SHA if flag in {"--lpar", "--caller"} else "unavailable")
+
+
+class Day(datetime.date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 1, 1)
+
+
+def changed(body, old, new):
+    assert old in body
+    return body.replace(old, new, 1)
+
+
+def system_reads(lab, fault):
+    _, body = lab.documents["system"]
+    key = lab.system.upper()
+    body = changed(body, "<Atom/>", f"<Atom><AtomID>{key}</AtomID></Atom>")
+    third = {
+        "atom": changed(body, f"<AtomID>{key}", f"<AtomID>{lab.guest}"),
+        "missing": changed(body, BOUND, ""),
+        "drift": changed(body, BOUND, DRIFT),
+    }.get(fault, body)
+    return [
+        httpx.Response(200, text=doc)
+        for doc in (body, body, third, body, body, body, body)
+    ]
+
+
+async def interrupted():
+    yield b"partial"
+    raise asyncio.CancelledError("private")
+
+
+def create_reply(lab, fault):
+    _, data = lab.documents["guest"]
+    data = changed(data, f'<Description ksv="V1_0">{STAMP}</Description>', "")
+    if fault == "refused":
+        return httpx.Response(406)
+    if fault == "refused length":
+        return httpx.Response(406, headers={"Content-Length": "999999999"})
+    if fault == "unmarshal":
+        return httpx.Response(400, text="REST0001")
+    if fault == "lost put":
+        return httpx.ReadTimeout("private")
+    if fault == "interrupt put":
+        return httpx.Response(201, content=interrupted())
+    if fault == "async":
+        return httpx.Response(202)
+    data = {
+        "empty": "",
+        "reused": data.replace(lab.guest, lab.vios),
+        "parent": data.replace(lab.system, lab.vios),
+        "port": data.replace(":443", ":4433"),
+        "identity": changed(data, "<PartitionUUID>", "<PartitionUUID>bad"),
+        "wrong ID": changed(data, ">7</PartitionID>", ">8</PartitionID>"),
+        "active": changed(data, "not activated", "running"),
+        "child": changed(
+            data, "/LogicalPartition/" + lab.guest, "/LogicalPartition/" + lab.vios
+        ),
+        "other name": changed(data, ">other<", ">different<"),
+    }.get(fault, data)
+    return httpx.Response(201, text=data)
+
+
+def observations(lab, fault):
+    listing = lab.documents["list"][1]
+    empty = f'<feed xmlns="{ATOM_NS}"></feed>'
+    first = listing
+    if fault == "early ID":
+        first = changed(listing, ">7</PartitionID>", ">8</PartitionID>")
+    if fault == "early stamp":
+        first = changed(listing, STAMP, STAMP.replace("example", "wrong"))
+    return [empty, empty, first, *([listing] * 5), empty]
+
+
+def native_replies(lab, fault):
+    system, guests, detail, profiles_text, eth = lab.native
+    io = guests.splitlines()[1]
+    saved = "io,9,saved"
+    base = [system, io, "io,9,default\n" + saved, eth]
+    new = [system, guests, detail, saved + "\n" + profiles_text, eth]
+    after = base.copy()
+    after[2] = saved + "\nio,9,default"
+    if fault == "active native":
+        new[2] = detail.replace("Not Activated", "Running")
+    if fault == "drift before":
+        new[4] = eth + "\nio,9,5,021122334455,42,s"
+    if fault == "drift after":
+        after[3] = eth.replace("ETHERNET0", "other")
+    if fault == "leftover":
+        after[2] = profiles_text
+    if fault == "interrupt verify":
+        new[0] = asyncio.CancelledError("private")
+    before_stamp = (
+        guests
+        if fault != "native mismatch"
+        else changed(guests, lab.guest.upper(), lab.system)
+    )
+    return [*base, before_stamp, *new, *after]
+
+
+def owner_reply(fault):
+    return {
+        "wrong caller": STAMP.replace("example", "different"),
+        "wrong date": STAMP.replace("01-01", "01-02"),
+        "extra": STAMP + "\n\n",
+        "padded": STAMP + " ",
+        "lf": STAMP + "\n",
+        "bare": STAMP,
+    }.get(fault, STAMP + "\r\n")
+
+
+def routes(router, lab, fault, lost, absence):
+    mock_session(router)
+    mock_observations(router, lab, system_reads(lab, fault), observations(lab, fault))
+    path, body = lab.documents["guest"]
+    listing = lab.documents["list"][0]
+    profile = lab.documents["member"][0].split("/")[-1]
+    submit = router.put(listing).mock(side_effect=[create_reply(lab, fault)])
+    if fault in {"summary", "stamp summary", "lost summary"}:
+        count = 2 if fault == "summary" else 5
+        bad = (
+            httpx.Response(503)
+            if fault == "lost summary"
+            else httpx.Response(200, json=[])
+        )
+        router.get("/rest/api/uom/ManagedSystem/quick/All").mock(
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "SystemName": lab.frame,
+                            "UUID": lab.system,
+                            "State": "operating",
+                            "StateDetail": "",
+                        }
+                    ],
+                )
+            ]
+            * count
+            + [bad]
+        )
+    if fault == "profile drift":
+        feed, data = lab.documents["profiles"]
+        early = data.replace(">17<", ">18<")
+        router.get(feed).mock(
+            side_effect=[httpx.Response(200, text=item) for item in (early, data)]
+        )
+    final = body.replace(profile, lab.vios) if fault == "final link" else body
+    missing = {
+        "absent": httpx.Response(404),
+        "present": httpx.Response(200, text=body),
+        "empty": httpx.Response(204),
+        "refused": httpx.Response(404, headers={"Content-Length": "999999999"}),
+        "bad length": httpx.Response(404, headers={"Content-Length": "3"}),
+        "partial": httpx.Response(404, headers={"Content-Range": "bytes 0-1/2"}),
+        "lost": httpx.ReadTimeout("private"),
+    }[absence]
+    router.get(path).mock(
+        side_effect=[
+            httpx.Response(200, text=body),
+            httpx.Response(200, text=body),
+            httpx.Response(200, text=final),
+            missing,
+        ]
+    )
+    state = "running" if fault == "active power" else "not activated"
+    router.get(path + "/quick/PartitionState").respond(200, json=state)
+    delete = httpx.ReadTimeout("private") if lost else httpx.Response(204)
+    if fault == "accepted":
+        delete = httpx.Response(202)
+    if fault == "partial ack":
+        delete = httpx.Response(200, headers={"Content-Range": "bytes 0-1/2"})
+    if fault == "refused delete":
+        delete = httpx.Response(403)
+    if fault == "interrupt delete":
+        delete = httpx.Response(200, content=interrupted())
+    remove = router.delete(path).mock(side_effect=[delete])
+    return submit, remove
+
+
+@pytest.fixture
+def cycle(control, monkeypatch, capsys):
+    lab = control
+    monkeypatch.setattr(datetime, "date", Day)
+    ownership = AsyncMock()
+    fallback = AsyncMock(side_effect=AssertionError("fallback"))
+    monkeypatch.setattr(profiles, "run_hmc_command", ownership)
+    monkeypatch.setattr(lpar, "run_hmc_command", fallback)
+    lab.profile["host"] = lab.argv[lab.argv.index("--hmc-host") + 1] = lab.profile[
+        "host"
+    ].upper()
+
+    def run(fault="", *, lost=False, absence="absent"):
+        lab.ssh.side_effect = native_replies(lab, fault)
+        stamp = api.HMCCLIError("private") if fault == "lost stamp" else ""
+        ownership.side_effect = [stamp, owner_reply(fault)]
+        with respx.mock(
+            base_url=f"https://{lab.profile['host']}", assert_all_called=False
+        ) as router:
+            submit, remove = routes(router, lab, fault, lost, absence)
+            code = lab.script.main(lab.argv)
+            assert code != 2
+            assert not fallback.called
+            if submit.called:
+                body = submit.calls[0].request.content
+                assert b">other</PartitionName>" in body
+                assert b">2</DesiredProcessors>" in body
+                assert b">131072</DesiredMemory>" in body
+            native = [c.args[1] for c in ownership.call_args_list]
+            stamps = [c for c in native if c.startswith("chsyscfg ")]
+            if stamps:
+                assert "name=other,description=" + STAMP in stamps[0]
+            if remove.called:
+                assert native[-1].endswith("lpar_names=other -F description")
+                assert ownership.call_args_list[-1].kwargs["max_output_bytes"] == 65536
+            out, err = capsys.readouterr()
+            assert not err
+            lab.paths = [c.request.url.path for c in router.calls]
+            return code, out, (submit.call_count, len(stamps), remove.call_count)
+
+    lab.cycle = run
+    return lab
+
+
+@pytest.mark.parametrize("fault", ["atom", "missing", "drift", "summary", "too much"])
+def test_admission_limit(cycle, fault):
+    if fault == "too much":
+        cycle.argv[cycle.argv.index("--memory-mib") + 1] = "131073"
+    assert cycle.cycle(fault) == (1, report("FAIL", "SKIP", "not-needed"), (0, 0, 0))
+    if fault in {"atom", "missing", "drift"}:
+        assert cycle.paths.count(cycle.documents["system"][0]) == 3
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "refused",
+        "refused length",
+        "unmarshal",
+        "lost put",
+        "async",
+        "empty",
+        "reused",
+        "parent",
+        "port",
+        "identity",
+        "wrong ID",
+        "active",
+        "child",
+        "other name",
+        "native mismatch",
+        "lost stamp",
+        "stamp summary",
+        "lost summary",
+    ],
+)
+def test_creation_receipt(cycle, fault):
+    count = int(fault == "lost stamp")
+    assert cycle.cycle(fault) == (1, report("FAIL", "SKIP", "required"), (1, count, 0))
+    if fault == "lost put":
+        assert cycle.ssh.call_count == 5
+        assert cycle.ssh.call_args.args[1] == cycle.commands[1]
+    if "summary" in fault:
+        assert cycle.paths.count("/rest/api/uom/ManagedSystem/quick/All") == 6
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "early ID",
+        "early stamp",
+        "profile drift",
+        "active native",
+        "drift before",
+        "final link",
+        "wrong caller",
+        "wrong date",
+        "extra",
+        "padded",
+        "active power",
+    ],
+)
+def test_owned_guest(cycle, fault):
+    late = fault in {
+        "final link",
+        "wrong caller",
+        "wrong date",
+        "extra",
+        "padded",
+        "active power",
+    }
+    outcomes = ("PASS", "FAIL") if late else ("FAIL", "SKIP")
+    assert cycle.cycle(fault) == (1, report(*outcomes, "required"), (1, 1, 0))
+
+
+@pytest.mark.parametrize("lost", [True, False])
+@pytest.mark.parametrize(
+    "absence",
+    ["absent", "present", "empty", "refused", "bad length", "partial", "lost"],
+)
+def test_cleanup(cycle, lost, absence):
+    restored = absence == "absent"
+    passed = restored and not lost
+    assert cycle.cycle(lost=lost, absence=absence) == (
+        0 if passed else 1,
+        report(
+            "PASS", "PASS" if passed else "FAIL", "restored" if restored else "required"
+        ),
+        (1, 1, 1),
+    )
+    assert cycle.paths.count(cycle.documents["guest"][0]) == 5
+    assert cycle.ssh.call_count == (14 if restored else 10)
+    if restored:
+        assert cycle.paths.count(cycle.documents["system"][0]) == 7
+        assert cycle.paths.count(cycle.documents["list"][0]) == 10
+
+
+@pytest.mark.parametrize("fault", ["accepted", "partial ack", "refused delete"])
+def test_delete_acknowledgement(cycle, fault):
+    assert cycle.cycle(fault) == (1, report("PASS", "FAIL", "required"), (1, 1, 1))
+    assert cycle.paths.count(cycle.documents["guest"][0]) == 4
+
+
+@pytest.mark.parametrize("fault", ["leftover", "drift after"])
+def test_restoration(cycle, fault):
+    assert cycle.cycle(fault) == (1, report("PASS", "FAIL", "required"), (1, 1, 1))
+
+
+@pytest.mark.parametrize("fault", ["lf", "bare"])
+def test_terminated_stamp(cycle, fault):
+    assert cycle.cycle(fault) == (0, report("PASS", "PASS", "restored"), (1, 1, 1))
+
+
+@pytest.mark.parametrize("when", ["put", "verify", "delete"])
+def test_interrupt_cycle(cycle, when):
+    writes = (1, int(when != "put"), int(when == "delete"))
+    outcomes = ("PASS", "INTERRUPTED") if when == "delete" else ("INTERRUPTED", "SKIP")
+    assert cycle.cycle("interrupt " + when) == (
+        130,
+        report(*outcomes, "required"),
+        writes,
+    )
