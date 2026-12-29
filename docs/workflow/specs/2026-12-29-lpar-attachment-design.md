@@ -26,8 +26,9 @@ script and two offline labs. No live execution, automatic replay or release cred
   system and require the same UUID through restoration. Preserve independent
   native membership, roles, default profile identity and selection, inactive
   guest state and the ownership stamp. Keep the dedicated CPU and memory
-  comparisons on the guest and any populated default. Require no client SCSI
-  members and an available slot below supplied configured and current limits.
+  comparisons on the guest and any populated default. The operator confirms
+  a free slot. Require no client SCSI members or prior Ethernet and check the
+  slot against supplied configured and current limits.
 - Check the receipt UUID and both guest inventories. Require an empty network
   before attachment. Authorize once by original UUID, native owner and caller.
   Use the existing public add operation with the approved slot, VLAN and switch.
