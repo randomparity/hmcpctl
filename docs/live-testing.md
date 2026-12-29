@@ -247,6 +247,9 @@ the profile's agent ID (default `hmcpctl`) and optional caller stamp.
 Require one matching profile under this guest and no virtual Ethernet adapters
 on it. Other partitions must still provide the system-wide Ethernet evidence.
 The script expects complete XML replies including an empty adapter feed.
+If either profile reply reports a profile type, both must report the same
+type. Misplaced identities and embedded guest or profile records stop the
+check. Unrelated processor configuration is outside this check.
 Conflicts, partial pages, missing evidence and reported pending work stop the
 check. Reconcile failures privately. Success samples the control guest only.
 It grants no permission to create or delete a guest, including this one.

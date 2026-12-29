@@ -266,6 +266,7 @@ class ControlClient(api.HMCClient):
             require(len(pairs) == 1)
             self.system_observed = True
         for _, node in pairs:
+            check_placement(node, kind)
             self.check_system(node, origin)
         if kind in {"LogicalPartition", "VirtualIOServer"}:
             self.partitions(pairs, kind, origin)
@@ -314,21 +315,11 @@ class ControlClient(api.HMCClient):
         require(association.get("rel", "related") == "related")
         net._leaf(association, net._METADATA | {"href", "rel"})
         require_no_network(node)
-        setting = scalar(node, "SettingID")
-        if setting is None:
-            raise ValueError("Missing profile setting")
-        net._leaf(node.find(_UOM + "SettingID"), net._METADATA)
-        created = scalar(node, "Metadata/Atom/AtomCreated")
-        require(
-            setting
-            and setting.strip() == setting
-            and created
-            and created.strip() == created
-        )
+        identity = profile_identity(node)
         if listing:
-            self.profile_identity = (setting, created)
+            self.profile_identity = identity
         else:
-            require(self.profile_identity == (setting, created))
+            require(self.profile_identity == identity)
 
     def partition(self, node, origin):
         require(optional_element(node, UOM_NS, "AssociatedManagedSystem") is not None)
@@ -374,6 +365,69 @@ class ControlClient(api.HMCClient):
             }
         )
         require(not await self.list_adapters(self.guest, "ClientNetworkAdapter"))
+
+
+SYSTEM = {
+    "SystemName",
+    "SystemUUID",
+    "IsOperationInProgress",
+    "AssociatedManagedSystem",
+}
+GUEST = {"PartitionUUID", "PartitionID", "PartitionName"}
+LPAR = (
+    SYSTEM
+    | GUEST
+    | {
+        "PartitionState",
+        "PartitionType",
+        "Description",
+        "DefaultProfileName",
+        "PartitionProfiles",
+        "AssociatedPartitionProfile",
+    }
+)
+PROFILE = (
+    SYSTEM | GUEST | {"ProfileName", "SettingID", "ProfileType", "AssociatedPartition"}
+)
+PLACEMENT = {
+    "ManagedSystem": SYSTEM - {"AssociatedManagedSystem"},
+    "LogicalPartition": LPAR,
+    "VirtualIOServer": LPAR,
+    "LogicalPartitionProfile": PROFILE,
+}
+RESERVED = LPAR | PROFILE | set(PLACEMENT) | {"AtomID", "AtomCreated", "UUID"}
+
+
+def check_placement(node, kind):
+    direct = {optional_element(node, UOM_NS, name) for name in PLACEMENT[kind]}
+    for field in ("AtomID", "AtomCreated"):
+        direct.add(optional_element(node, UOM_NS, "Metadata/Atom/" + field))
+    for child in node.iter():
+        require(not child.tag.startswith(_ATOM))
+        require(
+            all(
+                localname(key) not in RESERVED and not key.startswith(_ATOM)
+                for key in child.attrib
+            )
+        )
+        if child is not node and localname(child.tag) in RESERVED:
+            require(child in direct)
+
+
+def profile_identity(node):
+    values = []
+    for field in ("SettingID", "Metadata/Atom/AtomCreated", "ProfileType"):
+        element = optional_element(node, UOM_NS, field)
+        if element is None and field == "ProfileType":
+            values.append(None)
+            continue
+        if element is None:
+            raise ValueError("Missing profile field")
+        net._leaf(element, net._METADATA)
+        value = scalar(node, field)
+        require(value and value.strip() == value)
+        values.append(value)
+    return tuple(values)
 
 
 def check_field(node, field, expected, *, required=False):

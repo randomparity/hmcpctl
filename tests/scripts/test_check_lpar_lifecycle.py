@@ -761,3 +761,65 @@ def test_control_missing_payload(control):
     path, _ = control.documents["guest"]
     control.documents["guest"] = (path, "")
     control.check(1, "guest")
+
+
+@pytest.mark.parametrize("target", ["profiles", "member"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "<ProfileType>FULL_SYSTEM_LPAR_PROFILE_TYPE</ProfileType>",
+        "<ProfileType>REG_LPAR_PROFILE_TYPE</ProfileType>" * 2,
+        "<ProfileType value='other'>REG_LPAR_PROFILE_TYPE</ProfileType>",
+    ],
+)
+def test_profile_identity(control, target, extra):
+    for key in ("profiles", "member"):
+        path, xml = control.documents[key]
+        field = (
+            extra
+            if key == target
+            else "<ProfileType>REG_LPAR_PROFILE_TYPE</ProfileType>"
+        )
+        control.documents[key] = (
+            path,
+            xml.replace("<ProfileName>", field + "<ProfileName>"),
+        )
+    control.check(1, target)
+
+
+@pytest.mark.parametrize("target", ["list", "guest", "profiles", "member"])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        f'<id xmlns="{ATOM_NS}">00000000-1111-4111-8111-111111111111</id>',
+        "<Extra><ProfileName>other</ProfileName></Extra>",
+        "<LogicalPartition><PartitionID>9</PartitionID></LogicalPartition>",
+        "<LogicalPartitionProfile><ProfileName>other</ProfileName></LogicalPartitionProfile>",
+        "<Extra><PartitionState>running</PartitionState></Extra>",
+    ],
+)
+def test_placement(control, target, conflict):
+    path, xml = control.documents[target]
+    marker = "<PartitionID>" if target in ("list", "guest") else "<ProfileName>"
+    assert marker in xml
+    control.documents[target] = path, xml.replace(marker, conflict + marker)
+    control.check(1, target)
+
+
+def test_captured_profile(control):
+    fixture = (
+        SCRIPT.parents[1]
+        / "tests/fixtures/partition_profile_contract/normalized-profile.xml"
+    )
+    body = fixture.read_text().replace(
+        "https://hmc.test:12443", f"https://{control.profile['host']}:443"
+    )
+    member = control.documents["member"][0]
+    for i, uid in enumerate((member.split("/")[-1], control.system, control.guest), 1):
+        body = body.replace(f"00000000-0000-4000-8000-{i:012d}", uid)
+    body = body.replace(">base<", ">default<")
+    feed = f'<feed xmlns="{ATOM_NS}">{body}</feed>'
+    control.documents["profiles"] = control.documents["profiles"][0], feed
+    control.documents["member"] = member, body
+    control.check(0)
