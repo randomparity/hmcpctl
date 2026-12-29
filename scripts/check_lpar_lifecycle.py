@@ -269,7 +269,7 @@ class ControlClient(api.HMCClient):
             check_placement(node, kind)
             self.check_system(node, origin)
         if kind in {"LogicalPartition", "VirtualIOServer"}:
-            self.partitions(pairs, kind, origin)
+            self.partitions(pairs, kind, origin, collection=parts[-1] == kind)
         if kind == "LogicalPartitionProfile":
             [(_, node)] = pairs
             self.profile(node, root.tag == _ATOM + "feed")
@@ -289,18 +289,25 @@ class ControlClient(api.HMCClient):
                 _path("/rest/api/uom/ManagedSystem/" + self.system),
             )
 
-    def partitions(self, pairs, kind, origin):
-        for entry, node in pairs:
-            key = _entry_key(entry)
-            name, number, role = self.inventory[key]
-            require((kind == "VirtualIOServer") == (role == "vioserver"))
-            if key != self.key:
+    def partitions(self, pairs, kind, origin, *, collection):
+        # A single guest detail may itself use a feed envelope.
+        expected = {self.key}
+        if collection:
+            expected = {
+                key
+                for key, (_, _, role) in self.inventory.items()
+                if (kind == "VirtualIOServer") == (role == "vioserver")
+            }
+        observed = {_entry_key(entry): node for entry, node in pairs}
+        require(len(observed) == len(pairs) and observed.keys() == expected)
+        for key, node in observed.items():
+            if key == self.key:
+                self.partition(node, origin)
+            else:
+                name, number, _ = self.inventory[key]
                 check_field(node, "PartitionName", name, required=True)
                 check_field(node, "PartitionID", number)
                 check_field(node, "PartitionUUID", key)
-        if kind == "LogicalPartition":
-            [control] = [node for entry, node in pairs if _entry_key(entry) == self.key]
-            self.partition(control, origin)
 
     def profile(self, node, listing):
         check_field(node, "PartitionUUID", self.guest)

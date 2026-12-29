@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
+import httpx
 import pytest
 import respx
 from conftest import (
@@ -515,20 +516,30 @@ def control(lab, monkeypatch, capsys):
     documents = control_documents(lab)
     lab.system_state = "operating"
 
-    def run(code, target=None):
+    def run(code, target=None, *, inventories=None, listing_count=None):
         base = f"https://{lab.profile['host']}:443"
         with respx.mock(base_url=base, assert_all_called=False) as router:
             router.put("/rest/api/web/Logon").respond(200, text=LOGON_RESPONSE)
             router.delete("/rest/api/web/Logon").respond(204)
             mock_system_summaries(router, (lab.system, lab.frame, lab.system_state))
-            for route, body in documents.values():
-                router.get(route).respond(200, text=body)
+            for name, (route, body) in documents.items():
+                if name == "list" and inventories is not None:
+                    router.get(route).mock(
+                        side_effect=[
+                            httpx.Response(200, text=doc) for doc in inventories
+                        ]
+                    )
+                else:
+                    router.get(route).respond(200, text=body)
             assert lab.script.main(lab.argv) == code
             assert_no_mutating_requests(router)
             assert bool(router.calls) == (code != 2)
             observed = {c.request.url.path for c in router.calls}
             if target:
                 assert documents[target][0] in observed
+            if listing_count is not None:
+                paths = [c.request.url.path for c in router.calls]
+                assert paths.count(documents["list"][0]) == listing_count
             if not code:
                 assert {path for path, _ in documents.values()} <= observed
                 assert [c.args[1] for c in lab.ssh.call_args_list] == lab.commands
@@ -733,6 +744,31 @@ def test_control_saved_network(control, target, kind):
         xml.replace("<ProfileName>", saved + "<ProfileName>"),
     )
     control.check(1, target)
+
+
+@pytest.mark.parametrize("read", [2, 3])
+@pytest.mark.parametrize("change", ["reordered", "missing", "duplicate"])
+def test_repeated_inventory(control, read, change):
+    uid = control.guest.replace("2-", "5-", 1)
+    control.native[1] += f"\n{uid},additional,10,aixlinux"
+    control.native[3] += "\nadditional,10,default"
+    sibling = captured_lpar_entry(uid, "additional")
+    guest = control.documents["list"][1].partition(">")[2].removesuffix("</feed>")
+
+    def feed(*entries):
+        count = f"<totalResults>{len(entries)}</totalResults>"
+        return f'<feed xmlns="{ATOM_NS}">{count}{"".join(entries)}</feed>'
+
+    replies = [feed(guest, sibling)] * 3
+    replies[read - 1] = {
+        "reordered": feed(sibling, guest),
+        "missing": feed(guest),
+        "duplicate": feed(guest, sibling, sibling),
+    }[change]
+    passed = change == "reordered"
+    control.check(
+        0 if passed else 1, inventories=replies, listing_count=3 if passed else read
+    )
 
 
 def test_control_empty_system_detail(control):
