@@ -243,6 +243,8 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   in MiB. The direct admission read must agree before creation. Check native
   `lssyscfg` system and partition UUIDs, names, IDs and roles against the
   scoped REST inventories. Include VIOS separately. Require the name free in both.
+  Each supplied partition type must match the native role for that UUID.
+  Only unrelated partitions can omit their type.
 - Include nonempty system-wide profile (`lssyscfg -r prof`) and Ethernet
   (`lshwres -r virtualio --rsubtype eth --level lpar`) controls. Each row must
   match a partition name and ID. Require unique profile names and adapter slots
@@ -261,6 +263,11 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   A rejected response carrying status 404 cannot prove absence.
 
 ### Stop and recover
+
+The command checks response framing throughout, including session and power reads.
+It refuses any `Location` or `Content-Location` header, even one identifying the
+correct target. This can stop a valid cycle. After a write, reconcile privately
+even if a reply appears to identify the intended guest.
 
 Expect one line per operation with scenario, full commit when available, outcome
 and cleanup. Exit 0 requires two passes and `cleanup=restored`. Exit 2 means a

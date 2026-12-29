@@ -1154,6 +1154,9 @@ def create_reply(lab, fault):
 def observations(lab, fault):
     listing = lab.documents["list"][1]
     empty = f'<feed xmlns="{ATOM_NS}"></feed>'
+    if hasattr(lab, "control_entry"):
+        listing = changed(listing, "</feed>", lab.control_entry + "</feed>")
+        empty = changed(empty, "</feed>", lab.control_entry + "</feed>")
     first = listing
     if fault == "early ID":
         first = changed(listing, ">7</PartitionID>", ">8</PartitionID>")
@@ -1431,3 +1434,230 @@ def test_interrupt_cycle(cycle, when):
         report(*outcomes, "required"),
         writes,
     )
+
+
+# An empty partition feed forces the facade to reread the system summary.
+SYSTEM_READS = ["summary", "system", "summary", "system"]
+PROFILE_READS = ["list", "guest", "list", "profiles", "member"]
+DELETE = ["list", "guest", "summary", "power", "delete", "absent"]
+VIOS_ONLY = [
+    "login",
+    *SYSTEM_READS,
+    "list",
+    "summary",
+    "io",
+    "list",
+    "summary",
+    "summary",
+    "system",
+    "create",
+    "summary",
+    *PROFILE_READS,
+    *SYSTEM_READS,
+    "list",
+    "io",
+    *PROFILE_READS,
+    "network",
+    *DELETE,
+    *SYSTEM_READS,
+    "list",
+    "summary",
+    "io",
+    "logout",
+]
+LOGICAL_ONLY = [
+    "login",
+    *SYSTEM_READS,
+    "list",
+    "io",
+    "summary",
+    "list",
+    "summary",
+    "system",
+    "create",
+    "summary",
+    *PROFILE_READS,
+    *SYSTEM_READS,
+    "list",
+    "io",
+    "summary",
+    *PROFILE_READS,
+    "network",
+    *DELETE,
+    *SYSTEM_READS,
+    "list",
+    "io",
+    "summary",
+    "logout",
+]
+CONTROL_TYPES = {
+    "aixlinux": "AIX/Linux",
+    "os400": "OS400",
+    "vioserver": "Virtual IO Server",
+}
+
+
+def requests_for(lab, order):
+    paths = {key: path for key, (path, _) in lab.documents.items()}
+    paths.update(
+        login="/rest/api/web/Logon",
+        logout="/rest/api/web/Logon",
+        summary="/rest/api/uom/ManagedSystem/quick/All",
+        create=paths["list"],
+        power=paths["guest"] + "/quick/PartitionState",
+        delete=paths["guest"],
+        absent=paths["guest"],
+    )
+    writes = {"login": "PUT", "logout": "DELETE", "create": "PUT", "delete": "DELETE"}
+    return [(writes.get(name, "GET"), paths[name]) for name in order]
+
+
+def typed_documents(lab, role):
+    # Preserve the control UUID, name and ID when moving it between populations.
+    lab.native[1] = changed(lab.native[1], "vioserver", role)
+    kind = CONTROL_TYPES[role]
+    route, feed = lab.documents["io"]
+    if role == "vioserver":
+        lab.documents["io"] = (
+            route,
+            changed(
+                feed,
+                "</VirtualIOServer>",
+                f"<PartitionType>{kind}</PartitionType></VirtualIOServer>",
+            ),
+        )
+        return VIOS_ONLY
+    lab.documents["io"] = route, f'<feed xmlns="{ATOM_NS}"></feed>'
+    lab.control_entry = changed(
+        captured_lpar_entry(lab.vios, "io"),
+        "</LogicalPartition>",
+        f"<PartitionType>{kind}</PartitionType></LogicalPartition>",
+    )
+    return LOGICAL_ONLY
+
+
+async def altered_type(response, name, field, role):
+    body = (await response.aread()).decode()
+    if field == "role":
+        wrong = "AIX/Linux" if role != "aixlinux" else "OS400"
+        prefix, marker, control = body.partition("<PartitionName>io</PartitionName>")
+        assert marker
+        body = (
+            prefix
+            + marker
+            + changed(
+                control,
+                f"<PartitionType>{CONTROL_TYPES[role]}</PartitionType>",
+                f"<PartitionType>{wrong}</PartitionType>",
+            )
+        )
+    else:
+        assert name in {"create", "list", "guest"}
+        body = changed(
+            body,
+            "<PartitionType>AIX/Linux</PartitionType>",
+            "" if field == "missing" else "<PartitionType>OS400</PartitionType>",
+        )
+    return httpx.Response(response.status_code, text=body, request=response.request)
+
+
+def exercise(lab, monkeypatch, *, role="vioserver", index=None, field="", lost=False):
+    order = typed_documents(lab, role)
+    actual, altered = [], []
+    send = httpx.AsyncClient.send
+
+    async def observe_send(client, request, **kwargs):
+        position = len(actual)
+        actual.append((request.method, request.url.path))
+        response = await send(client, request, **kwargs)
+        if position == index:
+            if field in {"role", "missing", "wrong"}:
+                response = await altered_type(response, order[position], field, role)
+            else:
+                target = f"/rest/api/uom/LogicalPartition/{lab.vios}"
+                response.headers[field] = (
+                    "bytes 0-0/2" if field == "Content-Range" else target
+                )
+            altered.append(position)
+        return response
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", observe_send)
+    outcome = lab.cycle(lost=lost)
+    expected = requests_for(lab, order)
+    if index is None:
+        assert actual == expected
+        assert outcome == (
+            int(lost),
+            report("PASS", "FAIL" if lost else "PASS", "restored"),
+            (1, 1, 1),
+        )
+        return
+    assert altered == [index]
+    assert actual[: index + 1] == expected[: index + 1]
+    create = order.index("create")
+    writes = (
+        int(index >= create),
+        int(index > create + 1),
+        int(index >= order.index("delete")),
+    )
+    outcomes = ("PASS", "FAIL") if index > order.index("network") else ("FAIL", "SKIP")
+    cleanup = "required" if writes[0] else "not-needed"
+    if order[index] == "logout":
+        cleanup = "restored"
+    assert outcome == (1, report(*outcomes, cleanup), writes)
+
+
+@pytest.mark.parametrize("role", CONTROL_TYPES)
+@pytest.mark.parametrize("lost", [True, False])
+def test_exchange_order(cycle, monkeypatch, role, lost):
+    exercise(cycle, monkeypatch, role=role, lost=lost)
+
+
+def replies(order, names):
+    for index, name in enumerate(order):
+        if name in names:
+            yield index, False
+            if index >= order.index("absent"):
+                yield index, True
+
+
+@pytest.mark.parametrize("field", ["Content-Location", "Location", "Content-Range"])
+@pytest.mark.parametrize("index,lost", list(replies(VIOS_ONLY, set(VIOS_ONLY))))
+def test_response_guard(cycle, monkeypatch, field, index, lost):
+    exercise(cycle, monkeypatch, field=field, index=index, lost=lost)
+
+
+@pytest.mark.parametrize("field", ["Content-Location", "Location", "Content-Range"])
+@pytest.mark.parametrize("index,lost", list(replies(LOGICAL_ONLY, {"summary"})))
+def test_logical_summaries(cycle, monkeypatch, field, index, lost):
+    exercise(cycle, monkeypatch, role="aixlinux", field=field, index=index, lost=lost)
+
+
+@pytest.mark.parametrize(
+    "role,index,lost",
+    [
+        (role, index, lost)
+        for role in CONTROL_TYPES
+        for index, lost in (
+            replies(VIOS_ONLY, {"io"})
+            if role == "vioserver"
+            else replies(LOGICAL_ONLY, {"list"})
+        )
+    ],
+)
+def test_control_roles(cycle, monkeypatch, role, index, lost):
+    exercise(cycle, monkeypatch, role=role, field="role", index=index, lost=lost)
+
+
+@pytest.mark.parametrize("field", ["wrong", "missing"])
+@pytest.mark.parametrize(
+    "index",
+    [
+        index
+        for index, name in enumerate(VIOS_ONLY)
+        if VIOS_ONLY.index("create") <= index < VIOS_ONLY.index("delete")
+        and name in {"create", "list", "guest"}
+    ],
+)
+def test_guest_role(cycle, monkeypatch, index, field):
+    exercise(cycle, monkeypatch, field=field, index=index)

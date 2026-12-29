@@ -62,6 +62,9 @@ OVERRIDES = {
 }
 
 
+TYPES = {"aixlinux": "AIX/Linux", "os400": "OS400", "vioserver": "Virtual IO Server"}
+
+
 class Precondition(ValueError):
     """Local approval, configuration or attribution is insufficient."""
 
@@ -265,7 +268,7 @@ class ControlClient(api.HMCClient):
         expected = {
             "PartitionName": name,
             "PartitionID": number,
-            "PartitionType": "AIX/Linux",
+            "PartitionType": TYPES[role],
             "PartitionState": "not activated",
             "DefaultProfileName": default,
             "Description": stamp,
@@ -290,6 +293,12 @@ class ControlClient(api.HMCClient):
         )
         return summaries
 
+    async def exchange(self, method, path, **kwargs):
+        response = await super()._request(method, path, **kwargs)
+        net._framing(response)
+        require(not {"location", "content-location"}.intersection(response.headers))
+        return response
+
     async def submit(self, path, kwargs):
         require(path == f"/rest/api/uom/ManagedSystem/{self.system}/LogicalPartition")
         require(self.result.cleanup == "not-needed")
@@ -300,7 +309,7 @@ class ControlClient(api.HMCClient):
         )
         self.result.cleanup = "required"
         try:
-            response = await super()._request("PUT", path, **kwargs)
+            response = await self.exchange("PUT", path, **kwargs)
             require(response.status_code in {200, 201})
             await self.receipt(response, path)
         except HMCTransportError:
@@ -333,7 +342,7 @@ class ControlClient(api.HMCClient):
         self.expected = {
             "PartitionName": name,
             "PartitionID": number,
-            "PartitionType": "AIX/Linux",
+            "PartitionType": TYPES[role],
             "PartitionState": "not activated",
             "DefaultProfileName": default,
         }
@@ -342,21 +351,20 @@ class ControlClient(api.HMCClient):
 
     async def _request(self, method, path, **kwargs):
         if path == "/rest/api/web/Logon":
-            return await super()._request(method, path, **kwargs)
+            return await self.exchange(method, path, **kwargs)
         if method == "PUT":
             return await self.submit(path, kwargs)
         if method == "DELETE":
             require(self.authorized and not self.deleting)
             require(path == f"/rest/api/uom/LogicalPartition/{self.guest}")
             self.deleting = True
-            response = await super()._request(method, path, **kwargs)
-            net._framing(response)
+            response = await self.exchange(method, path, **kwargs)
             require(response.status_code in {200, 204} and not response.content)
             return response
         require(method == "GET")
         if path.rpartition("/")[0] == "/rest/api/uom/ManagedSystem":
             require(_path(path) == _path("/rest/api/uom/ManagedSystem/" + self.system))
-        response = await super()._request(method, path, **kwargs)
+        response = await self.exchange(method, path, **kwargs)
         if "/quick/" not in path:
             self.inspect(response, path)
         return response
@@ -427,7 +435,8 @@ class ControlClient(api.HMCClient):
             if self.guest and key == self.key:
                 self.partition(node, origin)
             else:
-                name, number, _ = self.inventory[key]
+                name, number, role = self.inventory[key]
+                check_field(node, "PartitionType", TYPES[role])
                 check_field(node, "PartitionName", name, required=True)
                 check_field(node, "PartitionID", number)
                 check_field(node, "PartitionUUID", key)
@@ -511,12 +520,10 @@ class ControlClient(api.HMCClient):
 
     async def restored(self, args, baseline):
         path = f"/rest/api/uom/LogicalPartition/{self.guest}"
-        response = await super()._request(
+        response = await self.exchange(
             "GET", path, headers=self._uom_headers("LogicalPartition")
         )
-        net._framing(response)
         require(response.status_code == 404)
-        require(not {"location", "content-location"}.intersection(response.headers))
         self.guest = None
         require(await observe(self, args) == baseline)
         self.result.cleanup = "restored"
@@ -673,7 +680,6 @@ def require_no_network(node):
 
 def checked_root(response, path, *, created=False):
     require(created or response.status_code == 200)
-    require(not {"location", "content-location"}.intersection(response.headers))
     payload = observed_payload(response, path) if created else _payload(response, path)
     if not payload:
         raise ValueError("Missing XML observation")
@@ -731,7 +737,7 @@ async def native_inventory(config, frame):
     inventory = {}
     for uid, name, number, role in guests:
         require(re.fullmatch("[1-9][0-9]*", number))
-        require(role in {"aixlinux", "os400", "vioserver"})
+        require(role in TYPES)
         inventory[resource_uuid_key(uid)] = name, number, role
     require(len(inventory) == len(guests))
     for column in (1, 2):
