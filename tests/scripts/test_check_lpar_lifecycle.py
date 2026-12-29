@@ -516,15 +516,15 @@ def mock_session(router):
 
 def mock_observations(router, lab, systems, inventories):
     summary = mock_system_summaries(router, (lab.system, lab.frame, lab.system_state))
-    if hasattr(lab, "states"):
+    if hasattr(lab, "summaries"):
         rows = [
             {
-                "UUID": lab.system,
+                "UUID": uid,
                 "SystemName": lab.frame,
                 "State": state,
                 "StateDetail": "",
             }
-            for state in lab.states
+            for uid, state in lab.summaries
         ]
         summary.mock(side_effect=[httpx.Response(200, json=[row]) for row in rows])
     for name, (route, body) in lab.documents.items():
@@ -571,12 +571,18 @@ def control(lab, monkeypatch, capsys):
         with respx.mock(base_url=base, assert_all_called=False) as router:
             mock_session(router)
             mock_observations(router, lab, systems, inventories)
+            alternate = router.get(f"/rest/api/uom/ManagedSystem/{lab.guest}").respond(
+                404
+            )
             assert lab.script.main(lab.argv) == code
             assert_no_mutating_requests(router)
             assert bool(router.calls) == (code != 2)
             paths = [c.request.url.path for c in router.calls]
             observed = set(paths)
             if count is not None:
+                assert lab.ssh.called == (code == 0)
+                assert not alternate.called
+                assert router.calls.last.request.method == "DELETE"
                 assert not any("/search/" in path for path in paths)
                 assert paths.count(documents["system"][0]) == count
             if target:
@@ -915,6 +921,7 @@ DRIFT = BOUND.replace("131072", "131073")
     [
         ("", ""),
         ("sparse", ""),
+        ("reassigned", ""),
         ("fallback", ""),
         ("empty", ""),
         ("<id>urn:uuid:{system}</id>", ""),
@@ -978,8 +985,12 @@ def test_system_samples(control, unused, index, old, new):
     }
     old, new = old.format(**fields), new.format(**fields)
     replies = [httpx.Response(200, text=body) for _ in range(2)]
-    if old == "sparse":
-        lab.states = ["operating"] * index + ["no connection"]
+    summaries = {
+        "sparse": (lab.system, "no connection"),
+        "reassigned": (lab.guest, "operating"),
+    }
+    if old in summaries:
+        lab.summaries = [(lab.system, "operating")] * index + [summaries[old]]
     elif old == "fallback":
         replies[index] = httpx.Response(500, text="Nested path contains null property")
     elif old == "empty":
@@ -987,7 +998,7 @@ def test_system_samples(control, unused, index, old, new):
     elif old:
         assert body.count(old) == 1
         replies[index] = httpx.Response(200, text=body.replace(old, new, 1))
-    count = index if old == "sparse" else index + 1
+    count = index if old in summaries else index + 1
     if not old or new == DRIFT:
         count = 2
     lab.check(int(bool(old)), systems=replies, count=count)

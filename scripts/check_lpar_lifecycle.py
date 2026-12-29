@@ -243,6 +243,8 @@ class ControlClient(api.HMCClient):
         }
 
     async def _request(self, method, path, **kwargs):
+        if path.rpartition("/")[0] == "/rest/api/uom/ManagedSystem":
+            require(_path(path) == _path("/rest/api/uom/ManagedSystem/" + self.system))
         response = await super()._request(method, path, **kwargs)
         if (
             method == "GET"
@@ -267,7 +269,6 @@ class ControlClient(api.HMCClient):
         pairs = checked_entries(root, response, kind, path)
         if kind == "ManagedSystem":
             [(entry, node)] = pairs
-            require(_path(path) == _path("/rest/api/uom/ManagedSystem/" + self.system))
             require(_entry_key(entry) == resource_uuid_key(self.system))
             identifier = entry.find(_ATOM + "id").text
             require(identifier == identifier.strip())
