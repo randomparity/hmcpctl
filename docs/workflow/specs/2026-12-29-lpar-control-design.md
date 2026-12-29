@@ -43,8 +43,9 @@ returned as detail. Validate the original element before conversion.
   supplied parent fields against the guest. If either reply supplies
   profile type, require the same unambiguous type in both.
 - Resource roots belong immediately under Atom content. Reject embedded
-  peer resources. Reserve identity fields for their resource's direct
-  children, and Atom ID and creation fields for its Metadata/Atom.
+  peer resources. Keep Atom entry IDs on the envelope, UOM AtomID and
+  AtomCreated in resource Metadata/Atom, and identity fields directly
+  under the corresponding resource.
   Refuse duplicates, attribute substitutes and conflicting text.
 - Allow unrelated nested configuration such as processor pool IDs.
   Check network devices in both guest and saved profile. Compare identity
