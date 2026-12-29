@@ -21,7 +21,7 @@ silence_dependency_import_warnings()
 
 from hmcpctl import api  # noqa: E402 - install the executable's warning filter first
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
-from hmcpctl.config import load_profile  # noqa: E402
+from hmcpctl.config import HMCConfig, _resolved_profile_fields, load_config_document  # noqa: E402
 from hmcpctl.ssh.install import validate_hmc_name  # noqa: E402
 from hmcpctl.ssh.transport import run_hmc_command  # noqa: E402
 
@@ -96,14 +96,19 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
-def configuration(args: argparse.Namespace) -> api.HMCConfig:
+def configuration(args: argparse.Namespace) -> HMCConfig:
     require(
         not any(
             key.upper().startswith("HMC_") or key.upper() in OVERRIDES
             for key in os.environ
         )
     )
-    config = load_profile(args.profile)
+    document = load_config_document()
+    fields = _resolved_profile_fields(document.data, document.path, args.profile)
+    # Boolean true would otherwise become port 1 or a one-second timeout.
+    for key in ("port", "timeout", "ssh_timeout"):
+        require(not isinstance(fields.get(key), bool))
+    config = HMCConfig.from_mapping(fields)
     for timeout in (config.timeout, config.ssh_timeout):
         require(math.isfinite(timeout) and timeout > 0)
     require(
@@ -117,7 +122,7 @@ def configuration(args: argparse.Namespace) -> api.HMCConfig:
     return config
 
 
-async def rows(config: api.HMCConfig, command: str, fields: str) -> list[list[str]]:
+async def rows(config: HMCConfig, command: str, fields: str) -> list[list[str]]:
     text = await run_hmc_command(
         config, f"{command} -F {fields}", include_stderr=True, max_output_bytes=1 << 20
     )
@@ -141,7 +146,7 @@ def compare(
 
 
 async def check_controls(
-    config: api.HMCConfig, frame: str, parents: set[tuple[str, str]]
+    config: HMCConfig, frame: str, parents: set[tuple[str, str]]
 ) -> None:
     profiles = await rows(
         config, f"lssyscfg -r prof -m {frame}", "lpar_name,lpar_id,name"
@@ -160,7 +165,7 @@ async def check_controls(
         require(re.fullmatch("[0-9A-Fa-f]{12}", mac))
 
 
-async def check(args: argparse.Namespace, config: api.HMCConfig) -> None:
+async def check(args: argparse.Namespace, config: HMCConfig) -> None:
     system = resource_uuid_key(args.system_uuid)
     async with api.HMCClient(config) as hmc:
         target = await api.get_system(hmc, args.system)

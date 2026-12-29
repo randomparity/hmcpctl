@@ -15,6 +15,7 @@ import pytest
 from resource_uuid_cases import INVALID_UUIDS, MIXED
 
 from hmcpctl import api
+from hmcpctl import config as settings
 
 SCRIPT = Path(__file__).parents[2] / "scripts/check_lpar_lifecycle.py"
 SHA = "ab" * 20
@@ -85,8 +86,10 @@ def lab(request, monkeypatch, capsys):
         side_effect=[SimpleNamespace(stdout=""), SimpleNamespace(stdout=SHA)]
     )
     monkeypatch.setattr(script.subprocess, "run", git)
-    profile = MagicMock(return_value=config)
-    monkeypatch.setattr(script, "load_profile", profile)
+    profile = config.model_dump(exclude_unset=True)
+    document = MagicMock(return_value={"profiles": {name: profile}})
+    monkeypatch.setattr(settings, "resolve_config_path", lambda: Path("synthetic.toml"))
+    monkeypatch.setattr(settings, "_read_config_document", document)
     facade, client = inventory_api(frame, system, guest, vios)
     monkeypatch.setattr(script, "api", facade)
     native = [
@@ -127,7 +130,7 @@ def lab(request, monkeypatch, capsys):
             facade.HMCClient.assert_not_called()
             ssh.assert_not_called()
         if code == 0:
-            profile.assert_called_once_with(name)
+            document.assert_called_once()
             facade.HMCClient.assert_called_once_with(config)
             facade.get_system.assert_awaited_once_with(client, frame)
             facade.list_lpars.assert_awaited_once_with(client, system)
@@ -140,7 +143,6 @@ def lab(request, monkeypatch, capsys):
         guest=guest,
         frame=frame,
         git=git,
-        config=config,
         profile=profile,
         facade=facade,
         native=native,
@@ -196,9 +198,9 @@ def test_foreign_facade(lab):
 
 
 @pytest.mark.parametrize("key", ["timeout", "ssh_timeout"])
-@pytest.mark.parametrize("value", [float("inf"), float("nan"), 0, -1])
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), 0, -1, True])
 def test_unbounded_timeout(lab, key, value):
-    lab.profile.return_value = lab.config.model_copy(update={key: value})
+    lab.profile[key] = value
     lab.run(2)
 
 
@@ -207,6 +209,7 @@ def test_unbounded_timeout(lab, key, value):
     [
         {"host": "Wrong.example"},
         {"port": 0},
+        {"port": True},
         {"port": 65536},
         {},
         {"verify_ssl": False},
@@ -215,10 +218,10 @@ def test_unbounded_timeout(lab, key, value):
     ],
 )
 def test_profile(lab, update):
-    values = lab.config.model_dump(
-        exclude_unset=True, exclude=set() if update else {"port"}
-    )
-    lab.profile.return_value = api.HMCConfig.from_mapping(values | update)
+    if update:
+        lab.profile.update(update)
+    else:
+        del lab.profile["port"]
     lab.run(2)
 
 
