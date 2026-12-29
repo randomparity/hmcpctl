@@ -553,7 +553,7 @@ class ControlClient(api.HMCClient):
         url = optional_element(job, ns, "RequestURL")
         if url is not None:
             approved.add(url)
-            net._link(url, net._METADATA | {"rel", "href"})
+            net._link(url, LINK_ATTRIBUTES)
             require(url.get("rel", "via") == "via")
             _check_save_request_url(url, observed(self.guest))
         require(links(root) == approved)
@@ -842,7 +842,7 @@ class ControlClient(api.HMCClient):
         if association is None:
             raise ValueError("Missing profile parent")
         require(association.get("rel", "related") == "related")
-        net._leaf(association, net._METADATA | {"href", "rel"})
+        net._leaf(association, LINK_ATTRIBUTES)
         identity = (profile, profile_identity(node))
         if name == self.args.fresh:
             require(profile != self.profile_key)
@@ -948,7 +948,7 @@ class ControlClient(api.HMCClient):
         self.profile_links(node, origin)
 
     def guest_link(self, child, origin, kind):
-        net._link(child, net._METADATA | net._LINK_ATTRS)
+        net._link(child, LINK_ATTRIBUTES)
         require(child.get("rel") == "related")
         path = checked_reference(child, origin)
         member = resource_uuid_key(path.rsplit("/", 1)[-1])
@@ -1047,6 +1047,7 @@ class ControlClient(api.HMCClient):
         self.result.cleanup = "restored"
 
 
+LINK_ATTRIBUTES = net._METADATA | {"href", "rel"}
 NIC = "ClientNetworkAdapter"
 PROFILE_KIND = "LogicalPartitionProfile"
 
@@ -1366,7 +1367,7 @@ def links(root):
 
 
 def relation(link):
-    net._link(link, net._METADATA | {"href", "rel"})
+    net._link(link, LINK_ATTRIBUTES)
     return observed(link.get("rel")).casefold()
 
 

@@ -2730,3 +2730,45 @@ def test_guest_parent_spelling(cycle, monkeypatch, index):
     original = cycle.documents["system"][0]
     indirect = original.replace(cycle.system, cycle.vios + "/../" + cycle.system)
     exercise(cycle, monkeypatch, index=index, field=(original, indirect))
+
+
+def guest_associations():
+    for index in GUEST_OBSERVATIONS:
+        yield index, "selected"
+        yield index, "default"
+        if index > VIOS_ONLY.index("attach"):
+            yield index, "adapter"
+        if index > VIOS_ONLY.index("save"):
+            yield index, "fresh"
+
+
+@pytest.mark.parametrize("index,role", list(guest_associations()))
+@pytest.mark.parametrize("shape", ["ordinary", "case", "declared", "conflict", "feed"])
+def test_guest_link_attributes(cycle, monkeypatch, index, role, shape):
+    member = cycle.documents["member"][0]
+    host = cycle.profile["host"]
+    base = f"https://{host.lower()}:443"
+    fresh = f"https://{host}:443" + member.replace("4-", "6-", 1)
+    marker = {
+        "selected": f'<AssociatedPartitionProfile href="{base}{member}" rel="related"',
+        "default": '<PartitionProfiles><link rel="related"',
+        "fresh": f'<link rel="related" href="{fresh}"',
+        "adapter": '<ClientNetworkAdapters><link rel="related"',
+    }[role]
+    kind = "ClientNetworkAdapter" if role == "adapter" else "LogicalPartitionProfile"
+    other = "VirtualSwitch" if role == "adapter" else "ClientNetworkAdapter"
+    media = "application/vnd.ibm.powervm.uom+xml"
+    replacement = {
+        "ordinary": marker + ' kxe="false"',
+        "case": marker.replace('"related"', '"RELATED"'),
+        "declared": marker + f' type="{media}; type={kind}"',
+        "conflict": marker + f' type="{media}; type={other}"',
+        "feed": marker + ' type="application/atom+xml; type=feed"',
+    }[shape]
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, replacement),
+        valid=shape == "ordinary",
+    )

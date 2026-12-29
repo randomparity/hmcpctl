@@ -312,7 +312,9 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   A rejected response carrying status 404 cannot prove absence.
 
 This script can stop on valid firmware responses that use unfamiliar associations,
-registry relation URIs, shorthand paths or other unsupported forms. In checkouts
+registry relation URIs, shorthand paths or other unsupported forms. Guest
+profile and adapter links must use the exact relation `related`. Even a matching
+optional `type` declaration on those links stops this script. In checkouts
 that predate the #2662 fix, the facade can also refuse absolute job links with
 a mixed-case configured host.
 Confirm compatibility during planning. Do not change the approved target or
