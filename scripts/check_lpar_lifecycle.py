@@ -206,6 +206,7 @@ class ControlClient(api.HMCClient):
 
     def __init__(self, config, args):
         super().__init__(config)
+        self.system_observed = False
         self.system_name = args.system
         self.system = args.system_uuid
         self.guest = args.control_uuid
@@ -261,6 +262,9 @@ class ControlClient(api.HMCClient):
                 check_link(link, origin, path)
             return
         pairs = checked_entries(root, response, kind, path)
+        if kind == "ManagedSystem":
+            require(len(pairs) == 1)
+            self.system_observed = True
         for _, node in pairs:
             self.check_system(node, origin)
         if kind in {"LogicalPartition", "VirtualIOServer"}:
@@ -385,16 +389,32 @@ def check_field(node, field, expected, *, required=False):
         require(value == expected)
 
 
+NETWORK_DEVICES = {
+    "ClientNetworkAdapter",
+    "TrunkAdapter",
+    "VirtualNICDedicated",
+    "VirtualNICShared",
+    "HostEthernetAdapterLogicalPort",
+    "SRIOVEthernetLogicalPort",
+    "SRIOVRoCELogicalPort",
+}
+
+
+def network_kind(field):
+    return localname(field).removeprefix("Associated").removeprefix("Profile")
+
+
 def require_no_network(node):
+    # Saved devices can be nested inside ProfileVirtualIOAdapterSubclass.
     for child in node.iter():
-        require(
-            localname(child.tag)
-            not in {"ClientNetworkAdapter", "ProfileClientNetworkAdapter"}
-        )
-    network = optional_element(node, UOM_NS, "ClientNetworkAdapters")
-    if network is not None:
-        net._leaf(network, net._METADATA)
-        require_element_content(network)
+        for key in child.attrib:
+            require(network_kind(key).removesuffix("s") not in NETWORK_DEVICES)
+        name = network_kind(child.tag)
+        require(name not in NETWORK_DEVICES)
+        if name.removesuffix("s") in NETWORK_DEVICES:
+            require(optional_element(node, UOM_NS, localname(child.tag)) is child)
+            net._leaf(child, net._METADATA)
+            require_element_content(child)
 
 
 def checked_root(response, path):
@@ -451,6 +471,8 @@ async def check(args: argparse.Namespace, config: HMCConfig) -> None:
             and target.name == args.system
             and resource_uuid_key(target.uuid) == system
         )
+        if isinstance(client, ControlClient):
+            require(client.system_observed)
         systems = await rows(config, "lssyscfg -r sys", "uuid,name")
         require(len({resource_uuid_key(row[0]) for row in systems}) == len(systems))
         [selected] = [uid for uid, name in systems if name == args.system]

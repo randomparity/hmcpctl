@@ -513,13 +513,14 @@ def control(lab, monkeypatch, capsys):
         "-F uuid,name,lpar_id,lpar_env,state,default_profile,description",
     )
     documents = control_documents(lab)
+    lab.system_state = "operating"
 
     def run(code, target=None):
         base = f"https://{lab.profile['host']}:443"
         with respx.mock(base_url=base, assert_all_called=False) as router:
             router.put("/rest/api/web/Logon").respond(200, text=LOGON_RESPONSE)
             router.delete("/rest/api/web/Logon").respond(204)
-            mock_system_summaries(router, (lab.system, lab.frame, "operating"))
+            mock_system_summaries(router, (lab.system, lab.frame, lab.system_state))
             for route, body in documents.values():
                 router.get(route).respond(200, text=body)
             assert lab.script.main(lab.argv) == code
@@ -624,8 +625,20 @@ def test_control_interrupt(control):
         ("guest", ">false<", ">true<"),
         ("guest", "<IsOperationInProgress>", '<IsOperationInProgress value="true">'),
         ("system", "<SystemName>", '<SystemName value="other">'),
-        ("profiles", "<ProfileName>", SAVED_NIC + "<ProfileName>"),
-        ("member", "<ProfileName>", SAVED_NIC + "<ProfileName>"),
+        ("guest", "<ClientNetworkAdapters/>", "<VirtualNICDedicated/>"),
+        (
+            "guest",
+            "<ClientNetworkAdapters/>",
+            "<AssociatedTrunkAdapters><link/></AssociatedTrunkAdapters>",
+        ),
+        ("member", "<ProfileName>", "<ProfileSRIOVEthernetLogicalPort/><ProfileName>"),
+        ("profiles", "<ProfileName>", "<ProfileSRIOVRoCELogicalPort/><ProfileName>"),
+        ("member", "<ProfileName>", "<HostEthernetAdapterLogicalPort/><ProfileName>"),
+        (
+            "member",
+            "<LogicalPartitionProfile ",
+            '<LogicalPartitionProfile ClientNetworkAdapters="1" ',
+        ),
         ("list", "<PartitionID>", "<SystemName>different</SystemName><PartitionID>"),
         ("guest", "<PartitionID>", "<PartitionID>8</PartitionID><PartitionID>"),
         ("member", "<ProfileName>", '<ProfileName value="other">'),
@@ -700,6 +713,37 @@ def test_control_conflicting_parent(control, target, field):
     extra = field.format(frame=control.frame, vios=control.vios)
     control.documents[target] = (path, xml.replace(end, extra + end))
     control.check(1, target)
+
+
+@pytest.mark.parametrize("target", ["profiles", "member"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "ProfileClientNetworkAdapter",
+        "ProfileTrunkAdapter",
+        "ProfileVirtualNICDedicated",
+        "ProfileVirtualNICShared",
+    ],
+)
+def test_control_saved_network(control, target, kind):
+    path, xml = control.documents[target]
+    saved = SAVED_NIC.replace("ProfileClientNetworkAdapter", kind)
+    control.documents[target] = (
+        path,
+        xml.replace("<ProfileName>", saved + "<ProfileName>"),
+    )
+    control.check(1, target)
+
+
+def test_control_empty_system_detail(control):
+    path, _ = control.documents["system"]
+    control.documents["system"] = (path, f'<feed xmlns="{ATOM_NS}"/>')
+    control.check(1, "system")
+
+
+def test_control_sparse_system(control):
+    control.system_state = "no connection"
+    control.check(1)
 
 
 def test_control_nonempty_network(control):
