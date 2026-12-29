@@ -1,0 +1,313 @@
+"""Two offline labs for the standalone, read-only LPAR check."""
+
+import asyncio
+import importlib
+import os
+import shlex
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call
+
+import pytest
+from resource_uuid_cases import INVALID_UUIDS, MIXED
+
+from hmcpctl import api
+
+SCRIPT = Path(__file__).parents[2] / "scripts/check_lpar_lifecycle.py"
+SHA = "ab" * 20
+
+
+def test_fresh_process():
+    assert SCRIPT.is_file(), "missing lifecycle command"
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--approve-write", "private-detail"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2
+    assert (
+        result.stdout
+        == "lpar-lifecycle baseline commit=unavailable FAIL cleanup=not-needed\n"
+    )
+    assert not result.stderr
+
+
+def inventory_api(frame, system, guest, vios):
+    client = MagicMock()
+    facade = MagicMock(
+        spec_set=["HMCClient", "get_system", "list_lpars", "list_vios", "__file__"]
+    )
+    facade.__file__ = api.__file__
+    facade.HMCClient.return_value.__aenter__.return_value = client
+    facade.get_system = AsyncMock(
+        return_value=api.ResourceSnapshot(system, frame, None, {})
+    )
+    for method, uid, partition in (
+        ("list_lpars", guest, "other"),
+        ("list_vios", vios, "io"),
+    ):
+        row = api.ResourceSnapshot(uid, partition, None, {}, system.upper())
+        setattr(facade, method, AsyncMock(return_value=api.ResourceListing((row,), ())))
+    return facade, client
+
+
+@pytest.fixture(params=[("delta", "1"), ("echo", "2")])
+def lab(request, monkeypatch, capsys):
+    assert SCRIPT.is_file(), "missing lifecycle command"
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    script = importlib.import_module(SCRIPT.stem)
+    for key in os.environ.copy():
+        if key.upper().startswith(("HMC_", "GIT_")) or key.upper() in script.OVERRIDES:
+            monkeypatch.delenv(key)
+    name, prefix = request.param
+    system, guest, vios = (
+        f"{prefix}aaaaaa{n}-1111-4111-8111-111111111111" for n in range(1, 4)
+    )
+    frame = name + " frame"
+    host = name + ".example"
+    config = api.HMCConfig.from_mapping(
+        {
+            "host": host,
+            "user": "tester",
+            "verify_ssl": True,
+            "port": 443,
+            "password": "synthetic",  # pragma: allowlist secret - offline fixture
+        }
+    )
+    argv = ["--profile", name, "--system", frame, "--system-uuid", system]
+    argv.extend(["--hmc-host", host, "--lpar", name + "-guest", "--approve-read"])
+    git = MagicMock(
+        side_effect=[SimpleNamespace(stdout=""), SimpleNamespace(stdout=SHA)]
+    )
+    monkeypatch.setattr(script.subprocess, "run", git)
+    profile = MagicMock(return_value=config)
+    monkeypatch.setattr(script, "load_profile", profile)
+    facade, client = inventory_api(frame, system, guest, vios)
+    monkeypatch.setattr(script, "api", facade)
+    native = [
+        f"{system.upper()},{frame}",
+        f"{guest.upper()},other,7,aixlinux\n{vios},io,9,vioserver",
+        "other,7,default\nio,9,default",
+        "other,7,2,001122aaBBcc,10,ETHERNET0",
+    ]
+    target = "-m " + shlex.quote(frame)
+    commands = [
+        "lssyscfg -r sys -F uuid,name",
+        f"lssyscfg -r lpar {target} -F uuid,name,lpar_id,lpar_env",
+        f"lssyscfg -r prof {target} -F lpar_name,lpar_id,name",
+        (
+            f"lshwres -r virtualio --rsubtype eth --level lpar {target} "
+            "-F lpar_name,lpar_id,slot_num,mac_addr,port_vlan_id,vswitch"
+        ),
+    ]
+    ssh = AsyncMock(side_effect=iter(native))
+    monkeypatch.setattr(script, "run_hmc_command", ssh)
+
+    def run(code, commit=SHA):
+        assert script.main(argv) == code
+        result = capsys.readouterr()
+        outcome = {0: "PASS", 1: "FAIL", 2: "FAIL", 130: "INTERRUPTED"}[code]
+        assert not result.err
+        assert (
+            result.out
+            == f"lpar-lifecycle baseline commit={commit} {outcome} cleanup=not-needed\n"
+        )
+        assert not client.mock_calls
+        expected = [
+            call(config, cmd, include_stderr=True, max_output_bytes=1 << 20)
+            for cmd in commands
+        ]
+        assert ssh.call_args_list == expected[: ssh.call_count]
+        if code == 2:
+            facade.HMCClient.assert_not_called()
+            ssh.assert_not_called()
+        if code == 0:
+            profile.assert_called_once_with(name)
+            facade.HMCClient.assert_called_once_with(config)
+            facade.get_system.assert_awaited_once_with(client, frame)
+            facade.list_lpars.assert_awaited_once_with(client, system)
+            facade.list_vios.assert_awaited_once_with(client, system)
+            assert ssh.call_args_list == expected
+
+    return SimpleNamespace(
+        argv=argv,
+        system=system,
+        guest=guest,
+        frame=frame,
+        git=git,
+        config=config,
+        profile=profile,
+        facade=facade,
+        native=native,
+        run=run,
+    )
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("--profile", ""),
+        ("--system", " frame"),
+        ("--lpar", MIXED),
+        ("--system-uuid", INVALID_UUIDS[1]),
+        ("--lpar", "bad\nname"),
+    ],
+)
+def test_admission(lab, flag, value):
+    lab.argv[lab.argv.index(flag) + 1] = value
+    lab.run(2, "unavailable")
+
+
+@pytest.mark.parametrize(
+    "extra", [[], ["--approve-write"], ["--approve-read", "--lpar", "other"]]
+)
+def test_read_approval(lab, extra):
+    lab.argv[-1:] = extra
+    lab.run(2, "unavailable")
+
+
+@pytest.mark.parametrize(
+    "variable", ["Hmc_Host", "HMC_PROFILE", "SSL_CERT_FILE", "https_proxy", "GIT_DIR"]
+)
+def test_override(lab, monkeypatch, variable):
+    monkeypatch.setenv(variable, "private-detail")
+    lab.run(2, "unavailable" if variable == "GIT_DIR" else SHA)
+
+
+@pytest.mark.parametrize(
+    "status,commit", [("?? untracked", SHA), ("", "private-detail")]
+)
+def test_commit(lab, status, commit):
+    lab.git.side_effect = [
+        SimpleNamespace(stdout=status),
+        SimpleNamespace(stdout=commit),
+    ]
+    lab.run(2, "unavailable")
+
+
+def test_foreign_facade(lab):
+    lab.facade.__file__ = str(SCRIPT)
+    lab.run(2, "unavailable")
+
+
+@pytest.mark.parametrize("key", ["timeout", "ssh_timeout"])
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), 0, -1])
+def test_unbounded_timeout(lab, key, value):
+    lab.profile.return_value = lab.config.model_copy(update={key: value})
+    lab.run(2)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"host": "Wrong.example"},
+        {"port": 0},
+        {"port": 65536},
+        {},
+        {"verify_ssl": False},
+        {"ssh_verify_host_key": False},
+        {"user": ""},
+    ],
+)
+def test_profile(lab, update):
+    values = lab.config.model_dump(
+        exclude_unset=True, exclude=set() if update else {"port"}
+    )
+    lab.profile.return_value = api.HMCConfig.from_mapping(values | update)
+    lab.run(2)
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "name", "uuid", "duplicate", "wrong-parent", "omission"]
+)
+@pytest.mark.parametrize("population", ["list_lpars", "list_vios"])
+def test_inventory(lab, fault, population):
+    method = getattr(lab.facade, population)
+    (row,) = method.return_value.entries
+    entries = {
+        "missing": (),
+        "name": (replace(row, name="elsewhere"),),
+        "uuid": (replace(row, uuid=lab.system),),
+        "duplicate": (row, row),
+        "wrong-parent": (replace(row, system_uuid=lab.guest),),
+    }
+    omissions = (
+        (api.UnreadableSystem(lab.frame, lab.system, None, None),)
+        if fault == "omission"
+        else ()
+    )
+    method.return_value = api.ResourceListing(entries.get(fault, (row,)), omissions)
+    lab.run(1)
+
+
+@pytest.mark.parametrize("name", ["other", "io"])
+def test_occupied_name(lab, name):
+    lab.argv[-2] = name
+    lab.run(1)
+
+
+@pytest.mark.parametrize("change", [None, {"name": "elsewhere"}, {"uuid": "bad"}])
+def test_system(lab, change):
+    method = lab.facade.get_system
+    method.return_value = replace(method.return_value, **change) if change else None
+    lab.run(1)
+
+
+@pytest.mark.parametrize(
+    "index,old,new",
+    [
+        (0, " frame", " wrong"),
+        (0, "AAAAAA1", "CCCCCC1"),
+        (1, "vioserver", "other"),
+        (1, "aixlinux", "vioserver"),
+        (1, "io,", "other,"),
+        (2, "other", "io"),
+        (2, "default", " "),
+        (2, "7", "9"),
+        (2, "default", '"bad'),
+        (3, "other", "io"),
+        (3, "2,", "0,"),
+        (3, "2,", "65536,"),
+        (3, "BB", "ZZ"),
+        (3, "10,", "4095,"),
+        (3, "10,", "0,"),
+        (3, "ETHERNET0", " "),
+        (3, "other,", ""),
+    ],
+)
+def test_rows(lab, index, old, new):
+    assert old in lab.native[index]
+    lab.native[index] = lab.native[index].replace(old, new)
+    lab.run(1)
+
+
+@pytest.mark.parametrize("number", ["07", "7", "0", "missing"])
+def test_ambiguous_numeric_parent(lab, number):
+    for i in (1, 2):
+        lab.native[i] = lab.native[i].replace("io,9,", f"io,{number},")
+    lab.run(1)
+
+
+@pytest.mark.parametrize("index", range(4))
+@pytest.mark.parametrize("suffix", ["", "duplicate", "[stderr]\nprivate-detail"])
+def test_incomplete_or_duplicate(lab, index, suffix):
+    row = lab.native[index]
+    if suffix == "duplicate":
+        suffix = row.replace("10,ETHERNET0", "11,ETHERNET0")
+    lab.native[index] = row + "\n" + suffix if suffix else ""
+    lab.run(1)
+
+
+@pytest.mark.parametrize(
+    "error,code",
+    [(None, 0), (ValueError("private-detail"), 1), (asyncio.CancelledError(), 130)],
+)
+def test_result(lab, error, code):
+    if error:
+        lab.native[-1] = error
+    lab.run(code)
