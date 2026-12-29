@@ -31,6 +31,26 @@ Keep names exact and UUID spelling on requests. No live testing or release credi
 - Keep the safe result and exits. The documented check grants no deletion
   authority and saves no proof. Exercise both XML regressions in both labs.
 
+## Identity and containment
+
+Use one projection for the Atom entries of each kind, whether listed or
+returned as detail. Validate the original element before conversion.
+
+- Bind exactly one managed-system detail. Compare supplied system names,
+  UUIDs and parent links against that system. Refuse reported operations.
+- Require the guest fields above in both listing and detail. For the
+  profile, require name, parent, setting ID and creation identity. Compare
+  supplied parent fields against the guest. If either reply supplies
+  profile type, require the same unambiguous type in both.
+- Resource roots belong immediately under Atom content. Reject embedded
+  peer resources. Reserve identity fields for their resource's direct
+  children, and Atom ID and creation fields for its Metadata/Atom.
+  Refuse duplicates, attribute substitutes and conflicting text.
+- Allow unrelated nested configuration such as processor pool IDs.
+  Check network devices in both guest and saved profile. Compare identity
+  only. The captured profile with nested configuration must still pass in
+  both simulated labs. No processor or device configuration proof.
+
 ## Failure model
 
 - **Actors and deployments** — Approved operator, clean checkout, stable and
