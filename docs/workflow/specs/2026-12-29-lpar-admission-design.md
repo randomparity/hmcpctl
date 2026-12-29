@@ -18,6 +18,7 @@ Keep exact names and original UUID spelling on requests. No live testing or rele
    port, finite positive timeouts and exact endpoint and system selectors. Replace
    read approval with write approval for the unused guest name, fresh caller,
    dedicated CPUs, memory in MiB, ownership stamp and cleanup by original UUID.
+   Validate the complete native name and stamp record before login.
    Obtain exclusive access and record baseline and recovery privately beforehand.
 2. Repeat the system and unused-name checks. Retain native partition identities,
    including VIOS, profiles and Ethernet controls. Compare by identity across
@@ -51,14 +52,11 @@ Keep exact names and original UUID spelling on requests. No live testing or rele
 
 ## Why the original replies matter
 
-The facade owns writes, selection and authorization. The script checks the
-bounded replies where a later observation could otherwise conceal a conflict.
-The fleet memory path permits a sparse bound. A create refusal can select a
-native write and a missing identity can prompt lookup. Profile reads can become
-an unavailable result. Even response-size errors carry HTTP status. Reuse the
-existing XML checks before projection, the effective REST origin for links,
-the ownership witness and the client's completed response for absence.
-Separate sessions would still need these checks and add authentication.
+The fleet memory path permits a sparse bound. REST refusal can select native
+creation and lookup by name. A failed profile read can become an unavailable
+result. Even response-size errors carry HTTP status. Keep the facade for writes
+and extend existing checks before projection using the effective REST origin
+for links. Separate sessions would still need these checks and add authentication.
 
 ## Failure model
 
