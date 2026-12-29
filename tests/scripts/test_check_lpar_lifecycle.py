@@ -161,7 +161,13 @@ def test_admission(lab, flag, value):
 
 
 @pytest.mark.parametrize(
-    "extra", [[], ["--approve-write"], ["--approve-read", "--lpar", "other"]]
+    "extra",
+    [
+        [],
+        ["--approve-write"],
+        ["--approve-read", "--approve-write"],
+        ["--approve-read", "--lpar", "other"],
+    ],
 )
 def test_read_approval(lab, extra):
     lab.argv[-1:] = extra
@@ -291,6 +297,14 @@ def test_partition_quoting(lab, field, name, code):
     method.return_value = api.ResourceListing((replace(guest, name=name),), ())
     lab.native[1] = lab.native[1].replace("other", field)
     lab.run(code, reads=2, listings=0 if code else 2)
+
+
+def test_duplicate_partition_uuid_across_roles(lab):
+    method = lab.facade.list_vios
+    (vios,) = method.return_value.entries
+    lab.native[1] = lab.native[1].replace(vios.uuid, lab.guest)
+    method.return_value = api.ResourceListing((replace(vios, uuid=lab.guest),), ())
+    lab.run(1, reads=2)
 
 
 @pytest.mark.parametrize("number", ["07", "7", "0", "missing"])
