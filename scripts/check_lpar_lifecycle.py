@@ -23,6 +23,7 @@ from hmcpctl import api  # noqa: E402 - install the executable's warning filter 
 from hmcpctl._api_xml import _entry, _feed, _payload, _root, scalar  # noqa: E402
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.client import _network_response as net  # noqa: E402
+from hmcpctl.client.discovery import _href  # noqa: E402 - install the warning filter first
 from hmcpctl.client.discovery import _one as optional_element  # noqa: E402
 from hmcpctl.client.volume_group_inventory import (  # noqa: E402
     _ATOM,
@@ -206,14 +207,14 @@ class ControlClient(api.HMCClient):
 
     def __init__(self, config, args):
         super().__init__(config)
-        self.system_observed = False
+        self.memory_limits: list[int] = []
         self.system_name = args.system
         self.system = args.system_uuid
         self.guest = args.control_uuid
-        self.key = resource_uuid_key(self.guest)
         self.profile_paths: set[str] = set()
 
     async def bind(self, args, frame, guests):
+        self.key = resource_uuid_key(self.guest)
         self.inventory = {
             resource_uuid_key(uid): (name, number, role)
             for uid, name, number, role in guests
@@ -242,6 +243,8 @@ class ControlClient(api.HMCClient):
         }
 
     async def _request(self, method, path, **kwargs):
+        if path.rpartition("/")[0] == "/rest/api/uom/ManagedSystem":
+            require(_path(path) == _path("/rest/api/uom/ManagedSystem/" + self.system))
         response = await super()._request(method, path, **kwargs)
         if (
             method == "GET"
@@ -254,6 +257,8 @@ class ControlClient(api.HMCClient):
     def inspect(self, response, path):
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
+        if not self.guest and kind != "ManagedSystem":
+            return
         root = checked_root(response, path)
         origin = str(response.request.url)
         if kind == "ClientNetworkAdapter":
@@ -263,8 +268,14 @@ class ControlClient(api.HMCClient):
             return
         pairs = checked_entries(root, response, kind, path)
         if kind == "ManagedSystem":
-            require(len(pairs) == 1)
-            self.system_observed = True
+            [(entry, node)] = pairs
+            require(_entry_key(entry) == resource_uuid_key(self.system))
+            identifier = entry.find(_ATOM + "id").text
+            require(identifier == identifier.strip())
+            check_field(node, "State", "operating", required=True)
+            check_field(node, "Metadata/Atom/AtomID", self.system)
+            check_related(node, origin, _path(path))
+            self.memory_limits.append(system_memory(node))
         for _, node in pairs:
             check_placement(node, kind)
             self.check_system(node, origin)
@@ -278,7 +289,12 @@ class ControlClient(api.HMCClient):
         metadata = optional_element(node, UOM_NS, "Metadata")
         if metadata is not None:
             net._metadata(metadata)
-        check_field(node, "SystemName", self.system_name)
+        check_field(
+            node,
+            "SystemName",
+            self.system_name,
+            required=node.tag == _UOM + "ManagedSystem",
+        )
         check_field(node, "SystemUUID", self.system)
         check_field(node, "IsOperationInProgress", "false")
         if optional_element(node, UOM_NS, "AssociatedManagedSystem") is not None:
@@ -403,21 +419,66 @@ PLACEMENT = {
     "LogicalPartitionProfile": PROFILE,
 }
 RESERVED = LPAR | PROFILE | set(PLACEMENT) | {"AtomID", "AtomCreated", "UUID"}
+MEMORY = "AssociatedSystemMemoryConfiguration"
+LIMIT = "ConfigurableSystemMemory"
+
+
+def check_related(node, origin, path):
+    for child in node.iter():
+        if localname(child.tag) == "link" or {"href", "rel"} & child.attrib.keys():
+            require(child.tag == _UOM + "link")
+            net._link(child, net._METADATA | net._LINK_ATTRS)
+            require(child.get("rel") == "related")
+            target = checked_reference(child, origin)
+            require(target.startswith("/rest/api/uom/"))
+            parts = target.split("/")[4:]
+            require(len(parts) % 2 == 0 and all(is_uuid(uid) for uid in parts[1::2]))
+            require(all(re.fullmatch("[A-Z][A-Za-z0-9]*", kind) for kind in parts[::2]))
+            require("ManagedSystem" not in parts[2::2])
+            if parts[0] == "ManagedSystem":
+                require(target.startswith(path + "/"))
+
+
+def system_memory(node):
+    net._attributes(node, net._METADATA)
+    memory = optional_element(node, UOM_NS, MEMORY)
+    if memory is None:
+        raise ValueError("Missing system memory configuration")
+    net._attributes(memory, net._METADATA)
+    limit = optional_element(memory, UOM_NS, LIMIT)
+    if limit is None or limit.text is None:
+        raise ValueError("Missing configurable system memory")
+    net._leaf(limit, net._METADATA)
+    require(re.fullmatch("[0-9]+", limit.text))
+    value = int(limit.text)
+    require(value > 0)
+    return value
 
 
 def check_placement(node, kind):
     direct = {optional_element(node, UOM_NS, name) for name in PLACEMENT[kind]}
     for field in ("AtomID", "AtomCreated"):
         direct.add(optional_element(node, UOM_NS, "Metadata/Atom/" + field))
+    reserved = RESERVED
+    if kind == "ManagedSystem":
+        direct.update(
+            optional_element(node, UOM_NS, field)
+            for field in ("State", MEMORY, MEMORY + "/" + LIMIT)
+        )
+        reserved = (
+            SYSTEM
+            | set(PLACEMENT)
+            | {"State", MEMORY, LIMIT, "AtomID", "AtomCreated", "UUID"}
+        )
     for child in node.iter():
         require(not child.tag.startswith(_ATOM))
         require(
             all(
-                localname(key) not in RESERVED and not key.startswith(_ATOM)
+                localname(key) not in reserved and not key.startswith(_ATOM)
                 for key in child.attrib
             )
         )
-        if child is not node and localname(child.tag) in RESERVED:
+        if child is not node and localname(child.tag) in reserved:
             require(child in direct)
 
 
@@ -444,7 +505,7 @@ def check_field(node, field, expected, *, required=False):
         return
     net._leaf(element, net._METADATA)
     value = scalar(node, field)
-    if field.endswith("UUID"):
+    if field.endswith("UUID") or field == "Metadata/Atom/AtomID":
         require(resource_uuid_key(value) == resource_uuid_key(expected))
     else:
         require(value == expected)
@@ -510,30 +571,40 @@ def checked_entries(root, response, kind, path):
     return pairs
 
 
-def check_link(link, origin, path):
+def checked_reference(link, origin):
     target = _reference(link.get("href"), origin, "")
+    require(target == _path(_href(link)))
+    return target
+
+
+def check_link(link, origin, path):
+    target = checked_reference(link, origin)
     relation = link.attrib["rel"].lower()
     if relation == "management_console":
         prefix, _, key = target.rpartition("/")
         require(prefix == "/rest/api/uom/ManagementConsole" and is_uuid(key))
     else:
         require(relation == "self")
-        if path.endswith("/ClientNetworkAdapter"):
+        if (
+            path.endswith("/ClientNetworkAdapter")
+            or path.split("/")[-2] == "ManagedSystem"
+        ):
             require(target == _path(path))
 
 
 async def check(args: argparse.Namespace, config: HMCConfig) -> None:
     system = resource_uuid_key(args.system_uuid)
-    client = ControlClient(config, args) if args.control_uuid else api.HMCClient(config)
-    async with client as hmc:
-        target = await api.get_system(hmc, args.system)
-        require(
-            target
-            and target.name == args.system
-            and resource_uuid_key(target.uuid) == system
-        )
-        if isinstance(client, ControlClient):
-            require(client.system_observed)
+    async with ControlClient(config, args) as client:
+        for count in (1, 2):
+            target = await api.get_system(client, args.system)
+            require(
+                target
+                and target.name == args.system
+                and target.state == "operating"
+                and resource_uuid_key(target.uuid) == system
+            )
+            require(len(client.memory_limits) == count)
+        require(client.memory_limits[0] == client.memory_limits[1])
         systems = await rows(config, "lssyscfg -r sys", "uuid,name")
         require(len({resource_uuid_key(row[0]) for row in systems}) == len(systems))
         [selected] = [uid for uid, name in systems if name == args.system]
@@ -553,14 +624,14 @@ async def check(args: argparse.Namespace, config: HMCConfig) -> None:
             require(role in {"aixlinux", "os400", "vioserver"})
             population = vios if role == "vioserver" else logical
             population.add((resource_uuid_key(uid), name))
-        if isinstance(client, ControlClient):
+        if args.control_uuid:
             await client.bind(args, frame, guests)
-        compare(await api.list_lpars(hmc, args.system_uuid), system, logical)
-        compare(await api.list_vios(hmc, args.system_uuid), system, vios)
+        compare(await api.list_lpars(client, args.system_uuid), system, logical)
+        compare(await api.list_vios(client, args.system_uuid), system, vios)
         profiles, adapters = await check_controls(
             config, frame, {(row[1], row[2]) for row in guests}
         )
-        if isinstance(client, ControlClient):
+        if args.control_uuid:
             await client.confirm(profiles, adapters)
 
 

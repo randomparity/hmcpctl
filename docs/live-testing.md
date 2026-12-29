@@ -213,6 +213,13 @@ outstanding recovery first. Repeat these checks immediately before creation.
 
 3. The facade and native `lssyscfg` must agree on the system, logical partitions
    and VIOS separately. An unused name must be free in both populations.
+   Approve two REST lookups by exact system name in either mode. Each must
+   return a fresh detail at the approved UUID in operating state. The entry ID,
+   supplied system UUID, direct metadata ID and system links must agree.
+   Each detail must report one positive `ConfigurableSystemMemory` limit in MiB.
+   The limits must match. Sparse summaries, fallback searches and ambiguous
+   details cannot establish readiness. Agreement grants no write permission.
+
    Include both additional system-wide SSH reads in the approval. The script
    checks partition profiles (`lssyscfg -r prof`) before virtual Ethernet adapters
    (`lshwres -r virtualio --rsubtype eth --level lpar`). Each row must match a
