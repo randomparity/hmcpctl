@@ -1,4 +1,4 @@
-"""Check an unused LPAR name or an approved inactive guest. Read docs/live-testing.md first."""
+"""Create and delete one approved disposable LPAR. Read docs/live-testing.md first."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import re
 import shlex
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
@@ -23,6 +24,7 @@ from hmcpctl import api  # noqa: E402 - install the executable's warning filter 
 from hmcpctl._api_xml import _entry, _feed, _payload, _root, scalar  # noqa: E402
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.client import _network_response as net  # noqa: E402
+from hmcpctl.client._response_text import observed_payload  # noqa: E402
 from hmcpctl.client.discovery import _href  # noqa: E402 - install the warning filter first
 from hmcpctl.client.discovery import _one as optional_element  # noqa: E402
 from hmcpctl.client.volume_group_inventory import (  # noqa: E402
@@ -35,11 +37,17 @@ from hmcpctl.client.volume_group_inventory import (  # noqa: E402
 )
 from hmcpctl.config import HMCConfig, _resolved_profile_fields, load_config_document  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
+from hmcpctl.documents.native_records import build_attribute_record  # noqa: E402
+from hmcpctl.errors import HMCError, HMCTransportError  # noqa: E402
 from hmcpctl.operations.lpar.ownership import (  # noqa: E402
     _STAMP_PREFIX,
+    _observe_mutation_owner,
+    _OwnerWitness,
     parse_lpar_ownership_owner,
 )
+from hmcpctl.ssh.description_validation import validate_lpar_description  # noqa: E402
 from hmcpctl.ssh.install import validate_hmc_name  # noqa: E402
+from hmcpctl.ssh.lpar import _compose_lpar_ownership_description  # noqa: E402
 from hmcpctl.ssh.transport import run_hmc_command  # noqa: E402
 from hmcpctl.xmlutil import localname, require_element_content  # noqa: E402
 
@@ -52,6 +60,9 @@ OVERRIDES = {
     "HTTPS_PROXY",
     "ALL_PROXY",
 }
+
+
+TYPES = {"aixlinux": "AIX/Linux", "os400": "OS400", "vioserver": "Virtual IO Server"}
 
 
 class Precondition(ValueError):
@@ -101,22 +112,31 @@ def require(condition: object) -> None:
 
 def arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = SafeParser(description=__doc__, allow_abbrev=False)
-    for flag in ("profile", "hmc-host", "system", "system-uuid"):
+    for flag in (
+        "profile",
+        "hmc-host",
+        "system",
+        "system-uuid",
+        "lpar",
+        "caller",
+        "cpus",
+        "memory-mib",
+    ):
         parser.add_argument("--" + flag, required=True, action=StoreOnce)
-    for flag in ("lpar", "control-lpar", "control-uuid"):
-        parser.add_argument("--" + flag, action=StoreOnce)
-    parser.add_argument("--approve-read", action="store_true", required=True)
+    parser.add_argument("--approve-write", required=True, action="count")
     args = parser.parse_args(argv)
     for key, value in vars(args).items():
         if isinstance(value, str):
             validate_hmc_name(value, key)
             require(value.isprintable() and value.strip() == value)
     resource_uuid_key(args.system_uuid)
-    require((args.lpar is None) == (args.control_lpar is not None))
-    require((args.control_lpar is None) == (args.control_uuid is None))
-    require(not is_uuid(args.system) and not is_uuid(args.lpar or args.control_lpar))
-    if args.control_uuid is not None:
-        resource_uuid_key(args.control_uuid)
+    require(
+        not is_uuid(args.system) and not is_uuid(args.lpar) and args.approve_write == 1
+    )
+    for field in ("cpus", "memory_mib"):
+        value = getattr(args, field)
+        require(re.fullmatch("[1-9][0-9]*", value))
+        setattr(args, field, int(value))
     return args
 
 
@@ -202,25 +222,37 @@ async def check_controls(
     return profiles, adapters
 
 
+@dataclass
+class Result:
+    create: str = "FAIL"
+    delete: str = "SKIP"
+    cleanup: str = "not-needed"
+
+
 class ControlClient(api.HMCClient):
     """Check the original bounded replies before the facade flattens XML."""
 
-    def __init__(self, config, args):
+    def __init__(self, config, args, stamp: str, result: Result):
         super().__init__(config)
         self.memory_limits: list[int] = []
         self.system_name = args.system
         self.system = args.system_uuid
-        self.guest = args.control_uuid
-        self.profile_paths: set[str] = set()
+        self.name = args.lpar
+        self.memory_mib = args.memory_mib
+        self.stamp = stamp
+        self.result = result
+        self.guest: str | None = None
+        self.expected: dict[str, str] = {}
+        self.inventory: dict[str, tuple[str, str, str]] = {}
+        self.profile_identity = None
+        self.authorized = False
+        self.deleting = False
+        self.profile_key: str | None = None
 
-    async def bind(self, args, frame, guests):
+    async def bind(self, args, frame):
         self.key = resource_uuid_key(self.guest)
-        self.inventory = {
-            resource_uuid_key(uid): (name, number, role)
-            for uid, name, number, role in guests
-        }
         name, number, role = self.inventory[self.key]
-        require((name, role) == (args.control_lpar, "aixlinux"))
+        require((name, role) == (args.lpar, "aixlinux"))
         [detail] = await rows(
             self.config,
             f"lssyscfg -r lpar -m {frame} --filter lpar_ids={number}",
@@ -229,36 +261,117 @@ class ControlClient(api.HMCClient):
         uid, *fields, default, stamp = detail
         require(resource_uuid_key(uid) == self.key)
         require(fields == [name, number, role, "Not Activated"])
-        require(_STAMP_PREFIX.fullmatch(stamp))
+        require(_STAMP_PREFIX.fullmatch(stamp) and stamp == self.stamp)
         require(
             parse_lpar_ownership_owner(stamp) == (self.config.agent_id or "hmcpctl")
         )
-        self.expected = {
+        expected = {
             "PartitionName": name,
             "PartitionID": number,
-            "PartitionType": "AIX/Linux",
+            "PartitionType": TYPES[role],
             "PartitionState": "not activated",
             "DefaultProfileName": default,
             "Description": stamp,
         }
 
+        require(not self.expected or self.expected == expected)
+        self.expected = expected
+
+    async def _system_summaries(self, *, require_complete):
+        try:
+            summaries = await super()._system_summaries(require_complete=True)
+        except HMCError as exc:
+            # A name lookup failure can otherwise select an SSH fallback.
+            raise ValueError("Cannot confirm the approved system") from exc
+        key = resource_uuid_key(self.system)
+        by_id = {resource_uuid_key(row["UUID"]): row for row in summaries}
+        require(len(by_id) == len(summaries) and key in by_id)
+        require(sum(row["SystemName"] == self.system_name for row in summaries) == 1)
+        require(
+            by_id[key]["SystemName"] == self.system_name
+            and by_id[key]["State"] == "operating"
+        )
+        return summaries
+
+    async def exchange(self, method, path, **kwargs):
+        response = await super()._request(method, path, **kwargs)
+        net._framing(response)
+        require(not {"location", "content-location"}.intersection(response.headers))
+        return response
+
+    async def submit(self, path, kwargs):
+        require(path == f"/rest/api/uom/ManagedSystem/{self.system}/LogicalPartition")
+        require(self.result.cleanup == "not-needed")
+        require(len(self.memory_limits) == 3)
+        require(
+            len(set(self.memory_limits)) == 1
+            and self.memory_limits[0] >= self.memory_mib
+        )
+        self.result.cleanup = "required"
+        try:
+            response = await self.exchange("PUT", path, **kwargs)
+            require(response.status_code in {200, 201})
+            await self.receipt(response, path)
+        except HMCTransportError:
+            await native_inventory(self.config, shlex.quote(self.system_name))
+            raise
+        except HMCError as exc:
+            # Even a rejected response body can carry a fallback-triggering status.
+            raise ValueError("Reconcile the REST creation privately") from exc
+        return response
+
+    async def receipt(self, response, path):
+        root = checked_root(response, path, created=True)
+        [(entry, node)] = checked_entries(root, response, "LogicalPartition", path)
+        check_placement(node, "LogicalPartition")
+        origin = str(response.request.url)
+        self.check_system(node, origin)
+        self.guest = scalar(node, "PartitionUUID")
+        self.key = resource_uuid_key(self.guest)
+        require(self.key == _entry_key(entry) and self.key not in self.inventory)
+        check_field(node, "Metadata/Atom/AtomID", self.guest)
+        current = await native_inventory(self.config, shlex.quote(self.system_name))
+        name, number, role = current[self.key]
+        require((name, role) == (self.name, "aixlinux"))
+        require(current == self.inventory | {self.key: (name, number, role)})
+        self.inventory = current
+        default = scalar(node, "DefaultProfileName")
+        if not default or default != default.strip():
+            raise ValueError("Missing or ambiguous default profile")
+        require(optional_element(node, UOM_NS, "Description") is None)
+        self.expected = {
+            "PartitionName": name,
+            "PartitionID": number,
+            "PartitionType": TYPES[role],
+            "PartitionState": "not activated",
+            "DefaultProfileName": default,
+        }
+        self.partition(node, origin)
+        self.expected["Description"] = self.stamp
+
     async def _request(self, method, path, **kwargs):
+        if path == "/rest/api/web/Logon":
+            return await self.exchange(method, path, **kwargs)
+        if method == "PUT":
+            return await self.submit(path, kwargs)
+        if method == "DELETE":
+            require(self.authorized and not self.deleting)
+            require(path == f"/rest/api/uom/LogicalPartition/{self.guest}")
+            self.deleting = True
+            response = await self.exchange(method, path, **kwargs)
+            require(response.status_code in {200, 204} and not response.content)
+            return response
+        require(method == "GET")
         if path.rpartition("/")[0] == "/rest/api/uom/ManagedSystem":
             require(_path(path) == _path("/rest/api/uom/ManagedSystem/" + self.system))
-        response = await super()._request(method, path, **kwargs)
-        if (
-            method == "GET"
-            and path.startswith("/rest/api/uom/")
-            and "/quick/" not in path
-        ):
+        response = await self.exchange(method, path, **kwargs)
+        if "/quick/" not in path:
             self.inspect(response, path)
         return response
 
     def inspect(self, response, path):
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
-        if not self.guest and kind != "ManagedSystem":
-            return
         root = checked_root(response, path)
         origin = str(response.request.url)
         if kind == "ClientNetworkAdapter":
@@ -282,8 +395,8 @@ class ControlClient(api.HMCClient):
         if kind in {"LogicalPartition", "VirtualIOServer"}:
             self.partitions(pairs, kind, origin, collection=parts[-1] == kind)
         if kind == "LogicalPartitionProfile":
-            [(_, node)] = pairs
-            self.profile(node, root.tag == _ATOM + "feed")
+            [(entry, node)] = pairs
+            self.profile(node, _entry_key(entry))
 
     def check_system(self, node, origin):
         metadata = optional_element(node, UOM_NS, "Metadata")
@@ -307,26 +420,31 @@ class ControlClient(api.HMCClient):
 
     def partitions(self, pairs, kind, origin, *, collection):
         # A single guest detail may itself use a feed envelope.
-        expected = {self.key}
         if collection:
             expected = {
                 key
                 for key, (_, _, role) in self.inventory.items()
                 if (kind == "VirtualIOServer") == (role == "vioserver")
             }
+        else:
+            expected = {self.key}
         observed = {_entry_key(entry): node for entry, node in pairs}
         require(len(observed) == len(pairs) and observed.keys() == expected)
         for key, node in observed.items():
-            if key == self.key:
+            check_field(node, "Metadata/Atom/AtomID", key)
+            if self.guest and key == self.key:
                 self.partition(node, origin)
             else:
-                name, number, _ = self.inventory[key]
+                name, number, role = self.inventory[key]
+                check_field(node, "PartitionType", TYPES[role])
                 check_field(node, "PartitionName", name, required=True)
                 check_field(node, "PartitionID", number)
                 check_field(node, "PartitionUUID", key)
 
-    def profile(self, node, listing):
+    def profile(self, node, profile):
+        check_field(node, "Metadata/Atom/AtomID", profile)
         check_field(node, "PartitionUUID", self.guest)
+        self.check_profile_key(profile)
         for field in ("PartitionName", "PartitionID"):
             check_field(node, field, self.expected[field])
         check_field(
@@ -338,11 +456,9 @@ class ControlClient(api.HMCClient):
         require(association.get("rel", "related") == "related")
         net._leaf(association, net._METADATA | {"href", "rel"})
         require_no_network(node)
-        identity = profile_identity(node)
-        if listing:
-            self.profile_identity = identity
-        else:
-            require(self.profile_identity == identity)
+        identity = (profile, profile_identity(node))
+        require(self.profile_identity is None or self.profile_identity == identity)
+        self.profile_identity = identity
 
     def partition(self, node, origin):
         require(optional_element(node, UOM_NS, "AssociatedManagedSystem") is not None)
@@ -364,9 +480,22 @@ class ControlClient(api.HMCClient):
                 require(child.tag == _UOM + "link")
             net._link(child, net._METADATA | net._LINK_ATTRS)
             require(child.get("rel") == "related")
-            self.profile_paths.add(_reference(child.get("href"), origin, ""))
+            path = checked_reference(child, origin)
+            profile = resource_uuid_key(path.rsplit("/", 1)[-1])
+            self.check_profile_key(profile)
+            suffix = f"/LogicalPartition/{self.key}/LogicalPartitionProfile/{profile}"
+            system = resource_uuid_key(self.system)
+            require(
+                path
+                in {
+                    "/rest/api/uom" + suffix,
+                    f"/rest/api/uom/ManagedSystem/{system}" + suffix,
+                }
+            )
 
     async def confirm(self, profiles, adapters):
+        if not self.guest:
+            raise ValueError("Missing guest UUID")
         target = self.expected["PartitionName"]
         default = self.expected["DefaultProfileName"]
         require([r[2] for r in profiles if r[0] == target] == [default])
@@ -378,16 +507,26 @@ class ControlClient(api.HMCClient):
             detail.profile_source == "ok" and detail.default_profile.name == default
         )
         profile = resource_uuid_key(detail.default_profile.uuid)
-        suffix = f"/LogicalPartition/{self.key}/LogicalPartitionProfile/{profile}"
-        system = resource_uuid_key(self.system)
-        require(
-            self.profile_paths
-            <= {
-                "/rest/api/uom" + suffix,
-                f"/rest/api/uom/ManagedSystem/{system}" + suffix,
-            }
-        )
+        require(self.profile_identity is not None and self.profile_key == profile)
         require(not await self.list_adapters(self.guest, "ClientNetworkAdapter"))
+
+    def check_profile_key(self, profile):
+        require(self.profile_key is None or self.profile_key == profile)
+        self.profile_key = profile
+
+    def authorize(self, raw):
+        require(raw in {self.stamp, self.stamp + "\n", self.stamp + "\r\n"})
+        self.authorized = True
+
+    async def restored(self, args, baseline):
+        path = f"/rest/api/uom/LogicalPartition/{self.guest}"
+        response = await self.exchange(
+            "GET", path, headers=self._uom_headers("LogicalPartition")
+        )
+        require(response.status_code == 404)
+        self.guest = None
+        require(await observe(self, args) == baseline)
+        self.result.cleanup = "restored"
 
 
 SYSTEM = {
@@ -539,10 +678,9 @@ def require_no_network(node):
             require_element_content(child)
 
 
-def checked_root(response, path):
-    require(response.status_code == 200)
-    require(not {"location", "content-location"}.intersection(response.headers))
-    payload = _payload(response, path)
+def checked_root(response, path, *, created=False):
+    require(created or response.status_code == 200)
+    payload = observed_payload(response, path) if created else _payload(response, path)
     if not payload:
         raise ValueError("Missing XML observation")
     root = _root(payload)
@@ -592,51 +730,128 @@ def check_link(link, origin, path):
             require(target == _path(path))
 
 
-async def check(args: argparse.Namespace, config: HMCConfig) -> None:
-    system = resource_uuid_key(args.system_uuid)
-    async with ControlClient(config, args) as client:
-        for count in (1, 2):
-            target = await api.get_system(client, args.system)
-            require(
-                target
-                and target.name == args.system
-                and target.state == "operating"
-                and resource_uuid_key(target.uuid) == system
-            )
-            require(len(client.memory_limits) == count)
-        require(client.memory_limits[0] == client.memory_limits[1])
-        systems = await rows(config, "lssyscfg -r sys", "uuid,name")
-        require(len({resource_uuid_key(row[0]) for row in systems}) == len(systems))
-        [selected] = [uid for uid, name in systems if name == args.system]
-        require(resource_uuid_key(selected) == system)
+async def native_inventory(config, frame):
+    guests = await rows(
+        config, f"lssyscfg -r lpar -m {frame}", "uuid,name,lpar_id,lpar_env"
+    )
+    inventory = {}
+    for uid, name, number, role in guests:
+        require(re.fullmatch("[1-9][0-9]*", number))
+        require(role in TYPES)
+        inventory[resource_uuid_key(uid)] = name, number, role
+    require(len(inventory) == len(guests))
+    for column in (1, 2):
+        require(len({row[column] for row in guests}) == len(guests))
+    return inventory
 
-        frame = shlex.quote(args.system)
-        guests = await rows(
-            config, f"lssyscfg -r lpar -m {frame}", "uuid,name,lpar_id,lpar_env"
+
+async def observe(client, args):
+    system = resource_uuid_key(args.system_uuid)
+    config = client.config
+    start = len(client.memory_limits)
+    for count in (1, 2):
+        target = await api.get_system(client, args.system)
+        require(
+            target
+            and target.name == args.system
+            and target.state == "operating"
+            and resource_uuid_key(target.uuid) == system
         )
-        require(len({resource_uuid_key(row[0]) for row in guests}) == len(guests))
-        for column in (1, 2):
-            require(len({row[column] for row in guests}) == len(guests))
-        logical: set[tuple[str, str]] = set()
-        vios: set[tuple[str, str]] = set()
-        for uid, name, number, role in guests:
-            require(name != args.lpar and re.fullmatch("[1-9][0-9]*", number))
-            require(role in {"aixlinux", "os400", "vioserver"})
-            population = vios if role == "vioserver" else logical
-            population.add((resource_uuid_key(uid), name))
-        if args.control_uuid:
-            await client.bind(args, frame, guests)
-        compare(await api.list_lpars(client, args.system_uuid), system, logical)
-        compare(await api.list_vios(client, args.system_uuid), system, vios)
-        profiles, adapters = await check_controls(
-            config, frame, {(row[1], row[2]) for row in guests}
+        require(len(client.memory_limits) == start + count)
+    require(len(set(client.memory_limits)) == 1)
+    systems = await rows(config, "lssyscfg -r sys", "uuid,name")
+    require(len({resource_uuid_key(row[0]) for row in systems}) == len(systems))
+    [selected] = [uid for uid, name in systems if name == args.system]
+    require(resource_uuid_key(selected) == system)
+
+    frame = shlex.quote(args.system)
+    inventory = await native_inventory(config, frame)
+    client.inventory = inventory
+    if client.guest:
+        await client.bind(args, frame)
+    else:
+        require(all(name != args.lpar for name, _, _ in inventory.values()))
+    logical, vios = set(), set()
+    for key, (name, _, role) in inventory.items():
+        population = vios if role == "vioserver" else logical
+        population.add((key, name))
+    compare(await api.list_lpars(client, args.system_uuid), system, logical)
+    compare(await api.list_vios(client, args.system_uuid), system, vios)
+    profiles, adapters = await check_controls(
+        config, frame, {(name, number) for name, number, _ in inventory.values()}
+    )
+    controls = inventory.copy()
+    if client.guest:
+        await client.confirm(profiles, adapters)
+        del controls[client.key]
+        profiles = [r for r in profiles if r[0] != args.lpar]
+    return controls, sorted(profiles), sorted(adapters)
+
+
+def preparation(args, config):
+    stamp = _compose_lpar_ownership_description(
+        agent_id=config.agent_id, caller_token=args.caller
+    )
+    validate_lpar_description(stamp)
+    build_attribute_record([("name", args.lpar), ("description", stamp)])
+    resources = api.LparResources(
+        min_memory=args.memory_mib,
+        desired_memory=args.memory_mib,
+        max_memory=args.memory_mib,
+        dedicated=True,
+        min_procs=args.cpus,
+        desired_procs=args.cpus,
+        max_procs=args.cpus,
+    )
+    creation = api.LparCreation(
+        args.lpar,
+        "AIX/Linux",
+        resources,
+        caller_token=args.caller,
+        stamp_policy="required",
+    )
+    return stamp, creation
+
+
+async def check(args, config, stamp, creation, result):
+    async with ControlClient(config, args, stamp, result) as client:
+        baseline = await observe(client, args)
+        created = await api.create_lpar(
+            client, args.system_uuid, creation, api.LparPcieAssignments()
         )
-        if args.control_uuid:
-            await client.confirm(profiles, adapters)
+        require(
+            created.resource_created
+            and created.workflow_completed
+            and created.ownership_stamped
+        )
+        require(
+            not created.warnings and resource_uuid_key(created.lpar_uuid) == client.key
+        )
+        if not client.guest or created.default_profile is None:
+            raise ValueError("Missing original guest or profile")
+        require(created.profile_source == "ok" and client.profile_identity is not None)
+        require(resource_uuid_key(created.default_profile.uuid) == client.profile_key)
+        require(await observe(client, args) == baseline)
+        result.create, result.delete = "PASS", "FAIL"
+        witness = _OwnerWitness(
+            args.system_uuid, args.system, client.guest, args.lpar, client.authorize
+        )
+        with _observe_mutation_owner(witness):
+            try:
+                deleted = await api.delete_lpar(
+                    client, client.guest, system_name_or_uuid=args.system_uuid
+                )
+            except HMCTransportError:
+                if client.deleting:
+                    await client.restored(args, baseline)
+                raise
+        require(client.deleting and resource_uuid_key(deleted.lpar_uuid) == client.key)
+        await client.restored(args, baseline)
+    result.delete = "PASS"
 
 
 def main(argv: list[str] | None = None) -> int:
-    commit, outcome, code = "unavailable", "FAIL", 2
+    commit, result, started = "unavailable", Result(), False
     previous = logging.root.manager.disable
     try:
         args = arguments(argv)
@@ -648,16 +863,25 @@ def main(argv: list[str] | None = None) -> int:
         ):
             commit = tested_commit()
             config = configuration(args)
-            code = 1
-            asyncio.run(check(args, config))
-        outcome, code = "PASS", 0
+            stamp, creation = preparation(args, config)
+            started = True
+            asyncio.run(check(args, config, stamp, creation, result))
+        code = 0
     except (KeyboardInterrupt, asyncio.CancelledError):
-        outcome, code = "INTERRUPTED", 130
+        code = 130
+        if result.create == "PASS":
+            result.delete = "INTERRUPTED"
+        else:
+            result.create = "INTERRUPTED"
     except Exception:  # noqa: BLE001 - private errors become a failing safe result.
-        outcome = "FAIL"
+        code = 1 if started else 2
     finally:
         logging.disable(previous)
-    print(f"lpar-lifecycle baseline commit={commit} {outcome} cleanup=not-needed")
+    for operation in ("create", "delete"):
+        outcome = getattr(result, operation)
+        print(
+            f"lpar-lifecycle lpar.{operation} commit={commit} {outcome} cleanup={result.cleanup}"
+        )
     return code
 
 
