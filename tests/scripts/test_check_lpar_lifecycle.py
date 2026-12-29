@@ -125,6 +125,29 @@ def inventory_api(frame, system, guest, vios):
     return facade, client
 
 
+def lab_arguments(name, frame, system, host):
+    argv = ["--profile", name, "--system", frame, "--system-uuid", system]
+    argv.extend(
+        [
+            "--vlan",
+            "42",
+            "--slot",
+            "4",
+            "--switch",
+            "lab",
+            "--switch-id",
+            "0",
+            "--fresh",
+            "saved",
+        ]
+    )
+    argv.extend(["--hmc-host", host, "--caller", "example", "--cpus", "2"])
+    argv.extend(
+        ["--memory-mib", "131072", "--lpar", name + "-guest", "--approve-write"]
+    )
+    return argv
+
+
 @pytest.fixture(params=[("delta", "1"), ("echo", "2")])
 def lab(request, monkeypatch, capsys):
     assert SCRIPT.is_file(), "missing lifecycle command"
@@ -148,28 +171,9 @@ def lab(request, monkeypatch, capsys):
             "password": "synthetic",  # pragma: allowlist secret - offline fixture
         }
     )
-    argv = ["--profile", name, "--system", frame, "--system-uuid", system]
-    argv.extend(
-        [
-            "--vlan",
-            "42",
-            "--slot",
-            "4",
-            "--switch",
-            "lab",
-            "--switch-id",
-            "0",
-            "--fresh",
-            "saved",
-        ]
-    )
-    argv.extend(["--hmc-host", host, "--caller", "example", "--cpus", "2"])
-    argv.extend(
-        ["--memory-mib", "131072", "--lpar", name + "-guest", "--approve-write"]
-    )
-    git = MagicMock(
-        side_effect=[SimpleNamespace(stdout=""), SimpleNamespace(stdout=SHA)]
-    )
+    argv = lab_arguments(name, frame, system, host)
+    git = MagicMock()
+    git.side_effect = [SimpleNamespace(stdout=""), SimpleNamespace(stdout=SHA)]
     monkeypatch.setattr(script.subprocess, "run", git)
     profile = config.model_dump(exclude_unset=True)
     document = MagicMock(return_value={"profiles": {name: profile}})
@@ -1249,13 +1253,13 @@ def native_replies(lab, fault):
         new[2] = detail.replace("Not Activated", "Running")
     if fault == "drift before":
         new[4] = eth + "\nio,9,5,021122334455,42,s"
-    if fault == "interrupt verify":
-        new[0] = asyncio.CancelledError("private")
     before_stamp = (
         guests
         if fault != "native mismatch"
         else changed(guests, lab.guest.upper(), lab.system)
     )
+    if fault == "interrupt verify":
+        return [*base, before_stamp, asyncio.CancelledError("private")]
     added = new.copy()
     added[4] += "\nother,7,4,0211223344aa,42,lab"
     fresh = added.copy()
@@ -1856,6 +1860,12 @@ def expected_failure(order, index):
 
 
 def check_stop(actual, expected, order, index, field):
+    if (
+        order[index] in {"system", "io"}
+        and isinstance(field, tuple)
+        and field[0] in {"<content", "</feed>"}
+    ):
+        assert actual == expected[: index + 1] + expected[-1:]
     if order[index] in {
         "console",
         "job",
@@ -2404,6 +2414,11 @@ def test_switch_reference(cycle, monkeypatch, index, shape):
     [
         ("SELF", JOB_URL),
         ("SELF", "/rest/api/uom/jobs/J2"),
+        ("SELF", "//" + JOB_URL),
+        ("SELF", JOB_URL + "?"),
+        ("SELF", JOB_URL + "#"),
+        ("SELF", JOB_URL.replace("J1", "%4A1")),
+        ("ſelf", JOB_URL),
         ("SELF", JOB_URL + ";other-job"),
         ("SELF", JOB_URL + "/44444444-4444-4444-8444-444444444444;extra"),
         (REGISTRY_SELF, JOB_URL),
@@ -2420,19 +2435,35 @@ def test_job_link(cycle, monkeypatch, index, marker, role, target):
 
 
 @pytest.mark.parametrize("index", SAVE_REPLIES)
-@pytest.mark.parametrize("target", ["nulljobs/J1", "nulljobs/J2", "other/J1"])
+@pytest.mark.parametrize(
+    "target", ["nulljobs/J1", "nulljobs/J2", "other/J1", "nulljobs/J1?", "nulljobs/J1#"]
+)
 def test_job_companion(cycle, monkeypatch, index, target):
     added_link(cycle, monkeypatch, index, target, valid=target == "nulljobs/J1")
 
 
 @pytest.mark.parametrize("index", SAVE_REPLIES)
 @pytest.mark.parametrize(
-    "relation", ["via", "related", "foreign", "absolute", "other host", "normalized"]
+    "relation",
+    [
+        "via",
+        "related",
+        "foreign",
+        "absolute",
+        "other host",
+        "normalized",
+        "query",
+        "fragment",
+    ],
 )
 def test_request_link(cycle, monkeypatch, index, relation):
     uid = cycle.vios if relation == "foreign" else cycle.guest
     role = "related" if relation == "related" else "via"
     path = f"LogicalPartition/{uid}/do/SaveCurrentConfig"
+    if relation == "query":
+        path += "?"
+    if relation == "fragment":
+        path += "#"
     if relation == "absolute":
         path = f"https://{cycle.profile['host']}:443/rest/api/uom/" + path
     if relation == "other host":
@@ -2512,7 +2543,9 @@ MEMBERS = (
 
 
 @pytest.mark.parametrize("index", MEMBERS)
-@pytest.mark.parametrize("shape", ["valid", "foreign", "unsupported", "other console"])
+@pytest.mark.parametrize(
+    "shape", ["valid", "foreign", "unsupported", "other console", "slashes", "unicode"]
+)
 def test_member_reference(cycle, monkeypatch, index, shape):
     target = member_path(cycle, VIOS_ONLY[index])
     role = "SELF"
@@ -2523,6 +2556,10 @@ def test_member_reference(cycle, monkeypatch, index, shape):
     if shape == "other console":
         role = "MANAGEMENT_CONSOLE"
         target = cycle.documents["console"][0] + "/" + cycle.guest
+    if shape == "slashes":
+        target = "//" + target
+    if shape == "unicode":
+        role = "ſelf"
     added_link(cycle, monkeypatch, index, target, role=role, valid=shape == "valid")
 
 
@@ -2546,7 +2583,9 @@ def test_member_reference(cycle, monkeypatch, index, shape):
         }
     ],
 )
-@pytest.mark.parametrize("shape", ["valid", "foreign", "unsupported"])
+@pytest.mark.parametrize(
+    "shape", ["valid", "foreign", "unsupported", "query", "fragment"]
+)
 def test_feed_reference(cycle, monkeypatch, index, shape):
     name = VIOS_ONLY[index]
     if name == "switch":
@@ -2557,6 +2596,10 @@ def test_feed_reference(cycle, monkeypatch, index, shape):
         target = cycle.documents["list" if name == "create" else name][0]
     if shape == "foreign":
         target += "/" + cycle.vios
+    if shape == "query":
+        target += "?"
+    if shape == "fragment":
+        target += "#"
     role = REGISTRY_SELF if shape == "unsupported" else "SELF"
     added_link(
         cycle,
@@ -2625,7 +2668,9 @@ def test_profile_parent_link(cycle, monkeypatch, index, shape):
 
 
 @pytest.mark.parametrize("index", positions("network")[2:] + positions("attach"))
-@pytest.mark.parametrize("shape", ["bound", "other parent", "unsupported"])
+@pytest.mark.parametrize(
+    "shape", ["bound", "other parent", "unsupported", "slashes", "query", "fragment"]
+)
 def test_switch_association(cycle, monkeypatch, index, shape):
     base = cycle.documents["system"][0]
     uid = cycle.guest.replace("2-", "5-", 1)
@@ -2633,6 +2678,12 @@ def test_switch_association(cycle, monkeypatch, index, shape):
         base = base.replace(cycle.system, cycle.guest)
     rel = "other" if shape == "unsupported" else "related"
     href = f"{base}/VirtualSwitch/{uid}"
+    if shape == "slashes":
+        href = "//" + href
+    if shape == "query":
+        href += "?"
+    if shape == "fragment":
+        href += "#"
     link = (
         f'<AssociatedVirtualSwitch><link rel="{rel}" href="{href}"/>'
         "</AssociatedVirtualSwitch>"
@@ -2771,4 +2822,27 @@ def test_guest_link_attributes(cycle, monkeypatch, index, role, shape):
         index=index,
         field=(marker, replacement),
         valid=shape == "ordinary",
+    )
+
+
+@pytest.mark.parametrize("index", GUEST_OBSERVATIONS)
+@pytest.mark.parametrize(
+    "shape", ["absolute", "relative", "slashes", "query", "fragment"]
+)
+def test_guest_parent_reference(cycle, monkeypatch, index, shape):
+    root = cycle.documents["system"][0]
+    absolute = f"https://{cycle.profile['host'].lower()}:443{root}"
+    replacement = {
+        "absolute": absolute.replace(cycle.system, cycle.system.upper()),
+        "relative": root,
+        "slashes": "//" + root,
+        "query": absolute + "?",
+        "fragment": absolute + "#",
+    }[shape]
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(absolute, replacement),
+        valid=shape in {"absolute", "relative"},
     )

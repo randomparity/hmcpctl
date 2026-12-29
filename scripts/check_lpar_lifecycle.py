@@ -34,6 +34,7 @@ from hmcpctl._api_xml import (  # noqa: E402
 )
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.client import _network_response as net  # noqa: E402
+from hmcpctl.client._network_uri import _parts  # noqa: E402
 from hmcpctl.client._response_text import observed_payload  # noqa: E402
 from hmcpctl.client.core import _job_request_path  # noqa: E402
 from hmcpctl.client.discovery import _href  # noqa: E402 - install the warning filter first
@@ -471,6 +472,7 @@ class ControlClient(api.HMCClient):
             require(response.status_code in {200, 201, 204})
             self.attached = True
             if response.content:
+                checked_root(response, path, created=True)
                 self.network(response)
         return response
 
@@ -539,6 +541,17 @@ class ControlClient(api.HMCClient):
     def job_links(self, root, job, origin):
         ns = job.tag[1:].partition("}")[0]
         ident = observed(scalar(job, "JobID", ns))
+        url = optional_element(job, ns, "RequestURL")
+        relative = {
+            link
+            for entry in envelopes(root)
+            if entry.tag == _ATOM + "entry"
+            for link in entry.findall(_ATOM + "link")
+            if link.get("href") == "nulljobs/" + ident
+        }
+        if url is not None:
+            relative.add(url)
+        check_spellings(root, relative)
         path = _job_request_path(ident, None)
         approved = set()
         for source in envelopes(root):
@@ -550,7 +563,6 @@ class ControlClient(api.HMCClient):
                 else:
                     require(role == "self")
                     job_self(source, link, origin, ident, path)
-        url = optional_element(job, ns, "RequestURL")
         if url is not None:
             approved.add(url)
             net._link(url, LINK_ATTRIBUTES)
@@ -1332,6 +1344,7 @@ def checked_root(response, path, *, created=False):
     if not payload:
         raise ValueError("Missing XML observation")
     root = _root(payload)
+    check_spellings(root)
     for child in root.iter():
         if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
             require(child in root and root.tag == _ATOM + "feed")
@@ -1364,6 +1377,31 @@ def links(root):
         for item in root.iter()
         if localname(item.tag) == "link" or {"href", "rel"} & item.attrib.keys()
     }
+
+
+def check_spellings(root, relative=()):
+    # Only the job reader can identify the two relative forms. Its role
+    # checks still bind the exact companion and save echo to the original job.
+    for link in links(root):
+        require(link.get("rel", "").isascii())
+        href = observed(link.get("href"))
+        parts = _parts(href)
+        require(parts.query is None and parts.fragment is None)
+        require("%" not in href)
+        if link in relative:
+            require(not parts.scheme and parts.authority is None)
+            require(not parts.path.startswith("/"))
+        else:
+            check_rooted(parts)
+
+
+def check_rooted(parts):
+    if parts.scheme:
+        require(parts.scheme == "https" and parts.authority)
+    else:
+        require(parts.authority is None)
+    require(parts.path.startswith("/rest/api/uom/"))
+    require(not {"", ".", ".."}.intersection(parts.path.split("/")[1:]))
 
 
 def relation(link):

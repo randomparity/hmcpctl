@@ -311,6 +311,13 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   the restored baseline including absence of leftover profiles and adapters.
   A rejected response carrying status 404 cannot prove absence.
 
+The script checks original link spellings before resolving their targets.
+Require ASCII relations and paths starting with `/rest/api/uom/` on the
+approved origin, either with one leading slash or in an absolute HTTPS URL.
+Only the matching job companion and save request echo above may omit this
+prefix. Encoded aliases, dot segments, queries and fragments stop the script,
+even a trailing `?` or `#` with no value.
+
 This script can stop on valid firmware responses that use unfamiliar associations,
 registry relation URIs, shorthand paths or other unsupported forms. Guest
 profile and adapter links must use the exact relation `related`. Even a matching
