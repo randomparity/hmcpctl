@@ -168,6 +168,7 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
         not is_uuid(args.system) and not is_uuid(args.lpar) and args.approve_write == 1
     )
     profile_name(args.fresh)
+    require(len(args.fresh) <= 31)
     for field in ("cpus", "memory_mib", "slot", "vlan", "switch_id"):
         value = getattr(args, field)
         require(
@@ -706,7 +707,7 @@ class ControlClient(api.HMCClient):
                     self.resources(node, "ProcessorAttributes", "ProfileMemory")
                 else:
                     resource_placement(node, set())
-            require_no_network(node)
+            check_devices(node)
             require(self.profile_identity is None or self.profile_identity == identity)
             self.profile_identity = identity
 
@@ -733,7 +734,7 @@ class ControlClient(api.HMCClient):
             if localname(item.tag) in names:
                 require(item in layout)
             require(all(localname(key) not in names for key in item.attrib))
-        require_no_network(node, allowed=card)
+        check_devices(node, allowed=card)
         mac = self.placement(card, "MaCAddressValue", "IsTaggedVLANSupported")
         uuid, original = observed(self.adapter)
         require(mac == original)
@@ -782,7 +783,7 @@ class ControlClient(api.HMCClient):
             )
         if self.attached:
             links = one(node, "ClientNetworkAdapters")
-            require_no_network(node, allowed=links)
+            check_devices(node, allowed=links)
             net._attributes(links, net._METADATA)
             require_element_content(links)
             [child] = list(links)
@@ -790,7 +791,7 @@ class ControlClient(api.HMCClient):
             target = self.guest_link(child, origin, NIC)
             require(target == observed(self.adapter)[0])
         else:
-            require_no_network(node)
+            check_devices(node)
         self.profile_links(node, origin)
 
     def guest_link(self, child, origin, kind):
@@ -929,6 +930,12 @@ def clean_job(root):
                 "error" not in name
                 and name not in {"result", "returncode", "detailedstatus"}
             )
+    links = set()
+    if root.tag in {_ATOM + "feed", _ATOM + "entry"}:
+        links.update(root.findall(_ATOM + "link"))
+    if root.tag == _ATOM + "feed":
+        links.update(root.findall(_ATOM + "entry/" + _ATOM + "link"))
+    require({item for item in root.iter() if localname(item.tag) == "link"} == links)
     jobs = [node for node in root.iter() if node.tag in _JOB_TAGS]
     [job] = jobs
     inside = set(job.iter())
@@ -1087,8 +1094,9 @@ def check_field(node, field, expected, *, required=False):
         require(value == expected)
 
 
-NETWORK_DEVICES = {
+CLIENT_DEVICES = {
     "ClientNetworkAdapter",
+    "VirtualSCSIClientAdapter",
     "TrunkAdapter",
     "VirtualNICDedicated",
     "VirtualNICShared",
@@ -1098,20 +1106,20 @@ NETWORK_DEVICES = {
 }
 
 
-def network_kind(field):
+def device_kind(field):
     return localname(field).removeprefix("Associated").removeprefix("Profile")
 
 
-def require_no_network(node, *, allowed=None):
+def check_devices(node, *, allowed=None):
     # Saved devices can be nested inside ProfileVirtualIOAdapterSubclass.
     for child in node.iter():
         for key in child.attrib:
-            require(network_kind(key).removesuffix("s") not in NETWORK_DEVICES)
+            require(device_kind(key).removesuffix("s") not in CLIENT_DEVICES)
         if child is allowed:
             continue
-        name = network_kind(child.tag)
-        require(name not in NETWORK_DEVICES)
-        if name.removesuffix("s") in NETWORK_DEVICES:
+        name = device_kind(child.tag)
+        require(name not in CLIENT_DEVICES)
+        if name.removesuffix("s") in CLIENT_DEVICES:
             require(optional_element(node, UOM_NS, localname(child.tag)) is child)
             net._leaf(child, net._METADATA)
             require_element_content(child)

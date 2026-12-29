@@ -1106,6 +1106,7 @@ def test_missing_detail(lab, position):
         ("--switch-id", "65536"),
         ("--switch-id", "-1"),
         ("--fresh", ""),
+        ("--fresh", "a" * 32),
         ("--switch", " lab"),
         ("--cpus", "-1"),
         ("--cpus", "1.5"),
@@ -1118,6 +1119,11 @@ def test_write_arguments(lab, flag, value):
         lab.profile["agent_id"] = "a" * 35
     lab.argv[lab.argv.index(flag) + 1] = value
     lab.run(2, SHA if flag in {"--lpar", "--caller"} else "unavailable")
+
+
+def test_longest_fresh_name(lab):
+    lab.argv[lab.argv.index("--fresh") + 1] = "a" * 31
+    assert lab.script.arguments(lab.argv).fresh == "a" * 31
 
 
 class Day(datetime.date):
@@ -1832,6 +1838,9 @@ def check_stop(actual, expected, order, index, field):
         "save",
         "attach",
         "switch",
+        "create",
+        "guest",
+        "list",
         "profiles",
         "member",
         "fresh",
@@ -1943,16 +1952,42 @@ def test_control_roles(cycle, monkeypatch, role, index, lost):
     exercise(cycle, monkeypatch, role=role, field="role", index=index, lost=lost)
 
 
+GUEST_OBSERVATIONS = [
+    index
+    for index, name in enumerate(VIOS_ONLY)
+    if VIOS_ONLY.index("create") <= index < VIOS_ONLY.index("delete")
+    and name in {"create", "list", "guest"}
+]
+
+
+@pytest.mark.parametrize("index", GUEST_OBSERVATIONS)
+@pytest.mark.parametrize("shape", ["group", "member"])
+def test_guest_scsi(cycle, monkeypatch, index, shape):
+    member = "<VirtualSCSIClientAdapter/>"
+    if shape == "group":
+        path = cycle.documents["guest"][0] + "/VirtualSCSIClientAdapter/" + cycle.vios
+        member = (
+            "<VirtualSCSIClientAdapters>"
+            f'<link rel="related" href="{path}"/>'
+            "</VirtualSCSIClientAdapters>"
+        )
+    end = "</LogicalPartition>"
+    exercise(cycle, monkeypatch, index=index, field=(end, member + end))
+
+
+def test_empty_scsi_group(cycle):
+    for key in ("list", "guest"):
+        path, body = cycle.documents[key]
+        marker = "<ClientNetworkAdapters/>"
+        cycle.documents[key] = (
+            path,
+            changed(body, marker, marker + "<VirtualSCSIClientAdapters/>"),
+        )
+    assert cycle.cycle() == (0, report("PASS", "PASS", "restored"), (1, 1, 1))
+
+
 @pytest.mark.parametrize("field", ["wrong", "missing"])
-@pytest.mark.parametrize(
-    "index",
-    [
-        index
-        for index, name in enumerate(VIOS_ONLY)
-        if VIOS_ONLY.index("create") <= index < VIOS_ONLY.index("delete")
-        and name in {"create", "list", "guest"}
-    ],
-)
+@pytest.mark.parametrize("index", GUEST_OBSERVATIONS)
 def test_guest_role(cycle, monkeypatch, index, field):
     exercise(cycle, monkeypatch, field=field, index=index)
 
@@ -1993,6 +2028,17 @@ def test_lost_observation(cycle, monkeypatch, index):
         ("<feed ", '<feed errorData="private" '),
         ("<content>", "<errorData/><content>"),
         ("<JobID>J1", "<JobID>J2"),
+        (
+            "<JobID>",
+            (
+                f'<link xmlns="{ATOM_NS}" rel="SELF" '
+                'href="/rest/api/uom/jobs/J2"/><JobID>'
+            ),
+        ),
+        (
+            "<content>",
+            ('<other><link rel="SELF" href="/rest/api/uom/jobs/J2"/></other><content>'),
+        ),
         ("<JobID>", "<PartitionUUID>wrong</PartitionUUID><JobID>"),
         ("<JobID>", "<ManagedSystemUUID>wrong</ManagedSystemUUID><JobID>"),
         ("<JobID>", "<JobID errorData='failure'>"),

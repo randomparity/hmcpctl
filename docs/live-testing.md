@@ -215,7 +215,9 @@ Never run this command from CI, a `just` recipe or an automatic retry.
    and maximum to the same value. Verify availability separately. Configurable
    memory is a ceiling. Approve the free slot (1–65535), port VLAN (1–4094),
    exact switch name and numeric ID (0–65535) and a fresh profile name
-   distinct from the default. Use decimal numbers without leading zeros.
+   distinct from the default. This script conservatively limits that name to
+   31 characters based on the profile copy refusal recorded in ADR 0242.
+   This is a local admission rule. Use decimal numbers without leading zeros.
 3. Reserve exclusive access through recovery. Require full visibility, a stable
    operating system and no outstanding operations or unresolved recovery.
    Under the approved read scope, privately record the authorizations, exact
@@ -273,11 +275,14 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   UUID, slot, MAC, port VLAN, switch ID and disabled tagging. Check the guest
   link and native row, including switch name and a MAC unique to this guest.
   Repeat the snapshot before proceeding. No unrelated controls may change.
+  At creation and on every subsequent guest read, require the client SCSI
+  group to be absent or empty, with no client members.
 - Require a supported console version and two checks that the requested profile
   is absent. Submit once. Wait within the facade's poll deadline, then verify
   using the same job ID and original link when supplied. Each acknowledgement,
   poll and verification must agree with this save and contain no error, including
-  in the surrounding feed. Require successful completion, zero return code,
+  in the surrounding feed. Accept Atom job links only directly on the feed
+  or entry. Require successful completion, zero return code,
   no diagnostic result and matching target, operation and profile echoes.
 - Check both the profile feed and detail against the guest and the approved
   resources. Require consistent dedicated CPU and memory ranges, exactly
