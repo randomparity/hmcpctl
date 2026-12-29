@@ -19,6 +19,7 @@ from conftest import (
     assert_no_mutating_requests,
     captured_lpar_entry,
     captured_system_entry,
+    live_fixture,
     mock_system_summaries,
 )
 from resource_uuid_cases import INVALID_UUIDS, MIXED
@@ -57,8 +58,16 @@ def inventory_api(frame, system, guest, vios):
     facade.__file__ = api.__file__
     facade.HMCClient.return_value.__aenter__.return_value = client
     facade.get_system = AsyncMock(
-        return_value=api.ResourceSnapshot(system, frame, None, {})
+        return_value=api.ResourceSnapshot(system, frame, "operating", {})
     )
+    client.memory_limits = []
+
+    def observe(hmc, name):
+        if facade.get_system.await_count != hmc.omitted:
+            hmc.memory_limits.append(131072)
+        return facade.get_system.return_value
+
+    facade.get_system.side_effect = observe
     for method, uid, partition in (
         ("list_lpars", guest, "other"),
         ("list_vios", vios, "io"),
@@ -122,7 +131,9 @@ def lab(request, monkeypatch, capsys):
     ssh = AsyncMock(side_effect=iter(native))
     monkeypatch.setattr(script, "run_hmc_command", ssh)
 
-    def run(code, commit=SHA, *, reads=0, listings=0):
+    def run(code, commit=SHA, *, reads=0, listings=0, omitted=None):
+        monkeypatch.setattr(script, "ControlClient", facade.HMCClient)
+        client.omitted = omitted
         assert script.main(argv) == code
         result = capsys.readouterr()
         outcome = {0: "PASS", 1: "FAIL", 2: "FAIL", 130: "INTERRUPTED"}[code]
@@ -141,8 +152,10 @@ def lab(request, monkeypatch, capsys):
             facade.HMCClient.assert_not_called()
         else:
             document.assert_called_once()
-            facade.HMCClient.assert_called_once_with(config)
-            facade.get_system.assert_awaited_once_with(client, frame)
+            facade.HMCClient.assert_called_once_with(config, script.arguments(argv))
+            assert facade.get_system.await_args_list == [call(client, frame)] * (
+                omitted or (2 if reads else 1)
+            )
             facade.HMCClient.return_value.__aexit__.assert_awaited_once()
         for index, method in enumerate((facade.list_lpars, facade.list_vios)):
             if index < listings:
@@ -496,6 +509,35 @@ def control_documents(lab):
     }
 
 
+def mock_session(router):
+    router.put("/rest/api/web/Logon").respond(200, text=LOGON_RESPONSE)
+    router.delete("/rest/api/web/Logon").respond(204)
+
+
+def mock_observations(router, lab, systems, inventories):
+    summary = mock_system_summaries(router, (lab.system, lab.frame, lab.system_state))
+    if hasattr(lab, "states"):
+        rows = [
+            {
+                "UUID": lab.system,
+                "SystemName": lab.frame,
+                "State": state,
+                "StateDetail": "",
+            }
+            for state in lab.states
+        ]
+        summary.mock(side_effect=[httpx.Response(200, json=[row]) for row in rows])
+    for name, (route, body) in lab.documents.items():
+        if name == "system" and systems is not None:
+            router.get(route).mock(side_effect=systems)
+        elif name == "list" and inventories is not None:
+            router.get(route).mock(
+                side_effect=[httpx.Response(200, text=doc) for doc in inventories]
+            )
+        else:
+            router.get(route).respond(200, text=body)
+
+
 @pytest.fixture
 def control(lab, monkeypatch, capsys):
     monkeypatch.setattr(lab.script, "api", api)
@@ -516,29 +558,30 @@ def control(lab, monkeypatch, capsys):
     documents = control_documents(lab)
     lab.system_state = "operating"
 
-    def run(code, target=None, *, inventories=None, listing_count=None):
+    def run(
+        code,
+        target=None,
+        *,
+        inventories=None,
+        listing_count=None,
+        systems=None,
+        count=None,
+    ):
         base = f"https://{lab.profile['host']}:443"
         with respx.mock(base_url=base, assert_all_called=False) as router:
-            router.put("/rest/api/web/Logon").respond(200, text=LOGON_RESPONSE)
-            router.delete("/rest/api/web/Logon").respond(204)
-            mock_system_summaries(router, (lab.system, lab.frame, lab.system_state))
-            for name, (route, body) in documents.items():
-                if name == "list" and inventories is not None:
-                    router.get(route).mock(
-                        side_effect=[
-                            httpx.Response(200, text=doc) for doc in inventories
-                        ]
-                    )
-                else:
-                    router.get(route).respond(200, text=body)
+            mock_session(router)
+            mock_observations(router, lab, systems, inventories)
             assert lab.script.main(lab.argv) == code
             assert_no_mutating_requests(router)
             assert bool(router.calls) == (code != 2)
-            observed = {c.request.url.path for c in router.calls}
+            paths = [c.request.url.path for c in router.calls]
+            observed = set(paths)
+            if count is not None:
+                assert not any("/search/" in path for path in paths)
+                assert paths.count(documents["system"][0]) == count
             if target:
                 assert documents[target][0] in observed
             if listing_count is not None:
-                paths = [c.request.url.path for c in router.calls]
                 assert paths.count(documents["list"][0]) == listing_count
             if not code:
                 assert {path for path, _ in documents.values()} <= observed
@@ -859,3 +902,127 @@ def test_captured_profile(control):
     control.documents["profiles"] = control.documents["profiles"][0], feed
     control.documents["member"] = member, body
     control.check(0)
+
+
+BOUND = "<ConfigurableSystemMemory>131072</ConfigurableSystemMemory>"
+DRIFT = BOUND.replace("131072", "131073")
+
+
+@pytest.mark.parametrize("unused", [False, True])
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("", ""),
+        ("sparse", ""),
+        ("fallback", ""),
+        ("empty", ""),
+        ("<id>urn:uuid:{system}</id>", ""),
+        (
+            'href="{path}/LogicalPartition/',
+            'href="{path}/ManagedSystem/{guest}/LogicalPartition/',
+        ),
+        ("<AtomID>{upper}</AtomID>", "<AtomID>{guest}</AtomID>"),
+        ("<SystemUUID>{system}", "<SystemUUID>{guest}"),
+        ("urn:uuid:{system}", "urn:uuid:{guest}"),
+        ('rel="SELF" href="{path}"', 'rel="SELF" href="{other}"'),
+        ('href="{path}"', 'href="{other}/../{system}"'),
+        (
+            'href="{path}/LogicalPartition/',
+            'href="{other}/../{system}/LogicalPartition/',
+        ),
+        ('href="{path}/LogicalPartition/', 'href="{other}/LogicalPartition/'),
+        ("{frame}</SystemName>", "wrong</SystemName>"),
+        ("<State>operating</State>", ""),
+        ("<State>", "<IsOperationInProgress>true</IsOperationInProgress><State>"),
+        ("<entry>", "<entry><id>{system}</id>"),
+        ("<AtomID>{upper}</AtomID>", "<AtomID> </AtomID>"),
+        ("<State>operating", "<State>standby"),
+        ("<State>", '<State value="wrong">'),
+        ("<State>", "<Extra><State>operating</State></Extra><State>"),
+        (BOUND, ""),
+        (BOUND, "<ConfigurableSystemMemory/>"),
+        (BOUND, BOUND * 2),
+        (BOUND, BOUND + " KiB"),
+        (BOUND, DRIFT),
+        (BOUND, BOUND.replace("131072", "0")),
+        (BOUND, BOUND.replace("131072", "-1")),
+        (BOUND, BOUND.replace("131072", "1_024")),
+        (BOUND, BOUND.replace("131072", "<text>131072</text>")),
+        (BOUND, BOUND.replace(">", ' value="1">', 1)),
+        ("<State>", BOUND + "<State>"),
+    ],
+)
+def test_system_samples(control, unused, index, old, new):
+    lab = control
+    if unused:
+        lab.argv[-4:] = ["--lpar", "free"]
+        del lab.native[2], lab.commands[2]
+        for key in ("guest", "profiles", "member", "network"):
+            del lab.documents[key]
+    path, body = lab.documents["system"]
+    other = path.replace(lab.system, lab.guest)
+    upper = lab.system.upper()
+    body = body.replace("<content ", f'<link rel="SELF" href="{path}"/><content ')
+    body = body.replace("<Atom/>", f"<Atom><AtomID>{upper}</AtomID></Atom>", 1)
+    extra = f"<SystemUUID>{lab.system}</SystemUUID><AssociatedLogicalPartitions>"
+    extra += f'<link rel="related" href="{path}/LogicalPartition/{lab.guest}"/>'
+    body = body.replace("<State>", extra + "</AssociatedLogicalPartitions><State>")
+    fields = {
+        "system": lab.system,
+        "frame": lab.frame,
+        "guest": lab.guest,
+        "path": path,
+        "other": other,
+        "upper": upper,
+    }
+    old, new = old.format(**fields), new.format(**fields)
+    replies = [httpx.Response(200, text=body) for _ in range(2)]
+    if old == "sparse":
+        lab.states = ["operating"] * index + ["no connection"]
+    elif old == "fallback":
+        replies[index] = httpx.Response(500, text="Nested path contains null property")
+    elif old == "empty":
+        replies[index] = httpx.Response(204)
+    elif old:
+        assert body.count(old) == 1
+        replies[index] = httpx.Response(200, text=body.replace(old, new, 1))
+    count = index if old == "sparse" else index + 1
+    if not old or new == DRIFT:
+        count = 2
+    lab.check(int(bool(old)), systems=replies, count=count)
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_system_capture(control, conflict):
+    record = live_fixture("rest-ms-entry-mtms-pair")
+    path, body = record["path"], record["body"]
+    uid = path.split("/")[-1]
+    if conflict:
+        assert body.count(f"<AtomID>{uid}</AtomID>") == 1
+        body = body.replace(f"<AtomID>{uid}", f"<AtomID>{MIXED}", 1)
+    args = SimpleNamespace(
+        system="sys-R1",
+        system_uuid=uid,
+        control_uuid=None,
+    )
+    config = api.HMCConfig.from_mapping(dict(control.profile, host="hmc.test"))
+
+    async def read():
+        async with control.script.ControlClient(config, args) as client:
+            return await client.get_managed_system(uid)
+
+    with respx.mock(base_url="https://hmc.test:443") as router:
+        mock_session(router)
+        router.get(path).respond(200, text=body)
+        if conflict:
+            with pytest.raises(ValueError):
+                asyncio.run(read())
+        else:
+            assert asyncio.run(read())
+        assert_no_mutating_requests(router)
+
+
+@pytest.mark.parametrize("position", [1, 2])
+def test_missing_detail(lab, position):
+    lab.run(1, omitted=position)
