@@ -95,11 +95,18 @@ def lab(request, monkeypatch, capsys):
     native = [
         f"{system.upper()},{frame}",
         f"{guest.upper()},other,7,aixlinux\n{vios},io,9,vioserver",
+        "other,7,default\nio,9,default",
+        "other,7,2,001122aaBBcc,10,ETHERNET0",
     ]
     target = "-m " + shlex.quote(frame)
     commands = [
         "lssyscfg -r sys -F uuid,name",
         f"lssyscfg -r lpar {target} -F uuid,name,lpar_id,lpar_env",
+        f"lssyscfg -r prof {target} -F lpar_name,lpar_id,name",
+        (
+            f"lshwres -r virtualio --rsubtype eth --level lpar {target} "
+            "-F lpar_name,lpar_id,slot_num,mac_addr,port_vlan_id,vswitch"
+        ),
     ]
     ssh = AsyncMock(side_effect=iter(native))
     monkeypatch.setattr(script, "run_hmc_command", ssh)
@@ -296,7 +303,9 @@ def test_partition_quoting(lab, field, name, code):
     (guest,) = method.return_value.entries
     method.return_value = api.ResourceListing((replace(guest, name=name),), ())
     lab.native[1] = lab.native[1].replace("other", field)
-    lab.run(code, reads=2, listings=0 if code else 2)
+    lab.native[2] = lab.native[2].replace("other", field)
+    lab.native[3] = lab.native[3].replace("other", field)
+    lab.run(code, reads=2 if code else 4, listings=0 if code else 2)
 
 
 def test_duplicate_partition_uuid_across_roles(lab):
@@ -335,5 +344,82 @@ def test_interrupted_listing(lab):
 def test_result(lab, error, code):
     lab.native[1] = lab.native[1].replace("\n", "\r\n") + "\r\n"
     if error:
-        lab.native[-1] = error
-    lab.run(code, reads=2, listings=0 if error else 2)
+        lab.native[1] = error
+    lab.run(code, reads=2 if error else 4, listings=0 if error else 2)
+
+
+@pytest.mark.parametrize("index", [2, 3])
+@pytest.mark.parametrize(
+    "field", ['a"b', '"bad', '"bad"x', '""', " ", " padded", "x,", "x\ry"]
+)
+def test_control_name(lab, index, field):
+    lab.native[index] = lab.native[index].rsplit(",", 1)[0] + "," + field
+    lab.run(1, reads=index + 1, listings=2)
+
+
+@pytest.mark.parametrize("index", [2, 3])
+@pytest.mark.parametrize("parent", ["io,7", "other,9", "other,07", "Other,7"])
+def test_control_parent(lab, index, parent):
+    lab.native[index] = lab.native[index].split("\n")[0].replace("other,7", parent)
+    lab.run(1, reads=index + 1, listings=2)
+
+
+@pytest.mark.parametrize(
+    "index,extra",
+    [(2, 'other,7,"default"'), (3, "other,7,2,021122334455,11,switch")],
+)
+def test_control_duplicate(lab, index, extra):
+    lab.native[index] += "\n" + extra
+    lab.run(1, reads=index + 1, listings=2)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("2", "0"),
+        ("2", "02"),
+        ("2", "65536"),
+        ("2", "٢"),
+        ("001122aaBBcc", "000000000000"),
+        ("001122aaBBcc", "011122334455"),
+        ("001122aaBBcc", "001122aaBBcg"),
+        ("001122aaBBcc", "001122aaBB"),
+        ("10", "0"),
+        ("10", "01"),
+        ("10", "4095"),
+        ("10", "1.0"),
+    ],
+)
+def test_adapter_fields(lab, old, new):
+    lab.native[3] = lab.native[3].replace(f",{old},", f",{new},")
+    lab.run(1, reads=4, listings=2)
+
+
+@pytest.mark.parametrize("index", [2, 3])
+@pytest.mark.parametrize(
+    "bad,code",
+    [
+        ("", 1),
+        ("other,7", 1),
+        ("[stderr]\nprivate-detail", 1),
+        (ValueError("private-detail"), 1),
+        (asyncio.CancelledError(), 130),
+    ],
+)
+def test_control_read(lab, index, bad, code):
+    lab.native[index] = bad
+    lab.run(code, reads=index + 1, listings=2)
+
+
+def test_sparse_profiles_and_reused_mac(lab):
+    lab.native[2] = "other,7,default"
+    lab.native[3] += "\nio,9,1,001122aaBBcc,1,s"
+    lab.run(0, reads=4, listings=2)
+
+
+def test_control_boundaries(lab):
+    lab.native[2] += '\r\nother,7,"a,""b"\r\n'
+    lab.native[3] += (
+        '\nio,9,2,021122334455,1,"a,""b"\nother,7,65535,021122334466,4094,s'
+    )
+    lab.run(0, reads=4, listings=2)

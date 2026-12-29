@@ -148,6 +148,35 @@ def compare(
     require(len(observed) == len(items.entries) and observed == expected)
 
 
+def check_parents(
+    rows_by_parent: list[list[str]], parents: set[tuple[str, str]]
+) -> None:
+    seen: set[tuple[str, str]] = set()
+    for name, number, key, *_ in rows_by_parent:
+        require((name, number) in parents and (number, key) not in seen)
+        seen.add((number, key))
+
+
+async def check_controls(
+    config: HMCConfig, frame: str, parents: set[tuple[str, str]]
+) -> None:
+    profiles = await rows(
+        config, f"lssyscfg -r prof -m {frame}", "lpar_name,lpar_id,name"
+    )
+    check_parents(profiles, parents)
+    adapters = await rows(
+        config,
+        f"lshwres -r virtualio --rsubtype eth --level lpar -m {frame}",
+        "lpar_name,lpar_id,slot_num,mac_addr,port_vlan_id,vswitch",
+    )
+    check_parents(adapters, parents)
+    for _, _, slot, mac, vlan, _ in adapters:
+        require(re.fullmatch("[1-9][0-9]*", slot) and int(slot) <= 65535)
+        require(re.fullmatch("[1-9][0-9]*", vlan) and int(vlan) <= 4094)
+        require(re.fullmatch("[0-9A-Fa-f]{12}", mac))
+        require(int(mac, 16) != 0 and int(mac[:2], 16) & 1 == 0)
+
+
 async def check(args: argparse.Namespace, config: HMCConfig) -> None:
     system = resource_uuid_key(args.system_uuid)
     async with api.HMCClient(config) as hmc:
@@ -178,6 +207,7 @@ async def check(args: argparse.Namespace, config: HMCConfig) -> None:
             population.add((resource_uuid_key(uid), name))
         compare(await api.list_lpars(hmc, args.system_uuid), system, logical)
         compare(await api.list_vios(hmc, args.system_uuid), system, vios)
+        await check_controls(config, frame, {(row[1], row[2]) for row in guests})
 
 
 def main(argv: list[str] | None = None) -> int:
