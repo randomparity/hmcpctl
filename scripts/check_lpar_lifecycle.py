@@ -127,14 +127,14 @@ async def rows(config: HMCConfig, command: str, fields: str) -> list[list[str]]:
         config, f"{command} -F {fields}", include_stderr=True, max_output_bytes=1 << 20
     )
     lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n")
-    width = len(fields.split(","))
+    # Strict CSV decoding still allows bare quotes inside unquoted fields.
+    field = r'(?:[^",]*|"(?:[^"]|"")*")'
+    record = re.compile(",".join([field] * len(fields.split(","))))
     data = []
     for line in lines:
-        require(line and line.isprintable())
+        require(line.isprintable() and record.fullmatch(line))
         row = next(csv.reader([line], strict=True))
-        require(
-            len(row) == width and all(item and item == item.strip() for item in row)
-        )
+        require(all(item and item == item.strip() for item in row))
         data.append(row)
     return data
 
@@ -146,27 +146,6 @@ def compare(
     require(all(resource_uuid_key(row.system_uuid) == system for row in items.entries))
     observed = {(resource_uuid_key(row.uuid), row.name) for row in items.entries}
     require(len(observed) == len(items.entries) and observed == expected)
-
-
-async def check_controls(
-    config: HMCConfig, frame: str, parents: set[tuple[str, str]]
-) -> None:
-    profiles = await rows(
-        config, f"lssyscfg -r prof -m {frame}", "lpar_name,lpar_id,name"
-    )
-    adapters = await rows(
-        config,
-        f"lshwres -r virtualio --rsubtype eth --level lpar -m {frame}",
-        "lpar_name,lpar_id,slot_num,mac_addr,port_vlan_id,vswitch",
-    )
-    for controls in (profiles, adapters):
-        require(all((row[0], row[1]) in parents for row in controls))
-        require(len({(row[1], row[2]) for row in controls}) == len(controls))
-    for _, _, slot, mac, vlan, _ in adapters:
-        require(re.fullmatch("[1-9][0-9]*", slot) and int(slot) <= 65535)
-        require(re.fullmatch("[1-9][0-9]*", vlan) and int(vlan) <= 4094)
-        require(re.fullmatch("[0-9A-Fa-f]{12}", mac))
-        require(int(mac[:2], 16) & 1 == 0)
 
 
 async def check(args: argparse.Namespace, config: HMCConfig) -> None:
@@ -199,7 +178,6 @@ async def check(args: argparse.Namespace, config: HMCConfig) -> None:
             population.add((resource_uuid_key(uid), name))
         compare(await api.list_lpars(hmc, args.system_uuid), system, logical)
         compare(await api.list_vios(hmc, args.system_uuid), system, vios)
-        await check_controls(config, frame, {(row[1], row[2]) for row in guests})
 
 
 def main(argv: list[str] | None = None) -> int:

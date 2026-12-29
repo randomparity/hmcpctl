@@ -95,23 +95,16 @@ def lab(request, monkeypatch, capsys):
     native = [
         f"{system.upper()},{frame}",
         f"{guest.upper()},other,7,aixlinux\n{vios},io,9,vioserver",
-        "other,7,default\nio,9,default",
-        "other,7,2,001122aaBBcc,10,ETHERNET0",
     ]
     target = "-m " + shlex.quote(frame)
     commands = [
         "lssyscfg -r sys -F uuid,name",
         f"lssyscfg -r lpar {target} -F uuid,name,lpar_id,lpar_env",
-        f"lssyscfg -r prof {target} -F lpar_name,lpar_id,name",
-        (
-            f"lshwres -r virtualio --rsubtype eth --level lpar {target} "
-            "-F lpar_name,lpar_id,slot_num,mac_addr,port_vlan_id,vswitch"
-        ),
     ]
     ssh = AsyncMock(side_effect=iter(native))
     monkeypatch.setattr(script, "run_hmc_command", ssh)
 
-    def run(code, commit=SHA):
+    def run(code, commit=SHA, *, reads=0, listings=0):
         assert script.main(argv) == code
         result = capsys.readouterr()
         outcome = {0: "PASS", 1: "FAIL", 2: "FAIL", 130: "INTERRUPTED"}[code]
@@ -125,17 +118,19 @@ def lab(request, monkeypatch, capsys):
             call(config, cmd, include_stderr=True, max_output_bytes=1 << 20)
             for cmd in commands
         ]
-        assert ssh.call_args_list == expected[: ssh.call_count]
+        assert ssh.call_args_list == expected[:reads]
         if code == 2:
             facade.HMCClient.assert_not_called()
-            ssh.assert_not_called()
-        if code == 0:
+        else:
             document.assert_called_once()
             facade.HMCClient.assert_called_once_with(config)
             facade.get_system.assert_awaited_once_with(client, frame)
-            facade.list_lpars.assert_awaited_once_with(client, system)
-            facade.list_vios.assert_awaited_once_with(client, system)
-            assert ssh.call_args_list == expected
+            facade.HMCClient.return_value.__aexit__.assert_awaited_once()
+        for index, method in enumerate((facade.list_lpars, facade.list_vios)):
+            if index < listings:
+                method.assert_awaited_once_with(client, system)
+            else:
+                method.assert_not_called()
 
     return SimpleNamespace(
         argv=argv,
@@ -245,13 +240,13 @@ def test_inventory(lab, fault, population):
         else ()
     )
     method.return_value = api.ResourceListing(entries.get(fault, (row,)), omissions)
-    lab.run(1)
+    lab.run(1, reads=2, listings=1 if population == "list_lpars" else 2)
 
 
 @pytest.mark.parametrize("name", ["other", "io"])
 def test_occupied_name(lab, name):
     lab.argv[-2] = name
-    lab.run(1)
+    lab.run(1, reads=2)
 
 
 @pytest.mark.parametrize("change", [None, {"name": "elsewhere"}, {"uuid": "bad"}])
@@ -267,48 +262,56 @@ def test_system(lab, change):
         (0, " frame", " wrong"),
         (0, "AAAAAA1", "CCCCCC1"),
         (1, "vioserver", "other"),
-        (1, "aixlinux", "vioserver"),
         (1, "io,", "other,"),
-        (2, "other", "io"),
-        (2, "\n", "\v"),
-        (2, "\n", "\r"),
-        (2, "\n", "\u2028"),
-        (2, "default", " "),
-        (2, "7", "9"),
-        (2, "default", '"bad'),
-        (3, "other", "io"),
-        (3, "2,", "0,"),
-        (3, "2,", "65536,"),
-        (3, "BB", "ZZ"),
-        (3, "001122aaBBcc", "FFFFFFFFFFFF"),
-        (3, "001122aaBBcc", "011122334455"),
-        (3, "10,", "4095,"),
-        (3, "10,", "0,"),
-        (3, "ETHERNET0", " "),
-        (3, "other,", ""),
+        (1, "\n", "\v"),
+        (1, "\n", "\r"),
+        (1, "\n", "\u2028"),
+        (1, "other", " "),
+        (1, "other", '"bad'),
     ],
 )
 def test_rows(lab, index, old, new):
     assert old in lab.native[index]
     lab.native[index] = lab.native[index].replace(old, new)
-    lab.run(1)
+    lab.run(1, reads=index + 1)
+
+
+def test_wrong_role(lab):
+    lab.native[1] = lab.native[1].replace("aixlinux", "vioserver")
+    lab.run(1, reads=2, listings=1)
+
+
+@pytest.mark.parametrize(
+    "field,name,code",
+    [('a"b', 'a"b', 1), ('"a,""b"', 'a,"b', 0)],
+)
+def test_partition_quoting(lab, field, name, code):
+    method = lab.facade.list_lpars
+    (guest,) = method.return_value.entries
+    method.return_value = api.ResourceListing((replace(guest, name=name),), ())
+    lab.native[1] = lab.native[1].replace("other", field)
+    lab.run(code, reads=2, listings=0 if code else 2)
 
 
 @pytest.mark.parametrize("number", ["07", "7", "0", "missing"])
-def test_ambiguous_numeric_parent(lab, number):
-    for i in (1, 2):
-        lab.native[i] = lab.native[i].replace("io,9,", f"io,{number},")
-    lab.run(1)
+def test_partition_number(lab, number):
+    lab.native[1] = lab.native[1].replace("io,9,", f"io,{number},")
+    lab.run(1, reads=2)
 
 
-@pytest.mark.parametrize("index", range(4))
+@pytest.mark.parametrize("index", range(2))
 @pytest.mark.parametrize("suffix", ["", "duplicate", "[stderr]\nprivate-detail"])
 def test_incomplete_or_duplicate(lab, index, suffix):
     row = lab.native[index]
     if suffix == "duplicate":
-        suffix = row.replace("10,ETHERNET0", "11,ETHERNET0")
+        suffix = row
     lab.native[index] = row + "\n" + suffix if suffix else ""
-    lab.run(1)
+    lab.run(1, reads=index + 1)
+
+
+def test_interrupted_listing(lab):
+    lab.facade.list_vios.side_effect = asyncio.CancelledError()
+    lab.run(130, reads=2, listings=2)
 
 
 @pytest.mark.parametrize(
@@ -319,4 +322,4 @@ def test_result(lab, error, code):
     lab.native[1] = lab.native[1].replace("\n", "\r\n") + "\r\n"
     if error:
         lab.native[-1] = error
-    lab.run(code)
+    lab.run(code, reads=2, listings=0 if error else 2)

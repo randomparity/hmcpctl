@@ -190,13 +190,14 @@ manual cleanup never changes the pilot's failed result or supplies release evide
 
 This stage of #2635 checks the proposed name and baseline only. It gives no
 permission to contact hardware, create a guest or qualify a release. Resolve
-outstanding recovery first. #2635 must repeat these checks before creation.
+outstanding recovery first. Native profile and Ethernet checks belong to #2654.
+Hold #2635 until both stages land and repeat the checks before creation.
 
 1. Use a separate clean checkout prepared with `just setup`. Confirm the deployed
    commit and imported facade. Privately obtain approval for that commit, named
    profile, endpoint, system name and UUID, proposed unused name and reads below.
-   Confirm full visibility and a stable system with partitions, profiles and Ethernet
-   adapters. Review the effective SSH route and settings for this account before
+   Confirm full visibility and a stable system with at least one partition.
+   Review the effective SSH route and settings for this account before
    authentication. Identity checks happen after login. Keep TLS and SSH host-key
    verification enabled. Require an explicit profile REST port and finite positive
    HTTP and SSH timeouts. Remove `GIT_*`, `HMC_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
@@ -210,9 +211,10 @@ outstanding recovery first. #2635 must repeat these checks before creation.
    ```
 
 3. The facade and native `lssyscfg` must agree on the system, logical partitions
-   and VIOS separately. Native `lssyscfg` profiles and `lshwres` Ethernet rows must
-   identify unambiguous parents. Sequential reads may miss changes or resources
-   hidden from both views. No baseline is saved. Keep evidence private.
+   and VIOS separately. SSH reads system and partition inventory only. The
+   proposed name must be free in both populations. Sequential reads may miss
+   changes or resources hidden from both views. No baseline is saved.
+   Keep evidence private.
 4. The result reports the commit when available. Exit 0 means sampled agreement,
    1 a failed read or comparison, 2 a local refusal and 130 interruption.
    `cleanup=not-needed` refers to resources. A lost logoff response can leave
