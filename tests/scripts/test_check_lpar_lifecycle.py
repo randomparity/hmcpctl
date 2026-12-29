@@ -2398,12 +2398,14 @@ def test_switch_reference(cycle, monkeypatch, index, shape):
 
 
 @pytest.mark.parametrize("index", SAVE_REPLIES)
-@pytest.mark.parametrize("marker", ["<content>", "</feed>"])
+@pytest.mark.parametrize("marker", ['<link rel="SELF"', "<content>", "</feed>"])
 @pytest.mark.parametrize(
     "role,target",
     [
         ("SELF", JOB_URL),
         ("SELF", "/rest/api/uom/jobs/J2"),
+        ("SELF", JOB_URL + ";other-job"),
+        ("SELF", JOB_URL + "/44444444-4444-4444-8444-444444444444;extra"),
         (REGISTRY_SELF, JOB_URL),
         (REGISTRY_SELF, "/rest/api/uom/jobs/J2"),
     ],
@@ -2412,7 +2414,7 @@ def test_job_link(cycle, monkeypatch, index, marker, role, target):
     valid = (
         role == "SELF"
         and target == JOB_URL
-        and (marker == "<content>" or index != positions("save")[0])
+        and (marker != "</feed>" or index != positions("save")[0])
     )
     added_link(cycle, monkeypatch, index, target, role=role, valid=valid, marker=marker)
 

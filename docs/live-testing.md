@@ -292,11 +292,12 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   using the same job ID and original link when supplied. Each acknowledgement,
   poll and verification must agree with this save and contain no error, including
   in the surrounding feed. Accept Atom job links only directly on the feed
-  or entry. Route by the original job ID or a matching explicit job path.
+  or entry. Check each original SELF path and the route the client will
+  request against the job ID. Only a rotating UUID can extend that path.
   A matching `nulljobs` companion can corroborate the job ID but cannot
-  select a route. Accept
-  request echoes only in the relative `LogicalPartition/<UUID>/do/SaveCurrentConfig`
-  form. Require successful completion, zero return code,
+  select a route. Accept request echoes only in the relative
+  `LogicalPartition/<UUID>/do/SaveCurrentConfig` form.
+  Require successful completion, zero return code,
   no diagnostic result and matching target, operation and profile echoes.
 - Check both the profile feed and detail against the guest and the approved
   resources. Require consistent dedicated CPU and memory ranges, exactly
@@ -311,8 +312,9 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   A rejected response carrying status 404 cannot prove absence.
 
 This script can stop on valid firmware responses that use unfamiliar associations,
-registry relation URIs, shorthand paths or other unsupported forms. The facade
-can also refuse absolute job links with a mixed-case configured host (#2662).
+registry relation URIs, shorthand paths or other unsupported forms. In checkouts
+that predate the #2662 fix, the facade can also refuse absolute job links with
+a mixed-case configured host.
 Confirm compatibility during planning. Do not change the approved target or
 retry a write after a refusal.
 

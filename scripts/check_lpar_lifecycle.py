@@ -56,6 +56,7 @@ from hmcpctl.documents.partition_profile import (  # noqa: E402
     profile_name,
 )
 from hmcpctl.errors import HMCError, HMCTransportError  # noqa: E402
+from hmcpctl.jobs import canonical_job_path  # noqa: E402
 from hmcpctl.operations.lpar.ownership import (  # noqa: E402
     _STAMP_PREFIX,
     _observe_mutation_owner,
@@ -1383,6 +1384,8 @@ def job_self(source, link, origin, ident, path):
         require(source.tag == _ATOM + "entry")
         return
     checked_reference(link, origin)
+    # The request parser drops final semicolon parameters. Preserve the original ID too.
+    require(canonical_job_path(_href(link)) == path)
     require(_job_request_path(ident, link.get("href")) == path)
 
 
