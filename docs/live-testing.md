@@ -188,9 +188,10 @@ manual cleanup never changes the pilot's failed result or supplies release evide
 
 ## Standalone disposable LPAR lifecycle
 
-**Hold live execution and the #2643 checklist for #2652.** This part of #2635
-checks only `lpar.create` and `lpar.delete`. Network attachment and profile save
-belong to #2652. Expansion approval grants no hardware access or release credit.
+**Hold execution and the #2643 checklist until #2635 and #2652 both land.**
+The complete cycle creates a guest, attaches an Ethernet adapter, saves a new
+profile and deletes the guest. Each live run needs separate operator approval.
+Expansion approval grants no hardware access or release credit.
 Never run this command from CI, a `just` recipe or an automatic retry.
 
 ### Before approval
@@ -207,17 +208,23 @@ Never run this command from CI, a `just` recipe or an automatic retry.
 2. Obtain explicit approval for this commit, profile, endpoint, exact system
    name and UUID, all reads below, a fresh unused name, dedicated CPU count,
    memory in MiB and one fresh caller token. Include creation of one inactive
-   AIX/Linux guest and its default profile, the native ownership stamp and
-   irreversible deletion of that guest by its original UUID. Use positive
-   decimal counts. Each sets minimum, desired and maximum to the same value.
-   Verify available resources separately. Configurable memory is a ceiling.
+   AIX/Linux guest and its default profile, the native ownership stamp,
+   addition of one untagged client adapter, one SaveCurrentConfig job and
+   irreversible deletion of the guest by original UUID including its children.
+   Use positive decimal CPU and memory counts. Each sets minimum, desired
+   and maximum to the same value. Verify availability separately. Configurable
+   memory is a ceiling. Approve the free slot (1–65535), port VLAN (1–4094),
+   exact switch name and numeric ID (0–65535) and a fresh profile name
+   distinct from the default. Use decimal numbers without leading zeros.
 3. Reserve exclusive access through recovery. Require full visibility, a stable
    operating system and no outstanding operations or unresolved recovery.
    Under the approved read scope, privately record the authorizations, exact
    targets, baseline below, expected stamp, recovery steps and operator contact.
    Arrange to retain independent observations including the original creation
-   receipt and job or audit evidence outside Git. The command keeps its baseline
-   in memory and prints no guest identity. Stop if this record cannot be kept.
+   receipt, adapter UUID and MAC, profile UUIDs and original job handle and
+   outcome outside Git. The command keeps its baseline in memory and prints
+   no guest identity. Stop if this record cannot be kept. Remain the sole
+   writer for this entire interval, including both freshness checks.
 4. Use a caller of 1–64 printable ASCII characters without spaces, comma, equals,
    double quote, brackets or backslash. Require the complete description to fit
    128 ASCII characters and the native attribute record. Expect exactly
@@ -235,10 +242,14 @@ The flag acknowledges prior approval for the whole cycle.
 uv run --no-sync python scripts/check_lpar_lifecycle.py \
   --profile '<profile>' --hmc-host '<profile-host>' --system '<system-name>' \
   --system-uuid '<system-uuid>' --lpar '<unused-name>' --caller '<fresh-token>' \
-  --cpus '<dedicated-count>' --memory-mib '<memory-MiB>' --approve-write
+  --cpus '<dedicated-count>' --memory-mib '<memory-MiB>' \
+  --slot '<slot>' --vlan '<port-vlan>' --switch '<switch-name>' \
+  --switch-id '<switch-id>' --fresh '<new-profile-name>' --approve-write
 ```
 
-- For the baseline, require two exact REST system lookups, agreeing summaries,
+- Resolve one virtual switch by both name and ID on the approved system.
+  Its UUID must remain stable across the baseline, each subsequent inventory
+  and the restoration check. Require two exact REST system lookups, agreeing summaries,
   operating details, parent identities and a positive `ConfigurableSystemMemory`
   in MiB. The direct admission read must agree before creation. Check native
   `lssyscfg` system and partition UUIDs, names, IDs and roles against the
@@ -256,6 +267,23 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   guest reads, ID-filtered native detail and profile feed and detail. Expect
   one default profile, inactive state, the exact stamp, no network devices and
   an empty client adapter feed. Unrelated controls must still match the baseline.
+- Check identity, native ownership and caller before each dependent write.
+  Add one adapter to the original UUID with an empty pre-write feed.
+  Compare any returned adapter with the new scoped inventory, including
+  UUID, slot, MAC, port VLAN, switch ID and disabled tagging. Check the guest
+  link and native row, including switch name and a MAC unique to this guest.
+  Repeat the snapshot before proceeding. No unrelated controls may change.
+- Require a supported console version and two checks that the requested profile
+  is absent. Submit once. Wait within the facade's poll deadline, then verify
+  using the same job ID and original link when supplied. Each acknowledgement,
+  poll and verification must agree with this save and contain no error, including
+  in the surrounding feed. Require successful completion, zero return code,
+  no diagnostic result and matching target, operation and profile echoes.
+- Check both the profile feed and detail against the guest and the approved
+  resources. Require consistent dedicated CPU and memory ranges, exactly
+  the approved Ethernet adapter and no client SCSI adapters. Compare both
+  current configuration reads. Repeat the snapshot, including the unchanged
+  default, distinct fresh profile and both native profile names.
 - Require final ownership and caller confirmation and the facade power check
   before one scoped deletion by the original UUID without override. Require an
   empty synchronous acknowledgement, a complete bounded 404 at that UUID and
@@ -266,18 +294,23 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
 
 The command checks response framing throughout, including session and power reads.
 It refuses any `Location` or `Content-Location` header, even one identifying the
-correct target. This can stop a valid cycle. After a write, reconcile privately
-even if a reply appears to identify the intended guest.
+correct target. Sparse or unsupported resource layouts, missing job evidence
+or an unfamiliar console response can also stop a valid cycle. After a write,
+reconcile privately even if a reply appears to identify the intended guest.
 
-Expect one line per operation with scenario, full commit when available, outcome
-and cleanup. Exit 0 requires two passes and `cleanup=restored`. Exit 2 means a
+Expect four lines for `lpar.create`, `adapter.add_network`,
+`lpar_profile.save_current` and `lpar.delete`. Each gives the scenario, full
+commit when available, PASS/FAIL/INTERRUPTED/SKIP and cleanup. Exit 0 requires
+four passes and `cleanup=restored`. Exit 2 means a
 local refusal, 1 a failed check and 130 interruption. `cleanup=not-needed` means
 no guest creation attempted. A lost logoff can leave a session until timeout.
 
 On any failure, missing result, interruption or `cleanup=required`, stop and keep
 exclusive access. Never rerun to recover. A lost creation reply allows at most one
-native inventory check. A lost deletion reply allows one bounded absence and
-restoration check. Even verified restoration then leaves deletion failed.
+native inventory check. A lost attachment or save reply allows one read-only
+native sample of the inventory, guest, profiles and adapters. In either case
+leave cleanup to the operator. A lost deletion reply allows one bounded absence
+and restoration check. Even verified restoration then leaves deletion failed.
 Interruption or a trust failure can prevent reconciliation entirely.
 
 With the operator, verify the terminal outcome of every submitted operation using

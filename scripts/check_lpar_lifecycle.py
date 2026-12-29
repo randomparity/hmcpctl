@@ -1,4 +1,4 @@
-"""Create and delete one approved disposable LPAR. Read docs/live-testing.md first."""
+"""Create, attach, save and delete one approved disposable LPAR. Read docs/live-testing.md first."""
 
 from __future__ import annotations
 
@@ -14,17 +14,28 @@ import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Never
+from typing import Never, TypeVar
 
 from hmcpctl._dependency_warnings import silence_dependency_import_warnings
 
 silence_dependency_import_warnings()
 
-from hmcpctl import api  # noqa: E402 - install the executable's warning filter first
-from hmcpctl._api_xml import _entry, _feed, _payload, _root, scalar  # noqa: E402
+from hmcpctl import _api_profiles, api  # noqa: E402 - install the executable's warning filter first
+from hmcpctl._api_profile_evidence import _resources  # noqa: E402
+from hmcpctl._api_submission import _JOB_TAGS  # noqa: E402
+from hmcpctl._api_xml import (  # noqa: E402
+    _entry,
+    _feed,
+    _payload,
+    _root,
+    created_document,
+    observed_document,
+    scalar,
+)
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.client import _network_response as net  # noqa: E402
 from hmcpctl.client._response_text import observed_payload  # noqa: E402
+from hmcpctl.client.core import _job_request_path  # noqa: E402
 from hmcpctl.client.discovery import _href  # noqa: E402 - install the warning filter first
 from hmcpctl.client.discovery import _one as optional_element  # noqa: E402
 from hmcpctl.client.volume_group_inventory import (  # noqa: E402
@@ -38,12 +49,21 @@ from hmcpctl.client.volume_group_inventory import (  # noqa: E402
 from hmcpctl.config import HMCConfig, _resolved_profile_fields, load_config_document  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
 from hmcpctl.documents.native_records import build_attribute_record  # noqa: E402
+from hmcpctl.documents.partition_profile import (  # noqa: E402
+    ADAPTERS,
+    CAPTURED_BEHAVIOR,
+    one,
+    profile_name,
+)
 from hmcpctl.errors import HMCError, HMCTransportError  # noqa: E402
 from hmcpctl.operations.lpar.ownership import (  # noqa: E402
     _STAMP_PREFIX,
     _observe_mutation_owner,
     _OwnerWitness,
     parse_lpar_ownership_owner,
+)
+from hmcpctl.operations.lpar.profiles.core import (  # noqa: E402
+    _prior_result_parameters,
 )
 from hmcpctl.ssh.description_validation import validate_lpar_description  # noqa: E402
 from hmcpctl.ssh.install import validate_hmc_name  # noqa: E402
@@ -110,6 +130,15 @@ def require(condition: object) -> None:
         raise ValueError("Reconcile the approved targets and observations privately")
 
 
+T = TypeVar("T")
+
+
+def observed(value: T | None) -> T:
+    if value is None:
+        raise ValueError("Missing evidence for this operation")
+    return value
+
+
 def arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = SafeParser(description=__doc__, allow_abbrev=False)
     for flag in (
@@ -121,6 +150,11 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
         "caller",
         "cpus",
         "memory-mib",
+        "slot",
+        "vlan",
+        "switch",
+        "switch-id",
+        "fresh",
     ):
         parser.add_argument("--" + flag, required=True, action=StoreOnce)
     parser.add_argument("--approve-write", required=True, action="count")
@@ -133,10 +167,15 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
     require(
         not is_uuid(args.system) and not is_uuid(args.lpar) and args.approve_write == 1
     )
-    for field in ("cpus", "memory_mib"):
+    profile_name(args.fresh)
+    for field in ("cpus", "memory_mib", "slot", "vlan", "switch_id"):
         value = getattr(args, field)
-        require(re.fullmatch("[1-9][0-9]*", value))
+        require(
+            (field == "switch_id" and value == "0")
+            or re.fullmatch("[1-9][0-9]*", value)
+        )
         setattr(args, field, int(value))
+    require(args.slot <= 65535 and args.vlan <= 4094 and args.switch_id <= 65535)
     return args
 
 
@@ -201,6 +240,12 @@ def check_parents(
         seen.add((number, key))
 
 
+def checked_mac(mac):
+    require(mac and re.fullmatch("[0-9A-Fa-f]{12}", mac))
+    require(int(mac, 16) != 0 and int(mac[:2], 16) & 1 == 0)
+    return mac.upper()
+
+
 async def check_controls(
     config: HMCConfig, frame: str, parents: set[tuple[str, str]]
 ) -> tuple[list[list[str]], list[list[str]]]:
@@ -217,14 +262,15 @@ async def check_controls(
     for _, _, slot, mac, vlan, _ in adapters:
         require(re.fullmatch("[1-9][0-9]*", slot) and int(slot) <= 65535)
         require(re.fullmatch("[1-9][0-9]*", vlan) and int(vlan) <= 4094)
-        require(re.fullmatch("[0-9A-Fa-f]{12}", mac))
-        require(int(mac, 16) != 0 and int(mac[:2], 16) & 1 == 0)
+        checked_mac(mac)
     return profiles, adapters
 
 
 @dataclass
 class Result:
     create: str = "FAIL"
+    attach: str = "SKIP"
+    save: str = "SKIP"
     delete: str = "SKIP"
     cleanup: str = "not-needed"
 
@@ -234,6 +280,17 @@ class ControlClient(api.HMCClient):
 
     def __init__(self, config, args, stamp: str, result: Result):
         super().__init__(config)
+        self.args = args
+        self.switch = None
+        self.adapter: tuple[str, str] | None = None
+        self.attached = False
+        self.saved = False
+        self.submission: api.ProfileSaveResult | None = None
+        self.job_stage = -1
+        self.fresh_identity = None
+        self.console = None
+        self.sharing = None
+        self.fresh_key = None
         self.memory_limits: list[int] = []
         self.system_name = args.system
         self.system = args.system_uuid
@@ -350,12 +407,28 @@ class ControlClient(api.HMCClient):
         self.expected["Description"] = self.stamp
 
     async def _request(self, method, path, **kwargs):
+        # Optional facade lookups may catch ValueError or HMCError. A conflict in
+        # an original reply must terminate the cycle even at those boundaries.
+        try:
+            return await self.checked_request(method, path, kwargs)
+        except HMCTransportError:
+            raise
+        except (ValueError, HMCError) as exc:
+            if self.result.cleanup == "not-needed":
+                raise
+            raise RuntimeError("Reconcile the original response privately") from exc
+
+    async def checked_request(self, method, path, kwargs):
         if path == "/rest/api/web/Logon":
             return await self.exchange(method, path, **kwargs)
         if method == "PUT":
+            if self.guest:
+                return await self.write_child(path, kwargs)
             return await self.submit(path, kwargs)
         if method == "DELETE":
-            require(self.authorized and not self.deleting)
+            require(
+                self.authorized and not self.deleting and self.result.save == "PASS"
+            )
             require(path == f"/rest/api/uom/LogicalPartition/{self.guest}")
             self.deleting = True
             response = await self.exchange(method, path, **kwargs)
@@ -364,22 +437,162 @@ class ControlClient(api.HMCClient):
         require(method == "GET")
         if path.rpartition("/")[0] == "/rest/api/uom/ManagedSystem":
             require(_path(path) == _path("/rest/api/uom/ManagedSystem/" + self.system))
+        if "/jobs/" in path:
+            job = observed(observed(self.submission).job)
+            require(path == _job_request_path(job.job_id, job.job_href))
         response = await self.exchange(method, path, **kwargs)
         if "/quick/" not in path:
             self.inspect(response, path)
         return response
 
+    async def write_child(self, path, kwargs):
+        require(self.authorized and not self.saved)
+        self.authorized = False
+        action = "do/SaveCurrentConfig" if self.attached else NIC
+        require(_path(path) == f"/rest/api/uom/LogicalPartition/{self.key}/{action}")
+        try:
+            response = await self.exchange("PUT", path, **kwargs)
+        except HMCTransportError:
+            await self.sample_children()
+            raise
+        if self.attached:
+            require(response.status_code in {200, 201, 202})
+            self.check_job(response, path, submitted=True)
+            self.saved = True
+        else:
+            require(response.status_code in {200, 201, 204})
+            self.attached = True
+            if response.content:
+                self.network(response)
+        return response
+
+    async def sample_children(self):
+        frame = shlex.quote(self.system_name)
+        previous = self.inventory
+        require(await native_inventory(self.config, frame) == previous)
+        await self.bind(self.args, frame)
+        profiles, adapters = await check_controls(
+            self.config, frame, {(n, i) for n, i, _ in previous.values()}
+        )
+        if self.attached:
+            require(
+                [self.name, self.expected["PartitionID"], self.args.fresh] in profiles
+            )
+            self.native_adapter(adapters)
+        else:
+            [row] = [r for r in adapters if r[0] == self.name]
+            self.native_adapter(adapters, observed_mac=row[3].upper())
+
+    def check_job(self, response, path, *, submitted=False):
+        if submitted:
+            document = created_document(response, _JOB_TAGS, inspect_root=clean_job)
+        else:
+            require(response.status_code == 200)
+            document = observed_document(
+                response, path, _JOB_TAGS, inspect_root=clean_job
+            )
+        if document is None:
+            raise ValueError("Missing original job observation")
+        entry, node = document
+        ns = node.tag[1:].partition("}")[0]
+        ident = scalar(node, "JobID", ns)
+        require(ident)
+        if not submitted:
+            _api_profiles._check_binding(self, observed(self.submission), entry, node)
+        status = scalar(node, "Status", ns)
+        stage = ("NOT_STARTED", "RUNNING", "COMPLETED_OK").index(status)
+        require(stage >= self.job_stage)
+        self.job_stage = stage
+        results = _prior_result_parameters(optional_element(node, ns, "Results"), ns)
+        for item in results:
+            if scalar(item, "ParameterName", ns) == "result":
+                require(not scalar(item, "ParameterValue", ns))
+        if status == "COMPLETED_OK":
+            require(results)
+            require(resource_uuid_key(scalar(node, "TargetUuid", ns)) == self.key)
+            request = observed(optional_element(node, ns, "JobRequestInstance"))
+            require(
+                scalar(request, "RequestedOperation/OperationName", ns)
+                == "SaveCurrentConfig"
+            )
+            require(
+                scalar(request, "RequestedOperation/GroupName", ns)
+                == "LogicalPartition"
+            )
+            require(
+                scalar(request, "JobParameters/JobParameter/ParameterValue", ns)
+                == self.args.fresh
+            )
+
+    def network(self, response):
+        args = self.args
+        pairs, links = net._checked(
+            response,
+            NIC,
+            observed(self.guest),
+            switch_number=args.switch_id,
+            switch_uuid=self.switch,
+        )
+        for _, _, target in links:
+            if target and target.kind == "VirtualSwitch" and target.owner is not None:
+                require(
+                    resource_uuid_key(target.owner) == resource_uuid_key(self.system)
+                )
+        if not self.attached:
+            require(not pairs)
+            return
+        [(entry, node)] = pairs
+        identifier = resource_uuid_key(net._field_member(entry, node))
+        mac = self.placement(node, "MACAddress", "TaggedVLANSupported")
+        require(self.adapter is None or self.adapter == (identifier, mac))
+        self.adapter = identifier, mac
+
+    def placement(self, node, address, tagged):
+        args = self.args
+        check_field(node, "LocalPartitionID", self.expected["PartitionID"])
+        check_field(node, "VirtualSlotNumber", str(args.slot), required=True)
+        check_field(node, "VirtualSwitchID", str(args.switch_id), required=True)
+        check_field(node, "VirtualSwitchName", args.switch)
+        check_field(node, "PortVLANID", str(args.vlan), required=True)
+        require(scalar(node, tagged) in {"false", "0"})
+        require(not scalar(node, "TaggedVLANIDs"))
+        return checked_mac(scalar(node, address))
+
     def inspect(self, response, path):
+        if "/jobs/" in path:
+            self.check_job(response, path)
+            return
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
         root = checked_root(response, path)
         origin = str(response.request.url)
-        if kind == "ClientNetworkAdapter":
-            # list_adapters validates the network envelope and inventory.
+        if kind == NIC:
             for link in root.findall(_ATOM + "link"):
                 check_link(link, origin, path)
+            self.network(response)
+            return
+        if kind == "VirtualSwitch":
+            self.switches(response, root, path)
+            return
+        if kind == "ManagementConsole":
+            [(entry, node)] = checked_entries(root, response, kind, path)
+            version = tuple(
+                scalar(node, "VersionInfo/" + name)
+                for name in ("Version", "Release", "ServicePackName")
+            )
+            identity = (_entry_key(entry), version)
+            check_field(node, "Metadata/Atom/AtomID", identity[0])
+            require(self.console is None or self.console == identity)
+            self.console = identity
+            return
+        if kind == "VirtualSCSIClientAdapter":
+            require(not checked_entries(root, response, kind, path))
             return
         pairs = checked_entries(root, response, kind, path)
+        self.check_inventory(pairs, kind, origin, path)
+
+    def check_inventory(self, pairs, kind, origin, path):
+        collection = path.endswith("/" + kind)
         if kind == "ManagedSystem":
             [(entry, node)] = pairs
             require(_entry_key(entry) == resource_uuid_key(self.system))
@@ -393,10 +606,33 @@ class ControlClient(api.HMCClient):
             check_placement(node, kind)
             self.check_system(node, origin)
         if kind in {"LogicalPartition", "VirtualIOServer"}:
-            self.partitions(pairs, kind, origin, collection=parts[-1] == kind)
+            self.partitions(pairs, kind, origin, collection=collection)
         if kind == "LogicalPartitionProfile":
-            [(entry, node)] = pairs
-            self.profile(node, _entry_key(entry))
+            names = [observed(scalar(node, "ProfileName")) for _, node in pairs]
+            if collection:
+                require(sorted(names) == self.profile_names())
+            for entry, node in pairs:
+                self.profile(node, _entry_key(entry))
+
+    def switches(self, response, root, path):
+        for entry, node in checked_entries(root, response, "VirtualSwitch", path):
+            self.check_system(node, str(response.request.url))
+            check_field(node, "Metadata/Atom/AtomID", _entry_key(entry), required=True)
+            for field in ("SwitchName", "SwitchID"):
+                net._leaf(one(node, field), net._METADATA)
+
+    async def check_switch(self):
+        args = self.args
+        switches = await api.list_virtual_switches(self, self.system)
+        [switch] = [
+            s
+            for s in switches
+            if s.switch_id == args.switch_id or s.name == args.switch
+        ]
+        require((switch.name, switch.switch_id) == (args.switch, args.switch_id))
+        uid = resource_uuid_key(switch.uuid)
+        require(self.switch is None or self.switch == uid)
+        self.switch = uid
 
     def check_system(self, node, origin):
         metadata = optional_element(node, UOM_NS, "Metadata")
@@ -444,62 +680,183 @@ class ControlClient(api.HMCClient):
     def profile(self, node, profile):
         check_field(node, "Metadata/Atom/AtomID", profile)
         check_field(node, "PartitionUUID", self.guest)
-        self.check_profile_key(profile)
         for field in ("PartitionName", "PartitionID"):
             check_field(node, field, self.expected[field])
-        check_field(
-            node, "ProfileName", self.expected["DefaultProfileName"], required=True
-        )
+        name = scalar(node, "ProfileName")
+        require(name in self.profile_names())
+        check_field(node, "ProfileName", name, required=True)
         association = optional_element(node, UOM_NS, "AssociatedPartition")
         if association is None:
             raise ValueError("Missing profile parent")
         require(association.get("rel", "related") == "related")
         net._leaf(association, net._METADATA | {"href", "rel"})
-        require_no_network(node)
         identity = (profile, profile_identity(node))
-        require(self.profile_identity is None or self.profile_identity == identity)
-        self.profile_identity = identity
+        if name == self.args.fresh:
+            require(profile != self.profile_key)
+            require(self.fresh_key is None or self.fresh_key == profile)
+            self.fresh_key = profile
+            require(self.fresh_identity is None or self.fresh_identity == identity)
+            self.fresh_identity = identity
+            self.saved_configuration(node)
+        else:
+            self.check_profile_key(profile)
+            if self.result.cleanup == "required":
+                if optional_element(node, UOM_NS, "ProcessorAttributes") is not None:
+                    self.resources(node, "ProcessorAttributes", "ProfileMemory")
+                else:
+                    resource_placement(node, set())
+            require_no_network(node)
+            require(self.profile_identity is None or self.profile_identity == identity)
+            self.profile_identity = identity
+
+    def saved_configuration(self, node):
+        check_field(node, "ProfileType", "REG_LPAR_PROFILE_TYPE", required=True)
+        self.resources(node, "ProcessorAttributes", "ProfileMemory")
+        devices = one(node, "IOConfigurationInstance/ProfileVirtualIOAdapters")
+        [wrapper] = [c for c in devices if c.tag != _UOM + "Metadata"]
+        require(wrapper.tag == _UOM + "ProfileVirtualIOAdapterSubclass")
+        [card] = list(wrapper)
+        require(card.tag == _UOM + "ProfileClientNetworkAdapter")
+        fields = CAPTURED_BEHAVIOR["ProfileClientNetworkAdapter"].keys() | {
+            "AdapterUUID"
+        }
+        net._leaves(card, {_UOM + key for key in fields}, net._METADATA)
+        containers = {
+            "IOConfigurationInstance",
+            "ProfileVirtualIOAdapters",
+            "ProfileVirtualIOAdapterSubclass",
+        }
+        names = ADAPTERS | containers | fields | {"MACAddress", "TaggedVLANSupported"}
+        layout = {one(node, "IOConfigurationInstance"), devices, wrapper, card, *card}
+        for item in node.iter():
+            if localname(item.tag) in names:
+                require(item in layout)
+            require(all(localname(key) not in names for key in item.attrib))
+        require_no_network(node, allowed=card)
+        mac = self.placement(card, "MaCAddressValue", "IsTaggedVLANSupported")
+        uuid, original = observed(self.adapter)
+        require(mac == original)
+        check_field(card, "AdapterUUID", uuid)
+
+    def resources(self, node, processor, memory):
+        cpu = one(node, processor)
+        ram = one(node, memory)
+        values = _resources(cpu, ram, active=False)
+        require(values["HasDedicatedProcessors"] == "true")
+        dedicated = one(cpu, "DedicatedProcessorConfiguration")
+        paths = {
+            processor: node,
+            memory: node,
+            "DedicatedProcessorConfiguration": cpu,
+            "HasDedicatedProcessors": cpu,
+            "SharingMode": cpu,
+        }
+        for prefix in ("Minimum", "Desired", "Maximum"):
+            paths[prefix + "Processors"] = dedicated
+            paths[prefix + "Memory"] = ram
+            require(values[prefix + "Processors"] == self.args.cpus)
+            require(values[prefix + "Memory"] == self.args.memory_mib)
+        approved = {one(parent, key) for key, parent in paths.items()}
+        resource_placement(node, approved)
+        for parent in (cpu, dedicated, ram):
+            net._unique_children(parent)
+            for child in parent:
+                if child.tag == _UOM + "Metadata":
+                    net._metadata(child)
+                else:
+                    require(child in approved)
+        sharing = values["SharingMode"]
+        require(self.sharing is None or self.sharing == sharing)
+        self.sharing = sharing
 
     def partition(self, node, origin):
         require(optional_element(node, UOM_NS, "AssociatedManagedSystem") is not None)
         check_field(node, "PartitionUUID", self.guest, required=True)
         for field, value in self.expected.items():
             check_field(node, field, value, required=True)
-        require_no_network(node)
+        if self.guest and self.result.cleanup == "required":
+            self.resources(
+                node, "PartitionProcessorConfiguration", "PartitionMemoryConfiguration"
+            )
+        if self.attached:
+            links = one(node, "ClientNetworkAdapters")
+            require_no_network(node, allowed=links)
+            net._attributes(links, net._METADATA)
+            require_element_content(links)
+            [child] = list(links)
+            require(child.tag == _UOM + "link")
+            target = self.guest_link(child, origin, NIC)
+            require(target == observed(self.adapter)[0])
+        else:
+            require_no_network(node)
         self.profile_links(node, origin)
 
+    def guest_link(self, child, origin, kind):
+        net._link(child, net._METADATA | net._LINK_ATTRS)
+        require(child.get("rel") == "related")
+        path = checked_reference(child, origin)
+        member = resource_uuid_key(path.rsplit("/", 1)[-1])
+        suffix = f"/LogicalPartition/{self.key}/{kind}/{member}"
+        system = resource_uuid_key(self.system)
+        require(
+            path
+            in {
+                "/rest/api/uom" + suffix,
+                f"/rest/api/uom/ManagedSystem/{system}" + suffix,
+            }
+        )
+        return member
+
     def profile_links(self, node, origin):
-        for field in ("PartitionProfiles", "AssociatedPartitionProfile"):
-            child = optional_element(node, UOM_NS, field)
-            if child is None:
-                continue
-            if field == "PartitionProfiles":
-                net._attributes(child, net._METADATA)
-                require_element_content(child)
-                [child] = list(child)
-                require(child.tag == _UOM + "link")
-            net._link(child, net._METADATA | net._LINK_ATTRS)
-            require(child.get("rel") == "related")
-            path = checked_reference(child, origin)
-            profile = resource_uuid_key(path.rsplit("/", 1)[-1])
-            self.check_profile_key(profile)
-            suffix = f"/LogicalPartition/{self.key}/LogicalPartitionProfile/{profile}"
-            system = resource_uuid_key(self.system)
+        current = optional_element(node, UOM_NS, "AssociatedPartitionProfile")
+        if current is not None:
+            self.check_profile_key(self.guest_link(current, origin, PROFILE_KIND))
+        group = optional_element(node, UOM_NS, "PartitionProfiles")
+        if group is None:
+            return
+        net._attributes(group, net._METADATA)
+        require_element_content(group)
+        require(all(child.tag == _UOM + "link" for child in group))
+        members = [self.guest_link(child, origin, PROFILE_KIND) for child in group]
+        if self.saved:
             require(
-                path
-                in {
-                    "/rest/api/uom" + suffix,
-                    f"/rest/api/uom/ManagedSystem/{system}" + suffix,
-                }
+                len(members) == len(set(members)) == 2 and self.profile_key in members
             )
+            [fresh] = set(members) - {self.profile_key}
+            require(self.fresh_key is None or self.fresh_key == fresh)
+            self.fresh_key = fresh
+        else:
+            [profile] = members
+            self.check_profile_key(profile)
+
+    def profile_names(self):
+        names = [self.expected["DefaultProfileName"]]
+        require(self.args.fresh not in names)
+        if self.saved:
+            names.append(self.args.fresh)
+        return sorted(names)
+
+    def native_adapter(self, adapters, *, observed_mac=None):
+        mac = observed_mac or observed(self.adapter)[1]
+        [row] = [r for r in adapters if r[0] == self.name or r[3].upper() == mac]
+        name, number, slot, address, vlan, switch = row
+        require(name == self.name and number == self.expected["PartitionID"])
+        require(
+            (int(slot), address.upper(), int(vlan), switch)
+            == (self.args.slot, mac, self.args.vlan, self.args.switch)
+        )
 
     async def confirm(self, profiles, adapters):
         if not self.guest:
             raise ValueError("Missing guest UUID")
-        target = self.expected["PartitionName"]
         default = self.expected["DefaultProfileName"]
-        require([r[2] for r in profiles if r[0] == target] == [default])
-        require(not any(r[0] == target for r in adapters))
+        require(
+            sorted(r[2] for r in profiles if r[0] == self.name) == self.profile_names()
+        )
+        if self.attached:
+            self.native_adapter(adapters)
+        else:
+            require(not any(r[0] == self.name for r in adapters))
         detail = await api.get_lpar(self, self.guest, system_name_or_uuid=self.system)
         if detail is None or detail.default_profile is None:
             raise ValueError("Missing default profile")
@@ -508,7 +865,12 @@ class ControlClient(api.HMCClient):
         )
         profile = resource_uuid_key(detail.default_profile.uuid)
         require(self.profile_identity is not None and self.profile_key == profile)
-        require(not await self.list_adapters(self.guest, "ClientNetworkAdapter"))
+        rows = await self.list_adapters(self.guest, NIC)
+        require(len(rows) == int(self.attached))
+
+    async def snapshot(self):
+        await self.check_switch()
+        return await observe(self, self.args)
 
     def check_profile_key(self, profile):
         require(self.profile_key is None or self.profile_key == profile)
@@ -525,8 +887,81 @@ class ControlClient(api.HMCClient):
         )
         require(response.status_code == 404)
         self.guest = None
-        require(await observe(self, args) == baseline)
+        require(await self.snapshot() == baseline)
         self.result.cleanup = "restored"
+
+
+NIC = "ClientNetworkAdapter"
+PROFILE_KIND = "LogicalPartitionProfile"
+
+
+def resource_placement(node, approved):
+    for child in node.iter():
+        for key in (child.tag, *child.attrib):
+            name = localname(key)
+            if (
+                ("Processor" in name and name != "DesiredProcessorCompatibilityMode")
+                or "ProcessingUnits" in name
+                or name
+                in {
+                    "CurrentSharingMode",
+                    "UncappedWeight",
+                    "SharingMode",
+                    "ProfileMemory",
+                    "PartitionMemoryConfiguration",
+                    "DesiredMemory",
+                    "MaximumMemory",
+                    "MinimumMemory",
+                }
+            ):
+                require(key == child.tag and child in approved)
+        if child in approved:
+            net._attributes(child, net._METADATA)
+
+
+def clean_job(root):
+    # The facade projects the selected job, leaving feed-level evidence behind.
+    for item in root.iter():
+        for key in (item.tag, *item.attrib):
+            require(
+                localname(key).casefold()
+                not in {
+                    "errordata",
+                    "error",
+                    "errors",
+                    "result",
+                    "returncode",
+                    "detailedstatus",
+                }
+            )
+    jobs = [node for node in root.iter() if node.tag in _JOB_TAGS]
+    [job] = jobs
+    inside = set(job.iter())
+    fields = {
+        "JobID",
+        "Status",
+        "TargetUuid",
+        "TargetUUID",
+        "RequestURL",
+        "RequestedOperation",
+        "OperationName",
+        "GroupName",
+        "JobParameter",
+        "ParameterName",
+        "ParameterValue",
+        "Results",
+        "SystemUUID",
+        "PartitionUUID",
+        "ManagedSystemUUID",
+        "JobParameters",
+        "JobRequestInstance",
+    }
+    for item in root.iter():
+        require(all(localname(key) not in fields for key in item.attrib))
+        if localname(item.tag) in fields:
+            require(item in inside)
+    require(sum(localname(c.tag) == "JobID" for c in inside) == 1)
+    require(sum(localname(c.tag) == "Status" for c in inside) == 1)
 
 
 SYSTEM = {
@@ -665,11 +1100,13 @@ def network_kind(field):
     return localname(field).removeprefix("Associated").removeprefix("Profile")
 
 
-def require_no_network(node):
+def require_no_network(node, *, allowed=None):
     # Saved devices can be nested inside ProfileVirtualIOAdapterSubclass.
     for child in node.iter():
         for key in child.attrib:
             require(network_kind(key).removesuffix("s") not in NETWORK_DEVICES)
+        if child is allowed:
+            continue
         name = network_kind(child.tag)
         require(name not in NETWORK_DEVICES)
         if name.removesuffix("s") in NETWORK_DEVICES:
@@ -785,6 +1222,7 @@ async def observe(client, args):
         await client.confirm(profiles, adapters)
         del controls[client.key]
         profiles = [r for r in profiles if r[0] != args.lpar]
+        adapters = [r for r in adapters if r[0] != args.lpar]
     return controls, sorted(profiles), sorted(adapters)
 
 
@@ -813,9 +1251,79 @@ def preparation(args, config):
     return stamp, creation
 
 
+async def attach(client, args):
+    spec = api.ClientNetworkAdapterSpec(args.vlan, args.slot, args.switch_id)
+    added = await api.add_network_adapter(
+        client, client.guest, spec, system_name_or_uuid=args.system_uuid
+    )
+    require(resource_uuid_key(added.lpar_uuid) == client.key)
+    nic = added.adapter
+    if not client.attached or nic is None:
+        raise ValueError("Missing adapter evidence")
+    require((resource_uuid_key(nic.uuid), nic.mac) == client.adapter)
+    require(
+        (nic.slot_number, nic.port_vlan_id, nic.virtual_switch_id)
+        == (args.slot, args.vlan, args.switch_id)
+    )
+
+
+async def save(client, args):
+    submit = await api.save_current_partition_profile(
+        client,
+        client.guest,
+        args.fresh,
+        system_name_or_uuid=args.system_uuid,
+        exclusive_writer_window=True,
+    )
+    require(client.saved and submit.execution == "submitted" and not submit.diagnostics)
+    job = submit.job
+    if job is None:
+        raise ValueError("Missing original save job")
+    _api_profiles._validate_handle(client, job)
+    client.submission = submit
+    outcome = await api.wait_for_job(client, job.job_id, job_href=job.job_href)
+    require(outcome.found and not outcome.timed_out and not outcome.error)
+    require(outcome.job_id == job.job_id and outcome.status == "COMPLETED_OK")
+    proof = await api.save_current_partition_profile(
+        client,
+        client.guest,
+        args.fresh,
+        phase="verify",
+        job=job,
+        system_name_or_uuid=args.system_uuid,
+        exclusive_writer_window=True,
+    )
+    for result in (submit, proof):
+        require(resource_uuid_key(result.lpar_uuid) == client.key)
+        require(
+            resource_uuid_key(result.system_uuid) == resource_uuid_key(args.system_uuid)
+        )
+        require(
+            result.profile_name == args.fresh
+            and result.job == job
+            and not result.diagnostics
+        )
+    require(proof.execution == "completed" and proof.return_code == "0")
+    require(
+        proof.verification == "verified"
+        and not proof.unavailable_fields
+        and not proof.mismatched_fields
+    )
+    required = {"DesiredProcessors", "DesiredMemory", "adapter_slots"}
+    required.update(
+        f"ethernet[{args.slot}].{field}" for field in ("mac", "switch", "vlan")
+    )
+    require(required.issubset(proof.checked_fields))
+    if proof.profile is None:
+        raise ValueError("Missing saved profile evidence")
+    require(proof.profile.name == args.fresh)
+    require(resource_uuid_key(proof.profile.lpar_uuid) == client.key)
+    require(resource_uuid_key(proof.profile.uuid) == client.fresh_key)
+
+
 async def check(args, config, stamp, creation, result):
     async with ControlClient(config, args, stamp, result) as client:
-        baseline = await observe(client, args)
+        baseline = await client.snapshot()
         created = await api.create_lpar(
             client, args.system_uuid, creation, api.LparPcieAssignments()
         )
@@ -831,12 +1339,19 @@ async def check(args, config, stamp, creation, result):
             raise ValueError("Missing original guest or profile")
         require(created.profile_source == "ok" and client.profile_identity is not None)
         require(resource_uuid_key(created.default_profile.uuid) == client.profile_key)
-        require(await observe(client, args) == baseline)
-        result.create, result.delete = "PASS", "FAIL"
+        require(await client.snapshot() == baseline)
+        result.create, result.attach = "PASS", "FAIL"
         witness = _OwnerWitness(
             args.system_uuid, args.system, client.guest, args.lpar, client.authorize
         )
         with _observe_mutation_owner(witness):
+            await attach(client, args)
+            require(await client.snapshot() == baseline)
+            result.attach, result.save = "PASS", "FAIL"
+            await save(client, args)
+            require(await client.snapshot() == baseline)
+            result.save, result.delete = "PASS", "FAIL"
+            client.authorized = False
             try:
                 deleted = await api.delete_lpar(
                     client, client.guest, system_name_or_uuid=args.system_uuid
@@ -848,6 +1363,14 @@ async def check(args, config, stamp, creation, result):
         require(client.deleting and resource_uuid_key(deleted.lpar_uuid) == client.key)
         await client.restored(args, baseline)
     result.delete = "PASS"
+
+
+OPERATIONS = {
+    "create": "lpar.create",
+    "attach": "adapter.add_network",
+    "save": "lpar_profile.save_current",
+    "delete": "lpar.delete",
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -869,18 +1392,18 @@ def main(argv: list[str] | None = None) -> int:
         code = 0
     except (KeyboardInterrupt, asyncio.CancelledError):
         code = 130
-        if result.create == "PASS":
-            result.delete = "INTERRUPTED"
-        else:
-            result.create = "INTERRUPTED"
+        for key in OPERATIONS:
+            if getattr(result, key) == "FAIL":
+                setattr(result, key, "INTERRUPTED")
+                break
     except Exception:  # noqa: BLE001 - private errors become a failing safe result.
         code = 1 if started else 2
     finally:
         logging.disable(previous)
-    for operation in ("create", "delete"):
-        outcome = getattr(result, operation)
+    for key, operation in OPERATIONS.items():
+        outcome = getattr(result, key)
         print(
-            f"lpar-lifecycle lpar.{operation} commit={commit} {outcome} cleanup={result.cleanup}"
+            f"lpar-lifecycle {operation} commit={commit} {outcome} cleanup={result.cleanup}"
         )
     return code
 
