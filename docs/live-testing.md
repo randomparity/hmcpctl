@@ -2,7 +2,7 @@
 
 The previous live-test runner, recovery scripts and release qualification commands
 have been retired. Historical procedures in decision records and design documents
-are for reference only. Only the narrowly approved standalone pilots below provide
+are for reference only. Only the standalone checks below provide
 current procedures. This checkout provides no general mutation procedure or
 [release qualification](development.md#evidence-gate).
 
@@ -185,6 +185,40 @@ readback or any other current field leaves cleanup unresolved and prohibits anot
 write. If it already equals the original and no write remains pending, record the
 verified restoration without writing. Retain failures and recovery evidence privately;
 manual cleanup never changes the pilot's failed result or supplies release evidence.
+
+## Read-only LPAR readiness
+
+This stage of #2635 checks the proposed name and baseline only. It gives no
+permission to contact hardware, create a guest or qualify a release. Resolve
+outstanding recovery first. Native profile and Ethernet checks belong to #2654.
+Hold #2635 until both stages land and repeat the checks before creation.
+
+1. Use a separate clean checkout prepared with `just setup`. Confirm the deployed
+   commit and imported facade. Privately obtain approval for that commit, named
+   profile, endpoint, system name and UUID, proposed unused name and reads below.
+   Confirm full visibility and a stable system with at least one partition.
+   Review the effective SSH route and settings for this account before
+   authentication. Identity checks happen after login. Keep TLS and SSH host-key
+   verification enabled. Require an explicit profile REST port and finite positive
+   HTTP and SSH timeouts. Remove `GIT_*`, `HMC_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+   `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` in any letter case.
+2. Substitute exact quoted values. The flag acknowledges prior read approval.
+
+   ```sh
+   uv run --no-sync python scripts/check_lpar_lifecycle.py \
+     --profile '<profile>' --hmc-host '<profile-host>' --system '<system-name>' \
+     --system-uuid '<system-uuid>' --lpar '<unused-name>' --approve-read
+   ```
+
+3. The facade and native `lssyscfg` must agree on the system, logical partitions
+   and VIOS separately. SSH reads system and partition inventory only. The
+   proposed name must be free in both populations. Sequential reads may miss
+   changes or resources hidden from both views. No baseline is saved.
+   Keep evidence private.
+4. The result reports the commit when available. Exit 0 means sampled agreement,
+   1 a failed read or comparison, 2 a local refusal and 130 interruption.
+   `cleanup=not-needed` refers to resources. A lost logoff response can leave
+   a session until timeout. Stop on failure and reconcile privately with the operator.
 
 ## Capturing an HMC's vocabulary
 
