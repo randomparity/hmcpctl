@@ -23,7 +23,7 @@ Hold live use and #2643 pending both lifecycle parts and separate authorization.
 ## Success
 
 - Require positive slot (1–65535), untagged VLAN (1–4094), exact switch name
-  and ID (0–65535), and a fresh profile name alongside existing approval.
+  and ID (0–65535), and a fresh profile name (script maximum 31 characters).
   Resolve one switch matching both selectors on the approved system before
   creation. Keep its UUID stable through restoration. Stop on ambiguity.
 - Prove the guest initially has one default profile and no adapter. Preserve
@@ -58,6 +58,36 @@ cannot replace this. Public waiting projects a job entry. Verification has
 its own root inspection but can use a generic result. Profile enumeration
 can retain only the detail. Guard the original sources on both paths and
 compare with the approved inputs and independent SSH observations.
+
+## Supported link roles
+
+Check the original XML resource and job documents in this sequence before
+projection. Count every link element and every href or rel carrier. Require
+a supported position, relation, origin and target for each. Reject extra
+links, registry relations, shorthand and unbound aliases. Keep the framing
+and header checks on the transport. Logon, quick JSON, the empty delete
+acknowledgement and absent-resource status have no resource link contract.
+
+- Read the console version before the baseline. Pin the console entry UUID
+  and version at admission and on both save paths. Require management console
+  references to identify this console or the console collection.
+- Atom SELF identifies the requested feed or the entry's resource and UUID.
+  Check explicit parent chains against the system and guest. The system
+  inventory can include typed references to other resources. Require the
+  captured association path, type, parent and well-formed member UUID.
+  Compare listed partition references with the native inventory before write
+  or restoration. Unrelated resources have no mutation or detail proof.
+- In guest and profile documents require the approved parent and exact member
+  references for the default, fresh profile and adapter when present. Preserve
+  default selection and identity. Do not promise equality of unmeasured fields.
+  Supplied guest and fresh profile maximum virtual slots must exceed the slot.
+- Check the network parser's original links at attachment and subsequent reads.
+  Require explicit adapter and switch paths with the matching UUID and owner.
+- Save acknowledgement, waiting and verification use the same entry policy.
+  Keep the existing job parser and restrict SELF to the named job path,
+  including its supported rotating suffix. Accept a matching nulljobs
+  companion as non-routing evidence. Only the original save request can
+  supply the echoed request URL. Reject ambiguous or misplaced links.
 
 ## Failure model
 
@@ -103,3 +133,5 @@ Covered elsewhere
 Drive the real facade in both synthetic labs. Change one response per position,
 including repeated reads and write acknowledgements. Assert exact write limits,
 privacy, restoration and interruption behavior beside matching controls.
+Exercise matching, conflicting and unsupported link shapes across repeated
+positions and both labs. Check the slot bound and its adjacent valid value.
