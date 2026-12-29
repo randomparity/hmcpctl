@@ -126,13 +126,16 @@ async def rows(config: HMCConfig, command: str, fields: str) -> list[list[str]]:
     text = await run_hmc_command(
         config, f"{command} -F {fields}", include_stderr=True, max_output_bytes=1 << 20
     )
-    data = [next(csv.reader([line], strict=True)) for line in text.splitlines()]
-    require(data)
-    for row in data:
-        require(len(row) == len(fields.split(",")))
+    lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    width = len(fields.split(","))
+    data = []
+    for line in lines:
+        require(line and line.isprintable())
+        row = next(csv.reader([line], strict=True))
         require(
-            all(item and item.isprintable() and item == item.strip() for item in row)
+            len(row) == width and all(item and item == item.strip() for item in row)
         )
+        data.append(row)
     return data
 
 

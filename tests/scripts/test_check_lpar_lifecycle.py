@@ -270,6 +270,9 @@ def test_system(lab, change):
         (1, "aixlinux", "vioserver"),
         (1, "io,", "other,"),
         (2, "other", "io"),
+        (2, "\n", "\v"),
+        (2, "\n", "\r"),
+        (2, "\n", "\u2028"),
         (2, "default", " "),
         (2, "7", "9"),
         (2, "default", '"bad'),
@@ -311,6 +314,7 @@ def test_incomplete_or_duplicate(lab, index, suffix):
     [(None, 0), (ValueError("private-detail"), 1), (asyncio.CancelledError(), 130)],
 )
 def test_result(lab, error, code):
+    lab.native[1] = lab.native[1].replace("\n", "\r\n") + "\r\n"
     if error:
         lab.native[-1] = error
     lab.run(code)
