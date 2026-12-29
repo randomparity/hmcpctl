@@ -188,13 +188,13 @@ manual cleanup never changes the pilot's failed result or supplies release evide
 
 ## Read-only LPAR readiness
 
-This stage of #2635 checks the proposed name and baseline only. It gives no
+This stage of #2635 checks an unused name or an inactive control guest. It gives no
 permission to contact hardware, create a guest or qualify a release. Resolve
 outstanding recovery first. Repeat these checks immediately before creation.
 
 1. Use a separate clean checkout prepared with `just setup`. Confirm the deployed
    commit and imported facade. Privately obtain approval for that commit, named
-   profile, endpoint, system name and UUID, proposed unused name and reads below.
+   profile, endpoint, system name and UUID, chosen target and reads below.
    Confirm full visibility and a stable system with at least one partition,
    one partition profile and one virtual Ethernet adapter across the system.
    Review the effective SSH route and settings for this account before
@@ -202,7 +202,8 @@ outstanding recovery first. Repeat these checks immediately before creation.
    verification enabled. Require an explicit profile REST port and finite positive
    HTTP and SSH timeouts. Remove `GIT_*`, `HMC_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
    `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` in any letter case.
-2. Substitute exact quoted values. The flag acknowledges prior read approval.
+2. For an approved unused name, substitute exact quoted values. The flag
+   acknowledges prior read approval.
 
    ```sh
    uv run --no-sync python scripts/check_lpar_lifecycle.py \
@@ -211,7 +212,7 @@ outstanding recovery first. Repeat these checks immediately before creation.
    ```
 
 3. The facade and native `lssyscfg` must agree on the system, logical partitions
-   and VIOS separately. The proposed name must be free in both populations.
+   and VIOS separately. An unused name must be free in both populations.
    Include both additional system-wide SSH reads in the approval. The script
    checks partition profiles (`lssyscfg -r prof`) before virtual Ethernet adapters
    (`lshwres -r virtualio --rsubtype eth --level lpar`). Each row must match a
@@ -224,6 +225,34 @@ outstanding recovery first. Repeat these checks immediately before creation.
    1 a failed read or comparison, 2 a local refusal and 130 interruption.
    `cleanup=not-needed` refers to resources. A lost logoff response can leave
    a session until timeout. Stop on failure and reconcile privately with the operator.
+
+### Prepared guest alternative
+
+Use the same prerequisites and system-wide checks. Obtain separate approval
+for an **existing** inactive AIX/Linux guest, its exact name and UUID, and
+the additional reads below. Replace `--lpar` with both control selectors.
+
+```sh
+uv run --no-sync python scripts/check_lpar_lifecycle.py \
+  --profile '<profile>' --hmc-host '<profile-host>' --system '<system-name>' \
+  --system-uuid '<system-uuid>' --control-lpar '<guest-name>' \
+  --control-uuid '<guest-uuid>' --approve-read
+```
+
+Approve the ID-filtered native `lssyscfg -r lpar` detail, scoped REST listing
+and guest detail, profile feed and detail, and client network adapter feed.
+The name, UUID, ID, type, inactive state, description and default profile must
+agree. Require an existing description containing only the ownership stamp for
+the profile's agent ID (default `hmcpctl`) and optional caller stamp.
+Require one matching profile under this guest and no virtual Ethernet adapters
+on it. Other partitions must still provide the system-wide Ethernet evidence.
+The script expects complete XML replies including an empty adapter feed.
+If either profile reply reports a profile type, both must report the same
+type. Misplaced identities and embedded guest or profile records stop the
+check. Unrelated processor configuration is outside this check.
+Conflicts, partial pages, missing evidence and reported pending work stop the
+check. Reconcile failures privately. Success samples the control guest only.
+It grants no permission to create or delete a guest, including this one.
 
 ## Capturing an HMC's vocabulary
 

@@ -11,11 +11,22 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
+import httpx
 import pytest
+import respx
+from conftest import (
+    LOGON_RESPONSE,
+    assert_no_mutating_requests,
+    captured_lpar_entry,
+    captured_system_entry,
+    mock_system_summaries,
+)
 from resource_uuid_cases import INVALID_UUIDS, MIXED
 
 from hmcpctl import api
 from hmcpctl import config as settings
+from hmcpctl.documents.common import UOM_NS
+from hmcpctl.xmlutil import ATOM_NS
 
 SCRIPT = Path(__file__).parents[2] / "scripts/check_lpar_lifecycle.py"
 SHA = "ab" * 20
@@ -140,6 +151,10 @@ def lab(request, monkeypatch, capsys):
                 method.assert_not_called()
 
     return SimpleNamespace(
+        script=script,
+        vios=vios,
+        commands=commands,
+        ssh=ssh,
         argv=argv,
         system=system,
         guest=guest,
@@ -423,3 +438,424 @@ def test_control_boundaries(lab):
         '\nio,9,2,021122334455,1,"a,""b"\nother,7,65535,021122334466,4094,s'
     )
     lab.run(0, reads=4, listings=2)
+
+
+STAMP = "[hmcpctl owner:hmcpctl created:2026-01-01] [caller example]"
+
+
+SAVED_NIC = """<IOConfigurationInstance><ProfileVirtualIOAdapters>
+<ProfileVirtualIOAdapterSubclass><ProfileClientNetworkAdapter>
+<VirtualSlotNumber>4</VirtualSlotNumber><MaCAddressValue>001122334455</MaCAddressValue>
+<PortVLANID>42</PortVLANID><VirtualSwitchID>0</VirtualSwitchID>
+</ProfileClientNetworkAdapter></ProfileVirtualIOAdapterSubclass>
+</ProfileVirtualIOAdapters></IOConfigurationInstance>"""
+
+
+def control_documents(lab):
+    def feed(body):
+        return f'<feed xmlns="{ATOM_NS}">{body}</feed>'
+
+    base = f"https://{lab.profile['host']}:443"
+    root = "/rest/api/uom"
+    system = f"{root}/ManagedSystem/{lab.system}"
+    guest = f"{root}/LogicalPartition/{lab.guest}"
+    profiles = guest + "/LogicalPartitionProfile"
+    profile = lab.guest.replace("2-", "4-", 1)
+    member = f"{profiles}/{profile}"
+    console = f"{base}{root}/ManagementConsole/{lab.vios}"
+    extra = f"""
+        <AssociatedPartitionProfile href="{base}{member}" rel="related"/>
+        <PartitionProfiles><link rel="related" href="{base}{member}"/></PartitionProfiles>
+        <PartitionUUID>{lab.guest}</PartitionUUID><PartitionID>7</PartitionID>
+        <AssociatedManagedSystem rel="related" href="{base}{system}"/>
+        <Description ksv="V1_0">{STAMP}</Description><PartitionType>AIX/Linux</PartitionType>
+        <DefaultProfileName>default</DefaultProfileName>
+        <IsOperationInProgress>false</IsOperationInProgress>
+        <ClientNetworkAdapters/>"""
+    partition = captured_lpar_entry(lab.guest, "other").replace(
+        "</LogicalPartition>", extra + "</LogicalPartition>"
+    )
+    entry = f"""<entry xmlns="{ATOM_NS}"><id>{profile}</id>
+        <link rel="MANAGEMENT_CONSOLE" href="{console}"/><content>
+        <LogicalPartitionProfile xmlns="{UOM_NS}">
+        <Metadata><Atom><AtomID>{profile}</AtomID><AtomCreated>123</AtomCreated></Atom></Metadata>
+        <ProfileName>default</ProfileName><SettingID>17</SettingID>
+        <AssociatedPartition href="{base}{system}/LogicalPartition/{lab.guest}"/>
+        </LogicalPartitionProfile></content></entry>"""
+    vios = captured_lpar_entry(lab.vios, "io").replace(
+        "LogicalPartition", "VirtualIOServer"
+    )
+    return {
+        "system": (system, feed(captured_system_entry(lab.system, lab.frame))),
+        "list": (system + "/LogicalPartition", feed(partition)),
+        "io": (system + "/VirtualIOServer", feed(vios)),
+        "guest": (guest, feed(partition)),
+        "profiles": (profiles, feed(entry)),
+        "member": (member, entry),
+        "network": (guest + "/ClientNetworkAdapter", feed("")),
+    }
+
+
+@pytest.fixture
+def control(lab, monkeypatch, capsys):
+    monkeypatch.setattr(lab.script, "api", api)
+    lab.argv[-3:] = [
+        "--approve-read",
+        "--control-lpar",
+        "other",
+        "--control-uuid",
+        lab.guest,
+    ]
+    lab.native[3] = "io,9,2,001122aaBBcc,10,ETHERNET0"
+    lab.native.insert(2, f"{lab.guest},other,7,aixlinux,Not Activated,default,{STAMP}")
+    lab.commands.insert(
+        2,
+        f"lssyscfg -r lpar -m {shlex.quote(lab.frame)} --filter lpar_ids=7 "
+        "-F uuid,name,lpar_id,lpar_env,state,default_profile,description",
+    )
+    documents = control_documents(lab)
+    lab.system_state = "operating"
+
+    def run(code, target=None, *, inventories=None, listing_count=None):
+        base = f"https://{lab.profile['host']}:443"
+        with respx.mock(base_url=base, assert_all_called=False) as router:
+            router.put("/rest/api/web/Logon").respond(200, text=LOGON_RESPONSE)
+            router.delete("/rest/api/web/Logon").respond(204)
+            mock_system_summaries(router, (lab.system, lab.frame, lab.system_state))
+            for name, (route, body) in documents.items():
+                if name == "list" and inventories is not None:
+                    router.get(route).mock(
+                        side_effect=[
+                            httpx.Response(200, text=doc) for doc in inventories
+                        ]
+                    )
+                else:
+                    router.get(route).respond(200, text=body)
+            assert lab.script.main(lab.argv) == code
+            assert_no_mutating_requests(router)
+            assert bool(router.calls) == (code != 2)
+            observed = {c.request.url.path for c in router.calls}
+            if target:
+                assert documents[target][0] in observed
+            if listing_count is not None:
+                paths = [c.request.url.path for c in router.calls]
+                assert paths.count(documents["list"][0]) == listing_count
+            if not code:
+                assert {path for path, _ in documents.values()} <= observed
+                assert [c.args[1] for c in lab.ssh.call_args_list] == lab.commands
+        out, err = capsys.readouterr()
+        result = {0: "PASS", 1: "FAIL", 2: "FAIL", 130: "INTERRUPTED"}[code]
+        sha = SHA if code != 2 else "unavailable"
+        assert (
+            not err
+            and out
+            == f"lpar-lifecycle baseline commit={sha} {result} cleanup=not-needed\n"
+        )
+
+    lab.check = run
+    lab.documents = documents
+    return lab
+
+
+def test_control(control):
+    control.check(0)
+
+
+def test_control_parent_metadata(control):
+    path, xml = control.documents["member"]
+    extra = f"""<SystemName ksv="V1_0">{control.frame}</SystemName>
+        <SystemUUID>{control.system.upper()}</SystemUUID>
+        <PartitionUUID kxe="false">{control.guest.upper()}</PartitionUUID>
+        <PartitionName kb="ROR">other</PartitionName><PartitionID>7</PartitionID>
+        <AssociatedManagedSystem rel="related"
+            href="/rest/api/uom/ManagedSystem/{control.system}"/>"""
+    control.documents["member"] = (
+        path,
+        xml.replace("<ProfileName>", extra + "<ProfileName>"),
+    )
+    control.check(0)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ["--lpar", "free"],
+        ["--control-lpar", "other"],
+        ["--control-uuid", MIXED],
+        ["--control-lpar", "other", "--control-uuid", INVALID_UUIDS[0]],
+        ["--control-lpar", MIXED, "--control-uuid", MIXED],
+    ],
+)
+def test_control_selectors(control, tail):
+    if tail[0] == "--lpar":
+        control.argv.extend(tail)
+    else:
+        control.argv[-4:] = tail
+    control.check(2)
+
+
+def test_control_wrong_uuid(control):
+    control.argv[-1] = control.vios
+    control.check(1)
+
+
+@pytest.mark.parametrize(
+    "index,old,new",
+    [
+        (2, "Not Activated", "Running"),
+        (2, "owner:hmcpctl", "owner:other"),
+        (2, "7", "8"),
+        (2, "other", "new"),
+        (2, "default", "saved"),
+        (2, STAMP, STAMP + " " + STAMP),
+        (3, "other,7,default", "other,7,saved"),
+        (3, "default", "default\nother,7,more"),
+        (4, "io,9", "other,7"),
+    ],
+)
+def test_control_native(control, index, old, new):
+    control.native[index] = control.native[index].replace(old, new)
+    control.check(1)
+
+
+def test_control_interrupt(control):
+    control.native[2] = asyncio.CancelledError("private")
+    control.check(130)
+
+
+@pytest.mark.parametrize(
+    "target,old,new",
+    [
+        ("guest", ">7</PartitionID>", "><text>7</text><other>8</other></PartitionID>"),
+        ("list", ">7</PartitionID>", "><text>7</text><other>8</other></PartitionID>"),
+        ("guest", "</PartitionID>", "</PartitionID><PartitionID>7</PartitionID>"),
+        ("guest", "<PartitionID>", '<PartitionID text="8">'),
+        ("guest", "AIX/Linux", "<text>AIX/Linux</text><other>IBM i</other>"),
+        ("guest", "owner:hmcpctl", "owner:other"),
+        ("guest", "not activated", "running"),
+        ("guest", ">false<", ">true<"),
+        ("guest", "<IsOperationInProgress>", '<IsOperationInProgress value="true">'),
+        ("system", "<SystemName>", '<SystemName value="other">'),
+        ("guest", "<ClientNetworkAdapters/>", "<VirtualNICDedicated/>"),
+        (
+            "guest",
+            "<ClientNetworkAdapters/>",
+            "<AssociatedTrunkAdapters><link/></AssociatedTrunkAdapters>",
+        ),
+        ("member", "<ProfileName>", "<ProfileSRIOVEthernetLogicalPort/><ProfileName>"),
+        ("profiles", "<ProfileName>", "<ProfileSRIOVRoCELogicalPort/><ProfileName>"),
+        ("member", "<ProfileName>", "<HostEthernetAdapterLogicalPort/><ProfileName>"),
+        (
+            "member",
+            "<LogicalPartitionProfile ",
+            '<LogicalPartitionProfile ClientNetworkAdapters="1" ',
+        ),
+        ("list", "<PartitionID>", "<SystemName>different</SystemName><PartitionID>"),
+        ("guest", "<PartitionID>", "<PartitionID>8</PartitionID><PartitionID>"),
+        ("member", "<ProfileName>", '<ProfileName value="other">'),
+        ("profiles", "<SettingID>", '<SettingID value="18">'),
+        ("profiles", ">123<", ">456<"),
+        ("profiles", "<SettingID>", "<itemsPerPage>0</itemsPerPage><SettingID>"),
+        ("member", "<AssociatedPartition ", '<AssociatedPartition rel="next" '),
+        (
+            "guest",
+            "<AssociatedManagedSystem rel=",
+            '<AssociatedManagedSystem value="other" rel=',
+        ),
+        (
+            "member",
+            "<ProfileName>",
+            "<ClientNetworkAdapters><link/></ClientNetworkAdapters><ProfileName>",
+        ),
+        ("network", "</feed>", "<itemsPerPage>bad</itemsPerPage></feed>"),
+        ("guest", ">7<", ">9<"),
+        ("io", "</PartitionState>", "</PartitionState><PartitionID>7</PartitionID>"),
+        ("profiles", "<AtomID>", '<AtomID value="other">'),
+        ("profiles", "<AtomCreated>", '<AtomCreated value="other">'),
+        ("guest", "<PartitionUUID>", '<PartitionUUID value="other">'),
+        (
+            "guest",
+            "<ClientNetworkAdapters/>",
+            "<ClientNetworkAdapters><link/></ClientNetworkAdapters>",
+        ),
+        ("guest", "/LogicalPartitionProfile/", "/LogicalPartitionProfile/bad"),
+        ("guest", "/ManagedSystem/", "/ManagedSystem/bad"),
+        ("profiles", "/ManagedSystem/", "/ManagedSystem/bad"),
+        ("member", "/LogicalPartition/", "/LogicalPartition/bad"),
+        ("profiles", ">default<", ">other<"),
+        ("profiles", ">17<", ">18<"),
+        ("member", "<SettingID>17</SettingID>", ""),
+        ("profiles", "</SettingID>", "</SettingID><SettingID>17</SettingID>"),
+        ("profiles", "MANAGEMENT_CONSOLE", "next"),
+        ("profiles", "</feed>", "<itemsPerPage>0</itemsPerPage></feed>"),
+        ("profiles", "</feed>", "<itemsPerPage>-1</itemsPerPage></feed>"),
+        ("profiles", "</feed>", "<startIndex>2</startIndex></feed>"),
+        ("profiles", "</feed>", "<totalResults>2</totalResults></feed>"),
+        ("profiles", "</feed>", '<link rel="next" href="/other"/></feed>'),
+        ("network", "</feed>", "<totalResults>1</totalResults></feed>"),
+        ("network", "</feed>", "<entry/></feed>"),
+        ("network", "</feed>", '<link rel="SELF" href="/other"/></feed>'),
+    ],
+)
+def test_control_xml(control, target, old, new):
+    path, xml = control.documents[target]
+    assert old in xml
+    control.documents[target] = (path, xml.replace(old, new))
+    control.check(1, target)
+
+
+@pytest.mark.parametrize(
+    "target,field",
+    [
+        ("guest", "<SystemName value='other'>{frame}</SystemName>"),
+        ("guest", "<SystemUUID>{vios}</SystemUUID>"),
+        ("profiles", "<PartitionUUID>{vios}</PartitionUUID>"),
+        ("member", "<PartitionID>8</PartitionID>"),
+        ("member", "<PartitionName>io</PartitionName>"),
+        (
+            "member",
+            '<AssociatedManagedSystem rel="related" href="/rest/api/uom/ManagedSystem/{vios}"/>',
+        ),
+    ],
+)
+def test_control_conflicting_parent(control, target, field):
+    path, xml = control.documents[target]
+    end = "</LogicalPartition>" if target == "guest" else "</LogicalPartitionProfile>"
+    extra = field.format(frame=control.frame, vios=control.vios)
+    control.documents[target] = (path, xml.replace(end, extra + end))
+    control.check(1, target)
+
+
+@pytest.mark.parametrize("target", ["profiles", "member"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "ProfileClientNetworkAdapter",
+        "ProfileTrunkAdapter",
+        "ProfileVirtualNICDedicated",
+        "ProfileVirtualNICShared",
+    ],
+)
+def test_control_saved_network(control, target, kind):
+    path, xml = control.documents[target]
+    saved = SAVED_NIC.replace("ProfileClientNetworkAdapter", kind)
+    control.documents[target] = (
+        path,
+        xml.replace("<ProfileName>", saved + "<ProfileName>"),
+    )
+    control.check(1, target)
+
+
+@pytest.mark.parametrize("read", [2, 3])
+@pytest.mark.parametrize("change", ["reordered", "missing", "duplicate"])
+def test_repeated_inventory(control, read, change):
+    uid = control.guest.replace("2-", "5-", 1)
+    control.native[1] += f"\n{uid},additional,10,aixlinux"
+    control.native[3] += "\nadditional,10,default"
+    sibling = captured_lpar_entry(uid, "additional")
+    guest = control.documents["list"][1].partition(">")[2].removesuffix("</feed>")
+
+    def feed(*entries):
+        count = f"<totalResults>{len(entries)}</totalResults>"
+        return f'<feed xmlns="{ATOM_NS}">{count}{"".join(entries)}</feed>'
+
+    replies = [feed(guest, sibling)] * 3
+    replies[read - 1] = {
+        "reordered": feed(sibling, guest),
+        "missing": feed(guest),
+        "duplicate": feed(guest, sibling, sibling),
+    }[change]
+    passed = change == "reordered"
+    control.check(
+        0 if passed else 1, inventories=replies, listing_count=3 if passed else read
+    )
+
+
+def test_control_empty_system_detail(control):
+    path, _ = control.documents["system"]
+    control.documents["system"] = (path, f'<feed xmlns="{ATOM_NS}"/>')
+    control.check(1, "system")
+
+
+def test_control_sparse_system(control):
+    control.system_state = "no connection"
+    control.check(1)
+
+
+def test_control_nonempty_network(control):
+    path, xml = control.documents["network"]
+    adapter = f"""<entry><id>{control.vios}</id><content>
+    <ClientNetworkAdapter xmlns="{UOM_NS}">
+    <MACAddress>001122334455</MACAddress><PortVLANID>42</PortVLANID>
+    <VirtualSlotNumber>4</VirtualSlotNumber><VirtualSwitchID>0</VirtualSwitchID>
+    </ClientNetworkAdapter></content></entry>"""
+    control.documents["network"] = (path, xml.replace("</feed>", adapter + "</feed>"))
+    control.check(1, "network")
+
+
+def test_control_missing_payload(control):
+    path, _ = control.documents["guest"]
+    control.documents["guest"] = (path, "")
+    control.check(1, "guest")
+
+
+@pytest.mark.parametrize("target", ["profiles", "member"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "",
+        "<ProfileType>FULL_SYSTEM_LPAR_PROFILE_TYPE</ProfileType>",
+        "<ProfileType>REG_LPAR_PROFILE_TYPE</ProfileType>" * 2,
+        "<ProfileType value='other'>REG_LPAR_PROFILE_TYPE</ProfileType>",
+    ],
+)
+def test_profile_identity(control, target, extra):
+    for key in ("profiles", "member"):
+        path, xml = control.documents[key]
+        field = (
+            extra
+            if key == target
+            else "<ProfileType>REG_LPAR_PROFILE_TYPE</ProfileType>"
+        )
+        control.documents[key] = (
+            path,
+            xml.replace("<ProfileName>", field + "<ProfileName>"),
+        )
+    control.check(1, target)
+
+
+@pytest.mark.parametrize("target", ["list", "guest", "profiles", "member"])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        f'<id xmlns="{ATOM_NS}">00000000-1111-4111-8111-111111111111</id>',
+        "<Extra><ProfileName>other</ProfileName></Extra>",
+        "<LogicalPartition><PartitionID>9</PartitionID></LogicalPartition>",
+        "<LogicalPartitionProfile><ProfileName>other</ProfileName></LogicalPartitionProfile>",
+        "<Extra><PartitionState>running</PartitionState></Extra>",
+    ],
+)
+def test_placement(control, target, conflict):
+    path, xml = control.documents[target]
+    marker = "<PartitionID>" if target in ("list", "guest") else "<ProfileName>"
+    assert marker in xml
+    control.documents[target] = path, xml.replace(marker, conflict + marker)
+    control.check(1, target)
+
+
+def test_captured_profile(control):
+    fixture = (
+        SCRIPT.parents[1]
+        / "tests/fixtures/partition_profile_contract/normalized-profile.xml"
+    )
+    body = fixture.read_text().replace(
+        "https://hmc.test:12443", f"https://{control.profile['host']}:443"
+    )
+    member = control.documents["member"][0]
+    for i, uid in enumerate((member.split("/")[-1], control.system, control.guest), 1):
+        body = body.replace(f"00000000-0000-4000-8000-{i:012d}", uid)
+    body = body.replace(">base<", ">default<")
+    feed = f'<feed xmlns="{ATOM_NS}">{body}</feed>'
+    control.documents["profiles"] = control.documents["profiles"][0], feed
+    control.documents["member"] = member, body
+    control.check(0)
