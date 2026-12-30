@@ -15,6 +15,49 @@ private records for that run. Never infer a clean system from missing results.
 The read-only capture procedure below collects examples for offline tests. It
 provides no release credit. Use a checkout prepared with `just setup`.
 
+## Standalone fleet inventory
+
+This read-only check covers `system.list` and `capacity.report` under #2630.
+It has no release credit. Stop if a previous recovery is unresolved.
+
+1. Use a stable, clean checkout prepared with `just setup`. Privately verify
+   the deployed full commit and its installed facade. Check the existing
+   named profile, exact DNS host or IPv4 address, explicit integer REST port,
+   credentials, CA or pin, verified SSH route and known hosts. Confirm that
+   any configured CA bundle is readable. The REST client loads it after the
+   native inventory. Keep TLS and SSH verification enabled and use finite
+   positive timeouts. Remove overrides
+   in any case including `GIT_*`, `HMC_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+   `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
+2. Obtain and privately record explicit approval for this commit, endpoint,
+   profile and entire fleet before connecting. Include session and discovery
+   reads, managed system summaries, details and possible name searches,
+   partition feeds and the native commands below. The flag acknowledges
+   prior authorization. Do not use CI or a `just` recipe.
+3. Require full visibility, a stable, nonempty operating fleet and unique
+   system names starting with an ASCII letter, digit or underscore. Subsequent
+   characters can also include dots, hyphens and internal spaces. Confirm
+   the native field support and units for this firmware. Run once.
+
+```sh
+uv run --no-sync python scripts/check_fleet_inventory.py \
+  --profile '<profile>' --hmc-host '<host>' --approve-fleet
+```
+
+Compare UUIDs, exact names and operating state against
+`lssyscfg -r sys -F uuid,name,state`. Expect detail with metadata for each
+member. Capacity must cover those systems and match `lshwres` at
+`--level sys` for each unique name. Compare configurable and currently
+available memory (MiB) and processor units. Partition counts are unverified.
+
+Expect two short commit results with `cleanup=not-needed`. No resource is
+changed. A lost logoff can leave a session until timeout. Exit 0 requires
+two passes. Exit 2 means local refusal, 1 a failed check and 130 interruption.
+A missing result, unavailable commit, failure, interruption or skipped
+operation requires private investigation. Stop and retain the evidence
+outside Git. Sequential reads cannot detect a change between samples that
+leaves no observable difference.
+
 ## Standalone volume-group inventory pilot
 
 This read-only pilot implements #2631 under #2630; it gives no release credit.
