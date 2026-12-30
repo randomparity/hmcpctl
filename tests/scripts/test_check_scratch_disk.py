@@ -222,10 +222,10 @@ class Lab:
 
     def write(self, request):
         self.writes.append(request)
-        if self.fault == "lost delete" and self.phase == 4:
+        if (self.fault, self.phase) in {("lost delete", 4), ("lost map", 2)}:
             raise httpx.ReadTimeout("private")
-        if self.fault == "lost map" and self.phase == 2:
-            raise httpx.ReadTimeout("private")
+        if (self.fault, self.phase) in {("partial detach", 3), ("partial delete", 4)}:
+            return httpx.Response(200, headers={"Link": '</more>; rel="next"'})
         if self.fault == "bad receipt" and self.phase == 3:
             return httpx.Response(200, text="<JobResponse>")
         if self.fault == "wrong receipt" and self.phase == 2:
@@ -392,6 +392,7 @@ def test_no_create(lab, fault):
         ("power drift", 1),
         ("switched disk", 3),
         ("bad receipt", 3),
+        ("partial detach", 3),
         ("wrong receipt", 2),
         ("size", 1),
         ("map backing", 1),
@@ -416,13 +417,14 @@ def test_refuse_drift(lab, fault, count):
     ("fault", "count", "code"),
     [
         ("lost delete", 4, 1),
+        ("partial delete", 4, 1),
         ("lost map", 2, 1),
         ("interrupt", 3, 130),
         ("unreadable after interrupt", 3, 130),
     ],
 )
 def test_inspect_once_without_replay(lab, fault, count, code):
-    cleanup = "unresolved-baseline" if fault == "lost delete" else "unresolved"
+    cleanup = "unresolved-baseline" if count == 4 else "unresolved"
     out = lab.run(fault, count, code=code, cleanup=cleanup)
     assert ("INTERRUPTED" if code == 130 else "FAIL") in out
     assert ("detail", count) in lab.reads

@@ -322,7 +322,10 @@ class CheckedClient(api.HMCClient):
         require(response.status_code in (200, 201))
         self.receipt = response
         if self.result.index >= 2:
-            # Removals can mask a malformed job as an empty receipt.
+            # The facade masks acknowledgement failures on removal.
+            kind = "VirtualIOServer" if self.result.index == 2 else "VolumeGroup"
+            receipt = storage.acknowledgement(self, response, kind)
+            require(receipt.job is None)
             self.removal_read = route
             if self.result.index == 2:
                 self.mappings = self.original[0]
