@@ -1,3 +1,4 @@
+from asyncio import create_task
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
@@ -6,6 +7,7 @@ from lifecycle_fixtures import LPAR, SYSTEM, client, fleet
 
 from hmcpctl import api
 from hmcpctl.config import HMCConfig
+from hmcpctl.operations.virtualization import pcie
 from hmcpctl.operations.virtualization.pcie import (
     InventorySelector,
     SriovLogicalPortCapabilityError,
@@ -750,3 +752,110 @@ async def test_port_removal_requires_state_of_the_selected_partition(
                 profile_name="prof",
                 system_name_or_uuid=SYSTEM,
             )
+
+
+_PORT = InventorySelector("1", "0", "3")
+_RECORD = "0:1:0:3:0:0:0:all::all:0:0:2.0:100.0:none:0::::"
+
+
+def _allow_assignment_readback(monkeypatch):
+    monkeypatch.setattr(
+        pcie,
+        "list_sriov_configured_logical_port_rows",
+        AsyncMock(side_effect=[[], [_effective_port()]]),
+    )
+
+
+async def _public_assign(hmc):
+    return await api.assign_sriov_logical_port(
+        hmc,
+        LPAR,
+        _PORT,
+        Decimal("2.0"),
+        profile_name="prof",
+        system_name_or_uuid=SYSTEM,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", ["running", "profile", "guest", "child"])
+async def test_guarded_assignment_refuses_disagreement(mock_hmc, monkeypatch, conflict):
+    fleet(mock_hmc, monkeypatch)
+    state = "Running" if conflict == "running" else "Not Activated"
+    _common(monkeypatch, mock_ownership=False, state=state, rmc="active")
+    write = _dynamic_mutation(monkeypatch)
+    guest = "other" if conflict == "guest" else "lpar"
+    expected = _RECORD if conflict == "profile" else "none"
+    approval = pcie._SriovWrite("frame", guest, "prof", _PORT, expected)
+    async with client() as hmc:
+        with (
+            pytest.raises(ValueError, match="SR-IOV"),
+            pcie._require_sriov_write(approval),
+        ):
+            if conflict == "child":
+                await create_task(_public_assign(hmc))
+            else:
+                await _public_assign(hmc)
+        write.assert_not_awaited()
+        _allow_assignment_readback(monkeypatch)
+        assert (await _public_assign(hmc)).changed
+        write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_guarded_assignment_noop(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False, configured=[_effective_port()])
+    write = _dynamic_mutation(monkeypatch)
+    approval = pcie._SriovWrite("frame", "lpar", "prof", _PORT, _RECORD)
+    async with client() as hmc:
+        with pcie._require_sriov_write(approval):
+            result = await _public_assign(hmc)
+    assert not result.changed
+    write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_guarded_assignment_matches(mock_hmc, monkeypatch):
+    fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False)
+    write = _dynamic_mutation(monkeypatch)
+    _allow_assignment_readback(monkeypatch)
+    approval = pcie._SriovWrite("frame", "lpar", "prof", _PORT, "none")
+    async with client() as hmc:
+        with pcie._require_sriov_write(approval):
+            assert (await _public_assign(hmc)).changed
+    write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [_RECORD.replace("2.0", "3.0"), _RECORD, "none"])
+async def test_guarded_removal_checks_saved_record(mock_hmc, monkeypatch, observed):
+    fleet(mock_hmc, monkeypatch)
+    _common(monkeypatch, mock_ownership=False)
+    write = AsyncMock(return_value="")
+    monkeypatch.setattr(pcie, "unassign_sriov_logical_port_profile", write)
+    monkeypatch.setattr(
+        pcie,
+        "read_sriov_profile_ports",
+        AsyncMock(
+            side_effect=[
+                {"name": "prof", "sriov_eth_logical_ports": ports}
+                for ports in (observed, "none")
+            ]
+        ),
+    )
+    approval = pcie._SriovWrite("frame", "lpar", "prof", _PORT, _RECORD)
+    async with client() as hmc:
+        with pcie._require_sriov_write(approval):
+            call = api.unassign_sriov_logical_port(
+                hmc, LPAR, _PORT, profile_name="prof", system_name_or_uuid=SYSTEM
+            )
+            if observed not in {_RECORD, "none"}:
+                with pytest.raises(ValueError, match="SR-IOV"):
+                    await call
+                write.assert_not_awaited()
+                return
+            result = await call
+    assert result.changed == (observed == _RECORD)
+    assert write.await_count == int(result.changed)
