@@ -681,6 +681,7 @@ class ControlClient(api.HMCClient):
     def entries(self, root, response, kind, path, *, receipt=False):
         origin = str(response.request.url)
         pairs = checked_entries(root, response, kind, path)
+        approved = set()
         if kind == "ManagementConsole":
             [(entry, node)] = pairs
             uid = _entry_key(entry)
@@ -691,8 +692,8 @@ class ControlClient(api.HMCClient):
                 for key in ("Version", "Release", "ServicePackName")
             )
             require(self.console is None or self.console == (uid, level))
+            approved.update(console_members(node, origin, uid))
             self.console = uid, level
-        approved = set()
         if root.tag == _ATOM + "feed":
             approved.update(self.atom_links(root, origin, {_path(path)}))
         for entry, node in pairs:
@@ -1188,6 +1189,23 @@ def related_member(link, origin, parent, kind):
     prefix, _, uid = path.rpartition("/")
     require(prefix == f"{parent}/{kind}")
     return resource_uuid_key(uid)
+
+
+def console_members(node, origin, uid):
+    group = optional_element(node, UOM_NS, "ManagedSystems")
+    if group is None:
+        return
+    net._attributes(group, net._METADATA)
+    require_element_content(group)
+    parent = f"{BASE}/ManagementConsole/{uid}"
+    seen = set()
+    for link in group:
+        require(link.tag == _UOM + "link")
+        require(_parts(observed(link.get("href"))).scheme == "https")
+        member = related_member(link, origin, parent, "ManagedSystem")
+        require(member not in seen)
+        seen.add(member)
+        yield link
 
 
 def control_links(node, origin, kind, uid):
