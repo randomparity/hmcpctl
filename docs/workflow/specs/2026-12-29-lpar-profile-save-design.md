@@ -102,6 +102,21 @@ suffix has no single meaning across resources. For example, system fixtures
 use both names and machine identifiers. The standalone check can therefore
 stop on valid but unsupported layouts. Keep this policy local to the script.
 
+Limit XML type attributes to exact unqualified `type` on direct Atom titles
+and entry content. For titles the envelope check accepts only text. For
+content the entry reader checks generic XML or PowerVM media matching the
+namespace and verifies a supplied kind against the enclosed resource. Do
+not rely on a prefix or parse a second type vocabulary. Stop even on matching
+type attributes elsewhere, including links, or on namespaced forms such as
+`xsi:type`. Keep HTTP Content-Type checks separate.
+
+Apply this rule to every original resource XML through restoration. Use the
+existing read and receipt guard for inventory, creation and attachment and the
+job inspection callback for submission, polls and verification. Retain separate
+checks for session setup and teardown, quick JSON, native rows, empty write
+acknowledgements and the final absence status. They supply no resource XML
+for this decision.
+
 Reuse the existing media, framing and XML helpers. Keep reporting booleans in
 their observed locations. Job progress may contain NLSMessage, MessageKey and
 UntranslatedMessage. These names do not declare an HMC Message field.
@@ -160,4 +175,6 @@ contradictory profile contents, unchanged controls sharing the guest MAC, lost
 replies, interruption and incomplete restoration. Alter job status, terminal
 return code, console version and profile evidence with nil declarations. Vary
 a single title while holding the body fixed. Check actual native row consumption,
-attachment and save separately when the native control disagrees.
+attachment and save separately when the native control disagrees. Change
+one type declaration in each original XML reply, including the final inventory.
+Check both supported typed positions and refuse alternate instance prefixes.
