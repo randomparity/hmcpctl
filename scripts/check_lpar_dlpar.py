@@ -217,6 +217,16 @@ def capacity(system, snap, growing):
     return region
 
 
+def uncertain_submission(error: BaseException) -> bool:
+    if isinstance(error, api.LparUpdateError):
+        return (
+            error.submission == "unknown"
+            and error.status_code is None
+            and isinstance(error.__cause__, api.HMCTransportError)
+        )
+    return isinstance(error, INTERRUPTS)
+
+
 class Check(api.HMCClient):
     """Keep observations aligned with the facade's own fresh write inputs."""
 
@@ -231,6 +241,12 @@ class Check(api.HMCClient):
         self.system: dict[str, Any]
         self.processor_row: dict[str, str]
         self.snapshot: current._ProcessorSnapshot
+        self._http.event_hooks["response"].append(self.observe_reply)
+
+    async def observe_reply(self, response):
+        # A broken response stream can hide a refusal from the facade.
+        if self.guard and response.request.method == "POST":
+            self.replied = True
 
     async def _system_summaries(self, *, require_complete: bool):
         rows = await super()._system_summaries(
@@ -302,8 +318,6 @@ class Check(api.HMCClient):
         response = await super()._request_with_uuid_path_arguments(
             method, path, **kwargs
         )
-        if method == "POST":
-            self.replied = True
         if self.guard and method == "GET" and "/LogicalPartition" in path:
             if path.endswith("/LogicalPartition"):
                 entries = observed_feed(
@@ -466,10 +480,8 @@ class Check(api.HMCClient):
                 target = replace(baseline, memory=baseline.memory + baseline.region)
             try:
                 await self.change(op, target)
-            except api.HMCTLSFingerprintError:
-                raise
-            except (Exception, *INTERRUPTS):
-                if self.sent and not self.replied:
+            except (api.LparUpdateError, *INTERRUPTS) as error:
+                if self.sent and not self.replied and uncertain_submission(error):
                     await self.restore(op, baseline, target)
                 raise
             await self.restore(op, baseline, target)

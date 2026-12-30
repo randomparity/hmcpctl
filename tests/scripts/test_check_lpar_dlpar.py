@@ -63,6 +63,8 @@ def guest(lab, kind):
         if lab.fault == "foreign" and kind == "advanced" and lab.authorizing
         else STAMP
     )
+    state = "not activated" if kind == "reply" and lab.fault == "stopped" else "running"
+    limit = 8 if kind == "reply" and lab.fault == "drift" and lab.current == BASE else 4
     profile = "other" if lab.fault == "profile" and kind == "reply" else "work"
     return entry(
         "LogicalPartition",
@@ -71,7 +73,7 @@ def guest(lab, kind):
 <Description ksv="V1_2_0">{owner}</Description>
 <PartitionName>{lab.guest}</PartitionName><PartitionID>{lab.number}</PartitionID>
 <AssociatedManagedSystem rel="related" href="{parent}"/>
-<PartitionState>running</PartitionState><PartitionType>AIX/Linux</PartitionType>
+<PartitionState>{state}</PartitionState><PartitionType>AIX/Linux</PartitionType>
 <ResourceMonitoringControlState>active</ResourceMonitoringControlState>
 <CurrentProfileSync>Disabled</CurrentProfileSync>
 <LastActivatedProfile>{profile}</LastActivatedProfile>
@@ -85,7 +87,7 @@ def guest(lab, kind):
 <CurrentProcessors>{cpu}</CurrentProcessors><CurrentMaximumProcessors>4</CurrentMaximumProcessors>
 </CurrentDedicatedProcessorConfiguration><DedicatedProcessorConfiguration>
 <MinimumProcessors>1</MinimumProcessors><DesiredProcessors>{desired}</DesiredProcessors>
-<MaximumProcessors>4</MaximumProcessors></DedicatedProcessorConfiguration>
+<MaximumProcessors>{limit}</MaximumProcessors></DedicatedProcessorConfiguration>
 </PartitionProcessorConfiguration><PartitionMemoryConfiguration>
 <SharedMemoryEnabled>false</SharedMemoryEnabled>
 <MinimumMemory>1024</MinimumMemory><CurrentMinimumMemory>1024</CurrentMinimumMemory>
@@ -94,6 +96,12 @@ def guest(lab, kind):
 <CurrentMaximumMemory>4096</CurrentMaximumMemory>
 </PartitionMemoryConfiguration>""",
     )
+
+
+class InterruptedBody(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"partial"
+        raise httpx.ReadError("private")
 
 
 def post(lab, request):
@@ -118,18 +126,13 @@ def post(lab, request):
         raise httpx.ReadError("private")
     if lab.fault != "cleanup" or target != BASE:
         lab.current = target
+    if lab.fault == "rejected":
+        return httpx.Response(412, stream=InterruptedBody())
     if lab.fault == "interrupt" and target == CPU:
         raise asyncio.CancelledError
     if (lab.fault, target) in {("lost", CPU), ("restore", BASE)}:
         raise httpx.ReadError("private")
-    reply = guest(lab, "reply")
-    if lab.fault == "stopped":
-        reply = reply.replace(
-            "<PartitionState>running", "<PartitionState>not activated"
-        )
-    if lab.fault == "drift" and target == BASE:
-        reply = reply.replace("<MaximumProcessors>4", "<MaximumProcessors>8")
-    return httpx.Response(200, text=reply)
+    return httpx.Response(200, text=guest(lab, "reply"))
 
 
 def read(lab, request):
@@ -137,6 +140,8 @@ def read(lab, request):
     if path.endswith("/quick/All"):
         early = lab.fault == "summary" and lab.selected
         late = lab.fault == "late_summary" and lab.authorizing and len(lab.writes) == 2
+        if lab.fault == "final_summary" and lab.authorizing and len(lab.writes) == 2:
+            lab.fault = "late_summary"
         name = "changed" if early or late else lab.name
         return httpx.Response(
             200, json=[{"UUID": lab.system, "SystemName": name, "State": "operating"}]
@@ -153,6 +158,8 @@ def read(lab, request):
         text = feed(guest(lab, "feed"))
     elif path == lab.path:
         text = guest(lab, "advanced" if request.url.query else "detail")
+        if lab.fault == "before_memory" and len(lab.writes) == 2:
+            lab.fault = "changed_saved"
     else:
         raise AssertionError(path)
     return httpx.Response(200, text=text, headers={"ETag": "version"})
@@ -174,6 +181,8 @@ def native(lab, command):
             return ""
         saved_cpu = 4 if fault == "saved" and lab.current == CPU else 1
         saved_mem = 2304 if fault == "saved_mem" and lab.current == MEM else 1024
+        if fault == "changed_saved":
+            saved_mem = 1536
         return f"{pair},work,{saved_cpu},{saved_mem}"
     if command.endswith("-F description"):
         lab.authorizing = True
@@ -368,6 +377,9 @@ def test_both(lab):
                 "stopped",
             )
         ),
+        ("rejected", 1, [CPU], STOP, SKIP),
+        ("before_memory", 1, [CPU, BASE], PASS, FAIL),
+        ("final_summary", 1, [CPU, BASE], PASS, FAIL),
         ("cleanup", 1, [CPU, BASE], STOP, SKIP),
         ("unreadable", 1, [CPU, BASE], STOP, SKIP),
         ("drift", 1, [CPU, BASE], "FAIL restored", SKIP),
