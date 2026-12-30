@@ -1534,6 +1534,10 @@ def conflicting_observations(router, lab, fault):
         router.get(profiles_path).mock(
             side_effect=[httpx.Response(200, text=item) for item in (early, data)]
         )
+    console_route(router, lab, fault)
+
+
+def console_route(router, lab, fault):
     route, body = lab.documents["console"]
 
     def console(request):
@@ -1544,6 +1548,14 @@ def conflicting_observations(router, lab, fault):
             level = body.replace(lab.vios, lab.system)
         if fault == "version drift" and lab.save.called:
             level = changed(body, ">1060<", ">1061<")
+        if fault == "wrong parent" and lab.attach.called:
+            level = changed(
+                body, f"{lab.vios}/ManagedSystem", f"{lab.system}/ManagedSystem"
+            )
+        if fault == "captured" and lab.save.called:
+            level = changed(body, SECOND_MEMBER, MIXED)
+        if fault == "duplicate member" and lab.save.called:
+            level = changed(body, SECOND_MEMBER, FIRST_MEMBER.upper())
         return httpx.Response(200, text=level, request=request)
 
     router.get(route).mock(side_effect=console)
@@ -1864,9 +1876,81 @@ def captured_save(cycle):
     return reply.replace(LPAR, cycle.guest)
 
 
+@pytest.mark.parametrize("members", [True, False])
+def test_console_capture(control, members):
+    record = live_fixture("rest-management-console")
+    body = record["body"]
+    if not members:
+        before, _, rest = body.partition("<ManagedSystems ")
+        body = before + rest.partition("</ManagedSystems>")[2]
+    config = api.HMCConfig.from_mapping(dict(control.profile, host="hmc.test"))
+    args = control.script.arguments(control.argv)
+
+    async def read():
+        async with control.script.ControlClient(
+            config, args, STAMP, control.script.Result()
+        ) as client:
+            assert await client.get_console_info()
+            await control.script._api_profiles._version(client)
+
+    with respx.mock(base_url="https://hmc.test:443") as router:
+        mock_session(router)
+        router.get(record["path"]).respond(
+            record["status"],
+            text=body,
+            headers={"Content-Type": record["content_type"]},
+        )
+        asyncio.run(read())
+        assert_no_mutating_requests(router)
+
+
+FIRST_MEMBER = "00000055-abcd-4ef0-8abc-000000000055"
+SECOND_MEMBER = "00000056-abcd-4ef0-8abc-000000000056"
+
+
+def membership(cycle, old="", new=""):
+    record = live_fixture("rest-management-console")
+    body = record["body"]
+    if old:
+        body = changed(body, old, new)
+    body = body.replace("hmc.test", cycle.profile["host"])
+    body = body.replace("00000002-abcd-4ef0-8abc-000000000002", cycle.vios)
+    cycle.documents["console"] = record["path"], body
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        (FIRST_MEMBER, "invalid"),
+        ('<link href="https://hmc.test:443', '<link href="'),
+        ('<link href="https://hmc.test:443', '<link href="https://other.test:443'),
+        ("/ManagedSystem/", "/VirtualSwitch/"),
+        ('rel="related"', 'rel="self"'),
+        ("<ManagedSystems ", "<ManagedSystems/><ManagedSystems "),
+        ("</ManagedSystems>", "<other/></ManagedSystems>"),
+        ("<ManagedSystems ", "<ManagedSystems xmlns='other' "),
+    ],
+)
+def test_invalid_membership(cycle, old, new):
+    membership(cycle, old, new)
+    assert cycle.cycle() == (1, report("FAIL", "SKIP", "not-needed"), (0, 0, 0))
+
+
+@pytest.mark.parametrize("fault", ["wrong parent", "duplicate member"])
+def test_membership_after_attachment(cycle, fault):
+    membership(cycle)
+    assert cycle.cycle(fault) == (
+        1,
+        report("PASS", "SKIP", "required", attach="PASS", save="FAIL"),
+        (1, 1, 0),
+    )
+    assert cycle.save.call_count == int(fault == "duplicate member")
+
+
 def test_captured_save(cycle):
     host = cycle.profile["host"].lower()
     cycle.profile["host"] = cycle.argv[cycle.argv.index("--hmc-host") + 1] = host
+    membership(cycle)
     assert cycle.cycle("captured") == (0, report("PASS", "PASS", "restored"), (1, 1, 1))
 
 

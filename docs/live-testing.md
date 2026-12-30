@@ -252,9 +252,11 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
 - Before the baseline, read the management console UUID and version. Require
   agreement on the two later version reads. The console entry UUID and its
   supplied AtomID must agree. The feed ID identifies the collection. Expect one
-  direct VersionInfo with Version, Release and ServicePackName. The captured
-  console response includes ManagedSystems links that still stop this
-  procedure (see #2665). Check each resource link in its
+  direct VersionInfo with Version, Release and ServicePackName. The optional
+  ManagedSystems group must be a direct child of the console. Its direct
+  links must be related, use the approved HTTPS origin and point through
+  this console to distinct ManagedSystem UUIDs. Check each reply independently.
+  Continue to verify the approved system separately. Check each resource link in its
   original position. Match Atom SELF to the requested feed or identified
   member and console links to this console or its collection. Match explicit
   parent paths to the approved system and guest. Check referenced partitions
