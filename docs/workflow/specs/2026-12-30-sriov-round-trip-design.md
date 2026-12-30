@@ -4,10 +4,11 @@
 
 [Operators](../../../PROJECT_GOAL.md) need to verify which hardware changed
 and what cleanup restored. For #2637 under #2630, exercise the four SR-IOV
-facade operations together in one standalone script. Use the [ADR 0056](../../adr/0056-evidence-bounded-sriov-logical-port-assignment.md)
+facade operations together in one standalone script. Use the
+[ADR 0056](../../adr/0056-evidence-bounded-sriov-logical-port-assignment.md)
 mutation environment with a working REST create and SaveCurrentConfig.
-Fresh save must persist the Ethernet port in the named profile. This is
-a lab requirement to check on each run, not an established firmware guarantee.
+Require the fresh save to persist the Ethernet port in the named profile.
+Check that lab prerequisite on each run. Firmware behavior remains unverified.
 
 ## Global Constraints
 
@@ -27,7 +28,9 @@ Preserve UUID spelling on the wire. Keep hardware out of CI and just.
    state, stamp with unique caller, and empty default profile across reads.
    Refuse a reused name or identity. Recheck the port before assigning.
    Retain the other configured ports on the adapter as controls. Refuse
-   sibling ownership or capacity changes, including an extra attachment.
+   an extra attachment or a change to sibling ownership, assigned percentage
+   or maximum percentage. Apply one comparison keyed by logical port ID to
+   the facade and the independently read rows, then compare with baseline.
 3. Require a changed dynamic assignment, the same empty profile, and the exact
    effective parent, owner and capacity. Save once under a fresh name, wait
    on the original job and verify it. Save verification compares ordinary
@@ -44,7 +47,8 @@ Preserve UUID spelling on the wire. Keep hardware out of CI and just.
    cleanup. A failure or interruption stops further mutations. After an
    uncertain write take bounded readback, never replay. Only proven final
    restoration can clear cleanup, even after a lost delete reply. A lost
-   reply still fails the run. Preserve interruption status on readback failure. Stop for approved private recovery otherwise.
+   reply still fails the run. Preserve interruption status on readback failure.
+   Stop for approved private recovery otherwise.
 
 ## Evidence boundaries
 
