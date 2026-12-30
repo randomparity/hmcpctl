@@ -302,6 +302,12 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   Other positions, including links, and namespaced declarations such as
   `xsi:type` stop the script. These restrictions can stop otherwise
   valid replies. Follow the same cleanup procedure on uncertainty.
+  Require a single job in the supported Web or UOM format. Stop on
+  unfamiliar fields, conflicting timing, misplaced metadata or a guest
+  name or number inside the job. The save identifies the guest by UUID.
+  Stop on job evidence in any other resource reply through restoration.
+  This includes standalone Status and GroupName fields, even where a
+  different operation might use them for storage or SR-IOV.
   Accept Atom job links only directly on the feed
   or entry. Check each original SELF path and the route the client will
   request against the job ID. Only a rotating UUID can extend that path.

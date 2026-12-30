@@ -13,6 +13,7 @@ import shlex
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Never, TypeVar
 
@@ -66,8 +67,10 @@ from hmcpctl.operations.lpar.ownership import (  # noqa: E402
     parse_lpar_ownership_owner,
 )
 from hmcpctl.operations.lpar.profiles.core import (  # noqa: E402
+    _check_save_progress,
     _check_save_request_url,
     _prior_result_parameters,
+    _save_fields,
 )
 from hmcpctl.ssh.description_validation import validate_lpar_description  # noqa: E402
 from hmcpctl.ssh.install import validate_hmc_name  # noqa: E402
@@ -293,6 +296,7 @@ class ControlClient(api.HMCClient):
         self.saved = False
         self.submission: api.ProfileSaveResult | None = None
         self.job_stage = -1
+        self.job_times: dict[str, int] = {}
         self.fresh_identity = None
         self.console = None
         self.references: set[tuple[str, str]] = set()
@@ -536,17 +540,41 @@ class ControlClient(api.HMCClient):
             if submitted
             else observed(self.submission)
         )
+        check_job_shape(entry, node, ns)
         _api_profiles._check_binding(self, expected, entry, node)
         status = scalar(node, "Status", ns)
         stage = ("NOT_STARTED", "RUNNING", "COMPLETED_OK").index(status)
         require(stage >= self.job_stage)
         self.job_stage = stage
+        self.check_job_times(node, ns, status)
         results = _prior_result_parameters(optional_element(node, ns, "Results"), ns)
         for item in results:
             if scalar(item, "ParameterName", ns) == "result":
                 require(not scalar(item, "ParameterValue", ns))
         if status == "COMPLETED_OK":
             self.completed_job(node, ns, results)
+        else:
+            require(not results)
+
+    def check_job_times(self, node, ns, status):
+        for field in ("TimeStarted", "TimeCompleted"):
+            if optional_element(node, ns, field) is None:
+                continue
+            value = observed(scalar(node, field, ns))
+            require(value.isascii() and value.isdecimal())
+            instant = int(value)
+            expected = (
+                status != "NOT_STARTED"
+                if field == "TimeStarted"
+                else status == "COMPLETED_OK"
+            )
+            require(bool(instant) == expected)
+            if instant:
+                require(self.job_times.setdefault(field, instant) == instant)
+        if "TimeCompleted" in self.job_times:
+            require(
+                self.job_times["TimeCompleted"] >= self.job_times.get("TimeStarted", 0)
+            )
 
     def completed_job(self, node, ns, results):
         require(results)
@@ -1146,7 +1174,8 @@ def declared_profile_name(entry, node):
 def check_atom_declaration(item, parent, resource):
     kind = localname(resource)
     if item.tag == _ATOM + "category":
-        require(item.get("term") == kind)
+        require(item.get("term") == item.get("label", kind) == kind)
+        require_element_content(item)
         scheme = item.get("scheme")
         require(scheme is None or resource == f"{{{scheme}}}{kind}")
     # A profile entry's title needs its paired ProfileName from check_inventory.
@@ -1169,14 +1198,52 @@ def check_attributes(item, direct):
             )
 
 
+JOB_ECHO = {"RequestedOperation", "JobParameters"}
+JOB_FIELDS = JOB_ECHO | {
+    "JobID",
+    "Status",
+    "TargetUuid",
+    "TargetUUID",
+    "RequestURL",
+    "JobRequestInstance",
+    "Results",
+    "Progress",
+    "TimeStarted",
+    "TimeCompleted",
+}
+# Volume groups and SR-IOV status records are outside this procedure.
+JOB_ONLY = {field.casefold() for field in JOB_FIELDS} | {
+    "operationname",
+    "groupname",
+    "parametername",
+    "parametervalue",
+    "partitionprofilename",
+    "returncode",
+    "result",
+    "detailedstatus",
+    "completedtasks",
+    "linearprogress",
+    "nlsmessage",
+    "untranslatedmessage",
+    "messagekey",
+}
+
+
+def job_claim(key):
+    name = localname(key).casefold()
+    return name.startswith("job") or name in JOB_ONLY
+
+
 def check_declarations(root, resource):
     direct = {child: parent for parent in envelopes(root) for child in parent}
     job = resource in _JOB_TAGS
     options = set()
     for item in root.iter():
-        if not job and item.tag in REPORTING_OPTIONS:
-            allowed = REPORTING_OPTIONS[item.tag]
-            options.update(child for child in item if child.tag in allowed)
+        if not job:
+            require(not any(job_claim(key) for key in (item.tag, *item.attrib)))
+            allowed = REPORTING_OPTIONS.get(item.tag, ())
+            if allowed:
+                options.update(child for child in item if child.tag in allowed)
         if item.tag in ATOM_DECLARATIONS:
             require(item in direct)
             check_atom_declaration(item, direct[item], resource)
@@ -1194,45 +1261,86 @@ def clean_job(root):
     kind = localname(job.tag)
     for source in envelopes(root):
         net._envelope(source, kind, 1 if source.tag == _ATOM + "feed" else None)
-    inside = set(job.iter())
-    fields = {
-        "JobID",
-        "Status",
-        "TargetUuid",
-        "TargetUUID",
-        "RequestURL",
-        "RequestedOperation",
-        "OperationName",
-        "GroupName",
-        "JobParameter",
-        "ParameterName",
-        "ParameterValue",
-        "Results",
-        "SystemUUID",
-        "PartitionUUID",
-        "ManagedSystemUUID",
-        "JobParameters",
-        "JobRequestInstance",
-    }
-    reserved = {name.casefold() for name in fields}
-    # Result and profile claims belong in named JobParameter pairs.
-    reserved.update(
-        {
-            "result",
-            "returncode",
-            "detailedstatus",
-            "partitionprofilename",
-            "profilename",
-        }
-    )
-    for item in root.iter():
-        require(all(localname(key).casefold() not in reserved for key in item.attrib))
-        field = localname(item.tag)
-        if field.casefold() in reserved:
-            require(field in fields and item in inside)
-    require(sum(localname(c.tag) == "JobID" for c in inside) == 1)
-    require(sum(localname(c.tag) == "Status" for c in inside) == 1)
+        for child in source:
+            require(
+                localname(child.tag)
+                in {
+                    "entry",
+                    "id",
+                    "title",
+                    "category",
+                    "link",
+                    "published",
+                    "updated",
+                    "author",
+                    "content",
+                    "totalResults",
+                    "startIndex",
+                    "itemsPerPage",
+                }
+            )
     return job
+
+
+def check_job_shape(entry, job, ns):
+    prefix = "{" + ns + "}"
+    for item in job.iter():
+        require(item.tag.startswith(prefix))
+        if item.tag != prefix + "RequestURL":
+            net._attributes(item, {"kb", "kxe", "ksv", "schemaVersion"})
+    net._unique_children(job)
+    fields = {localname(item.tag): item for item in job}
+    require({"JobID", "Status"} <= fields.keys())
+    require(
+        fields.keys()
+        <= JOB_FIELDS | {"SystemUUID", "ManagedSystemUUID", "PartitionUUID", "Metadata"}
+    )
+    if "Metadata" in fields:
+        check_job_metadata(entry, fields["Metadata"], ns)
+    if "Results" in fields:
+        require_element_content(fields["Results"])
+    if "Progress" in fields:
+        check_progress(fields["Progress"], ns)
+    check_echo(fields)
+
+
+def check_job_metadata(entry, metadata, ns):
+    [atom] = metadata
+    require_element_content(metadata)
+    require(atom.tag == f"{{{ns}}}Atom")
+    net._unique_children(atom)
+    for field in atom:
+        net._leaf(field, net._METADATA)
+        if localname(field.tag) == "AtomID":
+            require(resource_uuid_key(field.text) == _entry_key(observed(entry)))
+        else:
+            require(
+                localname(field.tag) == "AtomCreated" and observed(field.text).strip()
+            )
+
+
+def check_progress(progress, ns):
+    if optional_element(progress, ns, "CompletedTasks") is None:
+        _save_fields(progress)
+        return
+    _check_save_progress(progress)
+    # The shared check only tests metadata multiplicity for Web jobs.
+    optional_element(progress, ns, "CompletedTasks/Metadata")
+    value = observed(scalar(progress, "LinearProgress", ns))
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) and Decimal(value) <= 100)
+
+
+def check_echo(fields):
+    if "JobRequestInstance" in fields:
+        require(not JOB_ECHO.intersection(fields))
+        fields = _save_fields(fields["JobRequestInstance"], *JOB_ECHO)
+    if "RequestedOperation" in fields:
+        _save_fields(fields["RequestedOperation"], "OperationName", "GroupName")
+    if "JobParameters" in fields:
+        parameter = _save_fields(fields["JobParameters"], "JobParameter")[
+            "JobParameter"
+        ]
+        _save_fields(parameter, "ParameterName", "ParameterValue")
 
 
 SYSTEM = {

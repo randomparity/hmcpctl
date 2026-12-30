@@ -23,7 +23,7 @@ from conftest import (
     live_fixture,
     mock_system_summaries,
 )
-from lifecycle_fixtures import JOB, JOB_URL, entry, feed
+from lifecycle_fixtures import JOB, JOB_URL, LPAR, OTHER, entry, feed
 from resource_uuid_cases import INVALID_UUIDS, MIXED
 
 from hmcpctl import api
@@ -1308,7 +1308,8 @@ VERSION = """<VersionInfo><Version>10</Version><Release>3</Release>
 
 
 def job_reply(lab):
-    echo = f"""<RequestURL href="LogicalPartition/{lab.guest}/do/SaveCurrentConfig"/>
+    echo = f"""<TimeStarted>100</TimeStarted><TimeCompleted>101</TimeCompleted>
+<RequestURL href="LogicalPartition/{lab.guest}/do/SaveCurrentConfig"/>
 <TargetUuid>{lab.guest}</TargetUuid>
 <JobRequestInstance><RequestedOperation><OperationName>SaveCurrentConfig</OperationName>
 <GroupName>LogicalPartition</GroupName></RequestedOperation><JobParameters><JobParameter>
@@ -1869,7 +1870,10 @@ def check_stop(actual, expected, order, index, field):
     if (
         order[index] in {"system", "io"}
         and isinstance(field, tuple)
-        and field[0] in {"<content", "</feed>", "<ManagedSystem ", "<VirtualIOServer "}
+        and (
+            field[0] in {"<content", "</feed>", "<ManagedSystem ", "<VirtualIOServer "}
+            or field[1].startswith("<JobResponse ")
+        )
     ):
         assert actual == expected[: index + 1] + expected[-1:]
     if order[index] in {
@@ -2148,6 +2152,26 @@ def test_saved_feed_category(cycle, monkeypatch, index, scheme, kind):
     )
 
 
+@pytest.mark.parametrize(
+    "index,on_feed",
+    [(i, False) for i in SAVED_READS] + [(i, True) for i in positions("profiles")[-2:]],
+)
+@pytest.mark.parametrize("label", ["LogicalPartitionProfile", "HttpErrorResponse"])
+def test_profile_category_label(cycle, monkeypatch, index, on_feed, label):
+    marker = "</feed>"
+    if not on_feed:
+        uid = saved_uuid(cycle.documents["member"][0].rsplit("/", 1)[1])
+        marker = f"<id>{uid}</id>"
+    category = f'<category term="LogicalPartitionProfile" label="{label}"/>'
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, category + marker),
+        valid=label == "LogicalPartitionProfile",
+    )
+
+
 @pytest.mark.parametrize("index", SAVE_REPLIES + SAVED_READS)
 @pytest.mark.parametrize("diagnostic", ["ReasonCode", "Message"])
 @pytest.mark.parametrize("attribute", [True, False])
@@ -2161,19 +2185,64 @@ def test_diagnostic(cycle, monkeypatch, index, diagnostic, attribute):
     exercise(cycle, monkeypatch, index=index, field=(marker, field))
 
 
+@pytest.mark.parametrize("index", SAVE_REPLIES[:2])
+def test_premature_results(cycle, monkeypatch, index):
+    result = job_reply(cycle).split("<Results>")[1].split("</Results>")[0]
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=("<JobID>", f"<Results>{result}</Results><JobID>"),
+    )
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES[:2])
+def test_running_metadata(cycle, monkeypatch, index):
+    fields = (
+        "<TimeStarted>100</TimeStarted><TimeCompleted>0</TimeCompleted>"
+        '<Progress kxe="false" kb="ROO" schemaVersion="V1_0">'
+        "<Metadata><Atom/></Metadata></Progress>"
+    )
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=("<JobID>", fields + "<JobID>"),
+        valid=True,
+    )
+
+
+@pytest.mark.parametrize("start,end", [(100, 101), (99, 101), (100, 102), (100, 98)])
+def test_job_times(cycle, monkeypatch, start, end):
+    initial = "<TimeStarted>100</TimeStarted><TimeCompleted>101</TimeCompleted>"
+    changed_times = (
+        f"<TimeStarted>{start}</TimeStarted><TimeCompleted>{end}</TimeCompleted>"
+    )
+    exercise(
+        cycle,
+        monkeypatch,
+        index=SAVE_REPLIES[-1],
+        field=(initial, changed_times),
+        valid=initial == changed_times,
+    )
+
+
 @pytest.mark.parametrize("index", SAVE_REPLIES)
-def test_job_progress(cycle, monkeypatch, index):
+@pytest.mark.parametrize(
+    "amount", ["1.0", "50", "100.0", "101", "100.0000000000000001"]
+)
+def test_job_progress(cycle, monkeypatch, index, amount):
     progress = (
         "<Progress><CompletedTasks><NLSMessage>"
         "<UntranslatedMessage>Saving</UntranslatedMessage><MessageKey>task</MessageKey>"
-        "</NLSMessage></CompletedTasks><LinearProgress>50</LinearProgress></Progress>"
+        f"</NLSMessage></CompletedTasks><LinearProgress>{amount}</LinearProgress></Progress>"
     )
     exercise(
         cycle,
         monkeypatch,
         index=index,
         field=("<JobID>", progress + "<JobID>"),
-        valid=True,
+        valid=amount in {"1.0", "50", "100.0"},
     )
 
 
@@ -2265,6 +2334,30 @@ def test_web_job(cycle, monkeypatch, index, declaration):
             "<content>",
             ('<other><link rel="SELF" href="/rest/api/uom/jobs/J2"/></other><content>'),
         ),
+        (
+            "<JobID>",
+            "<PartitionName>io</PartitionName><PartitionID>9</PartitionID><JobID>",
+        ),
+        ("<JobID>", "<PartitionName>io</PartitionName><JobID>"),
+        ("<JobID>", "<PartitionID>9</PartitionID><JobID>"),
+        ("<JobID>", "<SystemName>other</SystemName><JobID>"),
+        ("<JobID>", "<JobID PartitionName='io'>"),
+        ("<JobID>", f'<Progress xmlns="{WEB_NS}"/><JobID>'),
+        ("<JobID>", "<Progress><PartitionID>9</PartitionID></Progress><JobID>"),
+        ("<JobID>", "<Progress/><Progress/><JobID>"),
+        ("<JobID>", "<TimeStarted>invalid</TimeStarted><JobID>"),
+        (
+            "<JobID>",
+            "<TimeStarted>2</TimeStarted><TimeCompleted>1</TimeCompleted><JobID>",
+        ),
+        ("<JobID>", "failed<JobID>"),
+        ("<Atom>", "<Atom><PartitionID>9</PartitionID>"),
+        (f"<AtomID>{OTHER}", f"<AtomID>{LPAR}"),
+        (
+            "<content>",
+            "<category term='JobResponse' label='HttpErrorResponse'/><content>",
+        ),
+        ("<content>", "<summary>failed</summary><content>"),
         ("<JobID>", "<PartitionUUID>wrong</PartitionUUID><JobID>"),
         ("<JobID>", "<ManagedSystemUUID>wrong</ManagedSystemUUID><JobID>"),
         ("<JobID>", "<JobID errorData='failure'>"),
@@ -2297,6 +2390,14 @@ def test_job_declarations(cycle, monkeypatch, index):
     "old,new",
     [
         ("COMPLETED_OK", "COMPLETED_WITH_ERROR"),
+        (
+            "</JobRequestInstance>",
+            "<PartitionName>io</PartitionName></JobRequestInstance>",
+        ),
+        ("<Results>", "<Results>failed"),
+        ("<TimeCompleted>101", "<TimeCompleted>99"),
+        ("<OperationName>", "<Other/><OperationName>"),
+        ("<ParameterName>", "<PartitionID>9</PartitionID><ParameterName>"),
         (
             "<ParameterName>result</ParameterName><ParameterValue>",
             "<ParameterName>result</ParameterName><ParameterValue>failed",
@@ -2970,6 +3071,36 @@ def resource_marker(index):
     return f"<{kind} "
 
 
+@pytest.mark.parametrize(
+    "index,lost", list(replies(VIOS_ONLY, XML_REPLIES - {"job", "save"}))
+)
+def test_misplaced_job(cycle, monkeypatch, index, lost):
+    failed = (
+        f'<JobResponse xmlns="{WEB_NS}"><JobID>J1</JobID>'
+        "<Status>COMPLETED_WITH_ERROR</Status></JobResponse>"
+    )
+    marker = f"</{resource_marker(index)[1:-1]}>"
+    if index in SAVED_READS:
+        marker = "<SettingID>18"
+    exercise(
+        cycle, monkeypatch, index=index, lost=lost, field=(marker, failed + marker)
+    )
+
+
+@pytest.mark.parametrize("index", SAVED_READS)
+@pytest.mark.parametrize(
+    "field",
+    [
+        ("<SettingID>18", "<JobID>J2</JobID><SettingID>18"),
+        ("<SettingID>18", "<Status>COMPLETED_WITH_ERROR</Status><SettingID>18"),
+        ("<SettingID>18", "<returnCode>1</returnCode><SettingID>18"),
+        ("<SettingID>18", "<SettingID xmlns:a='other' a:JobId='J2'>18"),
+    ],
+)
+def test_job_claim_in_profile(cycle, monkeypatch, index, field):
+    exercise(cycle, monkeypatch, index=index, field=field)
+
+
 @pytest.mark.parametrize("index,lost", list(replies(VIOS_ONLY, XML_REPLIES)))
 def test_instance_type(cycle, monkeypatch, index, lost):
     prefix = "instance" if lost or index == SAVE_REPLIES[-1] else "xsi"
@@ -3103,14 +3234,30 @@ def test_system_links(cycle, monkeypatch, index, shape):
     )
 
 
-@pytest.mark.parametrize("index", SAVE_REPLIES)
-def test_rotating_job_links(cycle, monkeypatch, index):
+def captured_save(cycle):
     host = cycle.profile["host"].lower()
     cycle.profile["host"] = cycle.argv[cycle.argv.index("--hmc-host") + 1] = host
     sample = SCRIPT.parents[1] / "tests/fixtures/live/save-current-fresh.xml"
     reply = sample.read_text().replace(
         "https://hmc.test:443", f"https://{cycle.profile['host']}:443"
     )
+    return reply.replace(LPAR, cycle.guest)
+
+
+@pytest.mark.parametrize("index", positions("job")[1:])
+def test_captured_save(cycle, monkeypatch, index):
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(job_reply(cycle), captured_save(cycle)),
+        valid=True,
+    )
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+def test_rotating_job_links(cycle, monkeypatch, index):
+    reply = captured_save(cycle)
     start = reply.index('<link rel="SELF"')
     end = reply.index("<author>")
     marker = f'<link rel="SELF" href="{JOB_URL}"/>'
