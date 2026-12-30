@@ -22,6 +22,7 @@ from hmcpctl.documents.partition_profile import N, ProfilePatch, compare_profile
 from hmcpctl.errors import HMCError, HMCTLSFingerprintError
 from hmcpctl.operations.lpar.profiles.core import (
     ProfileOverwrite,
+    _job_identity,
     delete_partition_profile,
     list_partition_profiles,
     profile_overwrite,
@@ -1242,6 +1243,37 @@ async def test_profile_mutation_tls_failure_retains_execution_and_stops(
     assert writes == ["POST" if action == "update" else "DELETE"]
     assert stopped_calls is not None and len(state.hmc.mock_calls) == stopped_calls
     state.hmc.submit_job.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://hmc.test:443/rest/api/uom/jobs/J1",
+        "https://HMC.test/rest/api/uom/jobs/J1",
+        "/rest/api/uom/jobs/J1",
+    ],
+)
+def test_profile_job_host_matches_dns_case(service, link):
+    service.hmc.config.host = "Hmc.TEST"
+    entry = {"Resource": {"JobID": "J1"}, "link": link}
+    assert _job_identity(service.hmc, entry, "J1") == "J1"
+
+
+@pytest.mark.parametrize(
+    "host,link",
+    [
+        ("Hmc.TEST", "https://other.test/rest/api/uom/jobs/J1"),
+        ("Hmc.TEST", "http://hmc.test/rest/api/uom/jobs/J1"),
+        ("Hmc.TEST", "https://hmc.test:12443/rest/api/uom/jobs/J1"),
+        ("Hmc.TEST", "https://hmc.test/rest/api/uom/jobs/j1"),
+        ("fe80::1%enA", "https://[fe80::1%ena]/rest/api/uom/jobs/J1"),
+    ],
+)
+def test_profile_job_host_rejects_other_endpoint_or_job(service, host, link):
+    service.hmc.config.host = host
+    entry = {"Resource": {"JobID": "J1"}, "link": link}
+    with pytest.raises(ValueError, match="profile job polling link"):
+        _job_identity(service.hmc, entry, "J1")
 
 
 async def fresh_save(service):

@@ -37,6 +37,7 @@ from resource_uuid_cases import MIXED
 
 from hmcpctl import _api_profile_evidence as evidence
 from hmcpctl import _api_profiles as profiles
+from hmcpctl import api
 from hmcpctl.errors import TLS_IDENTITY_FAILURE, HMCTLSFingerprintError
 
 pytestmark = pytest.mark.asyncio
@@ -130,7 +131,7 @@ def saved(router, processor=PROCESSORS, io=IO):
 
 
 async def save(hmc, phase="submit", job=None, window=True):
-    return await profiles.save_current_partition_profile(
+    return await api.save_current_partition_profile(
         hmc,
         LPAR,
         "saved",
@@ -322,11 +323,44 @@ async def test_independent_matching_profile(mock_hmc, monkeypatch, processor, op
 
 
 @pytest.mark.parametrize(
+    "host,origin",
+    [
+        ("Hmc.TEST", "https://hMC.test:443"),
+        ("HMC.TEST", "https://hmc.test"),
+        ("hmc.test", "https://hmc.test:443"),
+        ("Hmc.TEST", ""),
+    ],
+)
+async def test_profile_job_host_preserves_handle(mock_hmc, monkeypatch, host, origin):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    href = origin + JOB_URL + "/" + OTHER
+    mock_hmc.get(JOB_URL).respond(200, text=DONE.replace(JOB_URL, href))
+    config = api.HMCConfig.from_mapping(
+        {
+            "host": host,
+            "agent_id": "agent",
+            "user": "test",
+            "password": "test",  # pragma: allowlist secret -- mocked HMC
+            "verify_ssl": True,
+        }
+    )
+    async with api.HMCClient(config) as hmc:
+        result = await save(hmc, "verify", api.JobHandle("J1", href))
+    assert result.execution == "completed" and result.verification == "verified"
+    assert result.job == api.JobHandle("J1", href)
+    assert config.host == host
+    assert mock_hmc.get(JOB_URL).call_count == 1
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize(
     "body,execution",
     [
         (JOB, "submitted"),
         ("", "unknown"),
         (DONE.replace("J1", "J2"), "unknown"),
+        (DONE.replace(JOB_URL, "https://foreign.test" + JOB_URL), "unknown"),
         (DONE.replace(LPAR, OTHER), "unknown"),
         (DONE.replace("saved", "wrong"), "unknown"),
         (DONE.replace("SaveCurrentConfig", "PowerOn"), "unknown"),
