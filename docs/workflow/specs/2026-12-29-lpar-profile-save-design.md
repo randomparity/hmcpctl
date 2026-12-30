@@ -62,7 +62,7 @@ script’s URI, placement, identity and cleanup checks.
 
 For the submission, each poll and the verify job read, check the full XML root,
 including feed and entry elements and attributes. Reject error evidence, ambiguous
-identity or status, misplaced claims, foreign targets and conflicting results.
+job identity or status, foreign targets and conflicting results.
 Allow only forward or repeated NOT_STARTED, RUNNING and COMPLETED_OK states.
 Completion needs matching operation, group, target and profile echoes and successful
 results. Check each original link in its supported position and account for all
@@ -72,115 +72,22 @@ Allow a rotating UUID suffix, a matching entry nulljobs companion and a relative
 LogicalPartition save request echo with absent or exact via relation. The companion
 cannot choose the route. Match console links against the recorded console.
 
-## Agreement before projection
+## Which observations matter
 
-Check each reply at the same guard, including the submission, each poll, the
-verification job read and both saved profile feed/detail pairs. A later match
-never repairs an earlier contradiction.
+Use the console entry ID and direct VersionInfo fields Version, Release and
+ServicePackName for eligibility and drift. Check a supplied AtomID. Require one
+JobID and Status across the original job document. Match the original job ID
+and guest UUID to their named fields and target links.
+Read HMC diagnostics before selecting the job. A Web LogicalPartitionProfileUUID
+is a job parameter alias recognized by the discovery reader. It cannot identify
+the new profile in a saved row. Use the original entry ID, partition parent and
+profile fields instead.
 
-1. Transport. Check framing, approved route and status. Match any Atom type to
-   the root, PowerVM media to the namespace and declared type to the actual
-   resource. Generic XML without a type makes no claim about the kind. Stop on a
-   conflicting header even with a successful job body.
-2. Envelope. Require direct Atom declarations and match any category scheme and
-   term to the resource namespace and kind. Require the kind on supplied category
-   labels and empty category content. Check title, inline type and links
-   before flattening. Reject a declaration of an error or different member,
-   including one in the feed.
-3. Fields. Check HMC diagnostics across the entire original XML, including
-   attributes and surrounding elements. Require agreement on the request,
-   observations, status and results above. Reject ReasonCode, Message, HTTPStatus
-   and error evidence even beside a matching status or saved profile.
-
-Treat each declaration and its value as one observation. Reject a nil
-attribute, including on a surrounding element, even if text is present. Keep
-absent and exact kind-only Atom titles where supported. A profile entry may
-also use `LogicalPartitionProfile:<name>` only with its own exact ProfileName.
-Compare the complete title without trimming, splitting the name or consulting
-another entry. This includes the pre-submit default and both saved feed/detail
-pairs. Refuse any other suffix, including on feeds or job entries. A title
-suffix has no single meaning across resources. For example, system fixtures
-use both names and machine identifiers. The standalone check can therefore
-stop on valid but unsupported layouts. Keep this policy local to the script.
-
-Limit XML type attributes to exact unqualified `type` on direct Atom titles
-and entry content. For titles the envelope check accepts only text. For
-content the entry reader checks generic XML or PowerVM media matching the
-namespace and verifies a supplied kind against the enclosed resource. Do
-not rely on a prefix or parse a second type vocabulary. Stop even on matching
-type attributes elsewhere, including links, or on namespaced forms such as
-`xsi:type`. Keep HTTP Content-Type checks separate.
-
-Apply this rule to every original resource XML through restoration. Use the
-existing read and receipt guard for inventory, creation and attachment and the
-job inspection callback for submission, polls and verification. Retain separate
-checks for session setup and teardown, quick JSON, native rows, empty write
-acknowledgements and the final absence status. They supply no resource XML
-for this decision.
-
-Reuse the existing media, framing and XML helpers. Keep reporting booleans in
-their observed locations. Job progress may contain NLSMessage, MessageKey and
-UntranslatedMessage. These names do not declare an HMC Message field.
-Preserve the first refusal on default name collision before the ownership stamp,
-on inconsistent system identity including unsupported ManagedSystemUUID in
-profiles, and on console or guest errors before any dependent operation.
-After creation, require private cleanup on any such refusal and never delete.
-Retain the same one-job sequence and operation output.
-
-## Which observation establishes console support
-
-At admission, before submitting and before verifying, inspect one complete
-ManagementConsole feed with one entry. Match the UUID in the entry ID to any
-supplied direct resource metadata AtomID. The feed ID identifies the collection.
-Retain the existing route and link checks. Reject alternate and misplaced UUID
-claims across the reply, including attributes or additional nested identities.
-
-Require exactly one direct UOM VersionInfo. Accept only the three measured
-fields Version, Release and ServicePackName, optional captured numeric
-BuildLevel, Maintenance and Minor, and metadata. Require unique, unambiguous
-scalar values with supported renderer attributes. Reject competing claims
-anywhere in the response, including an entire extra tuple. Match a supplied
-direct BaseVersion to the same version and release in V10R3 form. Match
-any direct ManagementConsoleCurrentLevel to the same version, release
-and service pack using the captured V10 R3 SP1060 / MF71703 format. The
-suffix identifies a fix. It cannot supply the service pack. Keep the
-existing profile minimum version gate. Compare the three measured fields
-and entry UUID with admission before any dependent operation. The extra
-fields never establish console eligibility.
-
-Use the version fragment from the console capture with a distinct feed ID
-as a positive control. The complete capture includes unrelated ManagedSystems
-links that this procedure already refuses. Keep that limit. Mutate one reply
-in both labs. Require no creation at admission and required cleanup without
-deletion on the two subsequent refusals.
-
-## Which replies may carry a job
-
-Only the save submission, job polls and verification job read can supply job
-evidence. Inspect the complete document before flattening. The job reader
-accepts one Web or UOM Job or JobResponse, bare or in a single Atom entry,
-possibly inside a feed. Accept the existing envelope fields needed for
-identity, title, category, links, publication, author, inline content and
-counts. Stop on unfamiliar fields including free-form summaries. Corroborate
-any direct metadata AtomID against its own entry ID. Neither this ID nor a
-rotating SELF suffix identifies the durable job.
-
-Keep the resource in one namespace. Accept one direct job ID and status,
-the existing matching UUID and URL bindings, request echoes and results.
-Accept the supported renderer metadata, bounded progress structure and
-optional timestamps. Require supplied nonzero start and completion times to
-agree across replies, in order and consistent with status. A zero denotes
-an event not yet reached. Treat progress as advisory, never authorization.
-Refuse populated results before completion. Reject unfamiliar elements and
-attributes, mixed text in containers and misplaced claims, including a guest
-name or number even beside the correct UUID. A friendly name cannot select
-the guest on a job response.
-
-On every other XML resource observation refuse job elements and attributes
-regardless of namespace and case, including status or result evidence on its
-own. Share UUIDs, Atom and ordinary metadata with the resource owners.
-Standalone Status and GroupName are unsupported here. Storage and SR-IOV
-observations using those fields are outside this procedure.
+The operator needs evidence of a persisted configuration. Existing readers
+handle general XML and metadata. This procedure adds no general title,
+type or schema policy. It cannot infer a protocol claim from an arbitrary
+lookalike field. For example, the service pack comes from ServicePackName.
+The local 31-character admission limit is specific to this script.
 
 ## Failure model
 
@@ -204,6 +111,8 @@ Accepted failure classes
 
 Covered elsewhere
 
+- #2665 owns the console ManagedSystems links that stop the full recorded
+  console response during admission.
 - #2662 owns mixed-case configured DNS comparison. Preserve refusals here.
 - The operator owns authorization, private records and unresolved recovery.
   #2279 owns qualification and #2643 the manual checklist.
@@ -222,19 +131,17 @@ exclusive window lies outside this procedure’s trust assumptions.
 
 ## Validation
 
-Drive the real facade and transport guard in both labs. Compare the exact sequence
-on success. Change one observation at a time, including later polls and repeated
-profile and current reads. Assert the first comparable conflict stops progress,
-no subsequent mutation occurs and output reports the correct operation and cleanup.
-Cover the name boundary, valid rotating links, rejected spellings, feed errors,
-contradictory profile contents, unchanged controls sharing the guest MAC, lost
-replies, interruption and incomplete restoration. Alter job status, terminal
-return code, console version and profile evidence with nil declarations. Vary
-a single title while holding the body fixed. Check actual native row consumption,
-attachment and save separately when the native control disagrees. Change
-one type declaration in each original XML reply, including the final inventory.
-Check both supported typed positions and refuse alternate instance prefixes.
-Insert a failed job at every non-job XML observation through restoration.
-Insert a different guest into the reply to the save, each poll and verification.
-Compare with a complete captured save response, metadata-only running progress
-and the existing UOM controls. Check the earliest stop and cleanup in both labs.
+Exercise the real facade and transport guard in both simulated labs. Model
+the guest, adapter and profile states after writes. Verify the submitted
+resources, unique writes, four public results and cleanup. Preserve independent
+native rows and the original deletion route. A harmless extra read can observe
+the same state. Keep general capability test guidance in tests/system/AGENTS.md.
+Use tests/scripts/AGENTS.md to link to it and describe the standalone two-lab,
+no-replay and recovery requirements.
+
+Cover the name boundary, changed console, wrong owner, reused MAC, unsupported
+job links and relations, feed error, wrong job or guest, nonzero return code,
+timeout and the captured save. Test a contradictory saved feed while detail
+agrees, and the converse. Exercise post-save native disagreement, lost writes,
+interruption and incomplete restoration. A refusal before creation must make
+no write. Uncertainty after creation blocks further writes and requires cleanup.
