@@ -2203,6 +2203,23 @@ def test_fresh_is_default(cycle):
     assert not cycle.attach.called and not cycle.save.called
 
 
+@pytest.mark.parametrize("nested", [True, False])
+def test_guest_reporting_options(cycle, monkeypatch, nested):
+    marker = "<PartitionMemoryConfiguration>"
+    option = "IsRedundantErrorPathReportingEnabled"
+    settings = f"<{option}>false</{option}>" + marker
+    if nested:
+        field = "RedundantErrorPathReportingEnabled"
+        settings += f"<{field}>false</{field}>"
+    exercise(
+        cycle,
+        monkeypatch,
+        index=positions("guest")[-1],
+        field=(marker, settings),
+        valid=not nested,
+    )
+
+
 @pytest.mark.parametrize("index", positions("console") + GUEST_OBSERVATIONS)
 def test_observed_error(cycle, monkeypatch, index):
     marker = "<VersionInfo>" if VIOS_ONLY[index] == "console" else "<PartitionID>"

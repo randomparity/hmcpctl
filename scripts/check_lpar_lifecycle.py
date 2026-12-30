@@ -1111,16 +1111,30 @@ def error_field(key):
     return "error" in name or name == "httpstatus"
 
 
-def check_errors(root, *, profiles=False):
+PARTITION_REPORTING = {_UOM + "IsRedundantErrorPathReportingEnabled"}
+REPORTING_OPTIONS = {
+    _UOM + PROFILE_KIND: {
+        _UOM + "ElectronicErrorReportingEnabled",
+        _UOM + "RedundantErrorPathReportingEnabled",
+    },
+    _UOM + "LogicalPartition": PARTITION_REPORTING,
+    _UOM + "VirtualIOServer": PARTITION_REPORTING,
+    _UOM + "PartitionMemoryConfiguration": {
+        _UOM + "RedundantErrorPathReportingEnabled"
+    },
+    _UOM + "AssociatedSystemCapabilities": {
+        _UOM + "ElectronicErrorReportingCapable",
+        _UOM + "RedundantErrorPathReportingCapable",
+    },
+}
+
+
+def check_errors(root, *, job=False):
     options = set()
-    if profiles:
-        for profile in root.iter(_UOM + PROFILE_KIND):
-            for name in (
-                "ElectronicErrorReportingEnabled",
-                "RedundantErrorPathReportingEnabled",
-            ):
-                options.update(profile.findall(_UOM + name))
     for item in root.iter():
+        if not job and item.tag in REPORTING_OPTIONS:
+            allowed = REPORTING_OPTIONS[item.tag]
+            options.update(child for child in item if child.tag in allowed)
         require(not any(error_field(key) for key in item.attrib))
         if error_field(item.tag):
             require(item in options)
@@ -1130,7 +1144,7 @@ def check_errors(root, *, profiles=False):
 
 def clean_job(root):
     # The facade projects the selected job, leaving feed-level evidence behind.
-    check_errors(root)
+    check_errors(root, job=True)
     [job] = [node for node in root.iter() if node.tag in _JOB_TAGS]
     kind = localname(job.tag)
     for source in envelopes(root):
@@ -1395,7 +1409,7 @@ def checked_root(response, path, *, created=False):
     if not payload:
         raise ValueError("Missing XML observation")
     root = _root(payload)
-    check_errors(root, profiles=PROFILE_KIND in path.split("/"))
+    check_errors(root)
     check_spellings(root)
     for child in root.iter():
         if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
