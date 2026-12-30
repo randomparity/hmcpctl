@@ -2322,6 +2322,11 @@ def test_explicit_client_role(cycle):
         ("<LocalPartitionID>7", "<LocalPartitionID>9"),
         ("IsTaggedVLANSupported>false", "IsTaggedVLANSupported>true"),
         ("<SettingID>18", "<SettingID>19"),
+        ("<SettingID>18", '<SettingID ManagedSystemUUID="wrong">18'),
+        (
+            "<SettingID>18",
+            "<Other><ManagedSystemUUID>wrong</ManagedSystemUUID></Other><SettingID>18",
+        ),
         ("<SettingID>18", "<CurrentMemory>8192</CurrentMemory><SettingID>18"),
         ("<SettingID>18", '<SettingID CurrentMemory="8192">18'),
         ("<SettingID>18", "<ErrorData>failed</ErrorData><SettingID>18"),
@@ -2331,6 +2336,19 @@ def test_explicit_client_role(cycle):
 )
 def test_saved_contents(cycle, monkeypatch, index, old, new):
     exercise(cycle, monkeypatch, index=index, field=(old, new))
+
+
+@pytest.mark.parametrize("index", positions("fresh") + positions("profiles")[-2:])
+@pytest.mark.parametrize("field", ["SystemUUID", "ManagedSystemUUID"])
+@pytest.mark.parametrize("same", [True, False])
+def test_saved_system(cycle, monkeypatch, index, field, same):
+    marker = "<SettingID>18"
+    uid = cycle.system.upper() if same else cycle.vios
+    claim = f"<{field}>{uid}</{field}>"
+    valid = same and field == "SystemUUID"
+    exercise(
+        cycle, monkeypatch, index=index, field=(marker, claim + marker), valid=valid
+    )
 
 
 @pytest.mark.parametrize("index", [None, *positions("member"), *positions("profiles")])

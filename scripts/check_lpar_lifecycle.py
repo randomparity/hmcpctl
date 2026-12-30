@@ -1221,7 +1221,7 @@ PLACEMENT = {
     "LogicalPartitionProfile": PROFILE,
     "VirtualSwitch": SYSTEM | {"SwitchID", "SwitchName", "SwitchMode"},
 }
-RESERVED = LPAR | PROFILE | set(PLACEMENT) | {"AtomID", "AtomCreated", "UUID"}
+RESERVED = set(PLACEMENT) | {"AtomID", "AtomCreated", "UUID", "ManagedSystemUUID"}
 MEMORY = "AssociatedSystemMemoryConfiguration"
 LIMIT = "ConfigurableSystemMemory"
 
@@ -1314,23 +1314,15 @@ def check_placement(node, kind):
     direct = {optional_element(node, UOM_NS, name) for name in PLACEMENT[kind]}
     for field in ("AtomID", "AtomCreated"):
         direct.add(optional_element(node, UOM_NS, "Metadata/Atom/" + field))
-    reserved = RESERVED
+    reserved = RESERVED | LPAR | PROFILE
     if kind == "VirtualSwitch":
-        reserved = (
-            RESERVED
-            | PLACEMENT[kind]
-            | {"SwitchUUID", "VirtualSwitchUUID", "ManagedSystemUUID"}
-        )
+        reserved.update(PLACEMENT[kind], {"SwitchUUID", "VirtualSwitchUUID"})
     if kind == "ManagedSystem":
         direct.update(
             optional_element(node, UOM_NS, field)
             for field in ("State", MEMORY, MEMORY + "/" + LIMIT)
         )
-        reserved = (
-            SYSTEM
-            | set(PLACEMENT)
-            | {"State", MEMORY, LIMIT, "AtomID", "AtomCreated", "UUID"}
-        )
+        reserved = RESERVED | SYSTEM | {"State", MEMORY, LIMIT}
     for child in node.iter():
         require(not child.tag.startswith(_ATOM))
         require(
