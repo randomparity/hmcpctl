@@ -649,6 +649,13 @@ async def update_partition_profile(
         return replace(outcome, error=str(error)[:2048])
 
 
+def _job_hostname(host: str) -> str:
+    # Match urlsplit's lowercase DNS names without folding an IPv6 scope ID.
+    if not host.isascii() or ":" in host or "%" in host:
+        return host
+    return host.lower()
+
+
 def _job_identity(
     hmc: HMCClient, entry: dict | None, expected: str | None = None
 ) -> str:
@@ -669,7 +676,7 @@ def _job_identity(
             u.scheme
             and (
                 u.scheme != "https"
-                or u.hostname != hmc.config.host
+                or u.hostname != _job_hostname(hmc.config.host)
                 or (u.port or 443) != hmc.config.port
             )
             or u.username
