@@ -77,7 +77,14 @@ cannot choose the route. Match console links against the recorded console.
 Use the console entry ID and direct VersionInfo fields Version, Release and
 ServicePackName for eligibility and drift. Check a supplied AtomID. Require one
 JobID and Status across the original job document. Match the original job ID
-and guest UUID to their named fields and target links.
+and guest UUID to their named fields and target links. Before projection,
+check that the direct job identity, request and result fields across the
+original document belong to this job. For placement, look for operation
+and parameters under the request or directly on the job if the request
+is absent. Completion still requires a JobRequestInstance. A displaced
+request on the feed invalidates that poll even if a later job reports
+success.
+
 Read HMC diagnostics before selecting the job. A Web LogicalPartitionProfileUUID
 is a job parameter alias recognized by the discovery reader. It cannot identify
 the new profile in a saved row. Use the original entry ID, partition parent and
