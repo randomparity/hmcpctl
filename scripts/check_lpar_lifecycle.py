@@ -13,7 +13,6 @@ import shlex
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
-from decimal import Decimal
 from pathlib import Path
 from typing import Never, TypeVar
 
@@ -39,7 +38,7 @@ from hmcpctl.client import _network_response as net  # noqa: E402
 from hmcpctl.client._network_uri import _parts  # noqa: E402
 from hmcpctl.client._response_text import observed_payload  # noqa: E402
 from hmcpctl.client.core import MEDIA_UOM, MEDIA_WEB, _job_request_path  # noqa: E402
-from hmcpctl.client.discovery import _href  # noqa: E402 - install the warning filter first
+from hmcpctl.client.discovery import _href, _profile_alias  # noqa: E402
 from hmcpctl.client.discovery import _one as optional_element  # noqa: E402
 from hmcpctl.client.volume_group_inventory import (  # noqa: E402
     _ATOM,
@@ -53,8 +52,6 @@ from hmcpctl.config import HMCConfig, _resolved_profile_fields, load_config_docu
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
 from hmcpctl.documents.native_records import build_attribute_record  # noqa: E402
 from hmcpctl.documents.partition_profile import (  # noqa: E402
-    ADAPTERS,
-    CAPTURED_BEHAVIOR,
     one,
     profile_name,
 )
@@ -67,16 +64,14 @@ from hmcpctl.operations.lpar.ownership import (  # noqa: E402
     parse_lpar_ownership_owner,
 )
 from hmcpctl.operations.lpar.profiles.core import (  # noqa: E402
-    _check_save_progress,
     _check_save_request_url,
     _prior_result_parameters,
-    _save_fields,
 )
 from hmcpctl.ssh.description_validation import validate_lpar_description  # noqa: E402
 from hmcpctl.ssh.install import validate_hmc_name  # noqa: E402
 from hmcpctl.ssh.lpar import _compose_lpar_ownership_description  # noqa: E402
 from hmcpctl.ssh.transport import run_hmc_command  # noqa: E402
-from hmcpctl.xmlutil import localname, require_element_content  # noqa: E402
+from hmcpctl.xmlutil import WEB_NS, localname, require_element_content  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 OVERRIDES = {
@@ -296,7 +291,6 @@ class ControlClient(api.HMCClient):
         self.saved = False
         self.submission: api.ProfileSaveResult | None = None
         self.job_stage = -1
-        self.job_times: dict[str, int] = {}
         self.fresh_identity = None
         self.console = None
         self.references: set[tuple[str, str]] = set()
@@ -390,7 +384,7 @@ class ControlClient(api.HMCClient):
         return response
 
     async def receipt(self, response, path):
-        root = checked_root(response, path, "LogicalPartition", created=True)
+        root = checked_root(response, path, created=True)
         [(entry, node)] = self.entries(
             root, response, "LogicalPartition", path, receipt=True
         )
@@ -481,7 +475,7 @@ class ControlClient(api.HMCClient):
             require(response.status_code in {200, 201, 204})
             self.attached = True
             if response.content:
-                checked_root(response, path, NIC, created=True)
+                checked_root(response, path, created=True)
                 self.network(response)
         return response
 
@@ -504,7 +498,8 @@ class ControlClient(api.HMCClient):
 
     def check_job(self, response, path, *, submitted=False):
         def inspect(root):
-            job = clean_job(root)
+            check_diagnostics(root)
+            [job] = [node for node in root.iter() if node.tag in _JOB_TAGS]
             header = response.headers.get("content-type", "")
             if header.partition(";")[0].strip().lower() in {MEDIA_WEB, MEDIA_UOM}:
                 _inline_type(header, job.tag)
@@ -523,58 +518,26 @@ class ControlClient(api.HMCClient):
             raise ValueError("Missing original job observation")
         entry, node = document
         ns = node.tag[1:].partition("}")[0]
-        # The facade checks submission binding after flattening. Inspect it first here.
-        expected = (
-            api.ProfileSaveResult(
-                self.system,
-                observed(self.guest),
-                self.args.fresh,
-                None,
-                None,
-                "unknown",
-                "not_checked",
-                (),
-                (),
-                (),
-            )
-            if submitted
-            else observed(self.submission)
-        )
-        check_job_shape(entry, node, ns)
-        _api_profiles._check_binding(self, expected, entry, node)
+        # The API binds the receipt to the submission. Its generic polling path
+        # needs the original save target to check each intermediate job.
+        if not submitted:
+            _api_profiles._check_binding(self, observed(self.submission), entry, node)
         status = scalar(node, "Status", ns)
         stage = ("NOT_STARTED", "RUNNING", "COMPLETED_OK").index(status)
         require(stage >= self.job_stage)
         self.job_stage = stage
-        self.check_job_times(node, ns, status)
         results = _prior_result_parameters(optional_element(node, ns, "Results"), ns)
-        for item in results:
-            if scalar(item, "ParameterName", ns) == "result":
-                require(not scalar(item, "ParameterValue", ns))
+        require(
+            not any(
+                scalar(item, "ParameterValue", ns)
+                for item in results
+                if scalar(item, "ParameterName", ns) == "result"
+            )
+        )
         if status == "COMPLETED_OK":
             self.completed_job(node, ns, results)
         else:
             require(not results)
-
-    def check_job_times(self, node, ns, status):
-        for field in ("TimeStarted", "TimeCompleted"):
-            if optional_element(node, ns, field) is None:
-                continue
-            value = observed(scalar(node, field, ns))
-            require(value.isascii() and value.isdecimal())
-            instant = int(value)
-            expected = (
-                status != "NOT_STARTED"
-                if field == "TimeStarted"
-                else status == "COMPLETED_OK"
-            )
-            require(bool(instant) == expected)
-            if instant:
-                require(self.job_times.setdefault(field, instant) == instant)
-        if "TimeCompleted" in self.job_times:
-            require(
-                self.job_times["TimeCompleted"] >= self.job_times.get("TimeStarted", 0)
-            )
 
     def completed_job(self, node, ns, results):
         require(results)
@@ -594,6 +557,8 @@ class ControlClient(api.HMCClient):
 
     def job_links(self, root, job, origin):
         ns = job.tag[1:].partition("}")[0]
+        _api_profiles._placed(root, ns, "JobID", job)
+        _api_profiles._placed(root, ns, "Status", job)
         ident = observed(scalar(job, "JobID", ns))
         url = optional_element(job, ns, "RequestURL")
         relative = {
@@ -684,7 +649,7 @@ class ControlClient(api.HMCClient):
             return
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
-        root = checked_root(response, path, kind)
+        root = checked_root(response, path)
         origin = str(response.request.url)
         if kind == NIC:
             self.network(response)
@@ -703,9 +668,15 @@ class ControlClient(api.HMCClient):
         pairs = checked_entries(root, response, kind, path)
         if kind == "ManagementConsole":
             [(entry, node)] = pairs
-            identity = console_observation(root, entry, node)
-            require(self.console is None or self.console == identity)
-            self.console = identity
+            uid = _entry_key(entry)
+            check_field(node, "Metadata/Atom/AtomID", uid)
+            info = one(node, "VersionInfo")
+            level = tuple(
+                observed(scalar(info, key))
+                for key in ("Version", "Release", "ServicePackName")
+            )
+            require(self.console is None or self.console == (uid, level))
+            self.console = uid, level
         approved = set()
         if root.tag == _ATOM + "feed":
             approved.update(self.atom_links(root, origin, {_path(path)}))
@@ -821,7 +792,7 @@ class ControlClient(api.HMCClient):
         if kind in {"LogicalPartition", "VirtualIOServer"}:
             self.partitions(pairs, kind, origin, collection=collection)
         if kind == PROFILE_KIND:
-            names = [declared_profile_name(entry, node) for entry, node in pairs]
+            names = [observed(scalar(node, "ProfileName")) for _, node in pairs]
             if collection:
                 require(sorted(names) == self.profile_names())
             for entry, node in pairs:
@@ -934,21 +905,6 @@ class ControlClient(api.HMCClient):
         require(wrapper.tag == _UOM + "ProfileVirtualIOAdapterSubclass")
         [card] = list(wrapper)
         require(card.tag == _UOM + "ProfileClientNetworkAdapter")
-        fields = CAPTURED_BEHAVIOR["ProfileClientNetworkAdapter"].keys() | {
-            "AdapterUUID"
-        }
-        net._leaves(card, {_UOM + key for key in fields}, net._METADATA)
-        containers = {
-            "IOConfigurationInstance",
-            "ProfileVirtualIOAdapters",
-            "ProfileVirtualIOAdapterSubclass",
-        }
-        names = ADAPTERS | containers | fields | {"MACAddress", "TaggedVLANSupported"}
-        layout = {one(node, "IOConfigurationInstance"), devices, wrapper, card, *card}
-        for item in node.iter():
-            if localname(item.tag) in names:
-                require(item in layout)
-            require(all(localname(key) not in names for key in item.attrib))
         check_devices(node, allowed=card)
         mac = self.placement(card, "MaCAddressValue", "IsTaggedVLANSupported")
         uuid, original = observed(self.adapter)
@@ -1135,274 +1091,26 @@ def resource_placement(node, approved):
             net._attributes(child, net._METADATA)
 
 
-def error_field(name):
-    return name in {"httpstatus", "reasoncode", "message"} or "error" in name
-
-
-ATOM_DECLARATIONS = {_ATOM + name for name in ("title", "category", "content")}
-PARTITION_REPORTING = {_UOM + "IsRedundantErrorPathReportingEnabled"}
-REPORTING_OPTIONS = {
-    _UOM + PROFILE_KIND: {
-        _UOM + "ElectronicErrorReportingEnabled",
-        _UOM + "RedundantErrorPathReportingEnabled",
-    },
-    _UOM + "LogicalPartition": PARTITION_REPORTING,
-    _UOM + "VirtualIOServer": PARTITION_REPORTING,
-    _UOM + "PartitionMemoryConfiguration": {
-        _UOM + "RedundantErrorPathReportingEnabled"
-    },
-    _UOM + "AssociatedSystemCapabilities": {
-        _UOM + "ElectronicErrorReportingCapable",
-        _UOM + "RedundantErrorPathReportingCapable",
-    },
-}
-
-
-CONSOLE_LEVEL = ("Version", "Release", "ServicePackName")
-VERSION_FIELDS = {*CONSOLE_LEVEL, "BuildLevel", "Maintenance", "Minor"}
-
-
-def version_fields(info):
-    net._attributes(info, net._METADATA)
-    net._unique_children(info)
-    for child in info:
-        if child.tag == _UOM + "Metadata":
-            net._metadata(child)
-        else:
-            require(
-                child.tag == _UOM + localname(child.tag)
-                and localname(child.tag) in VERSION_FIELDS
-            )
-            net._leaf(child, net._METADATA)
-            require(re.fullmatch("[0-9]+", observed(child.text)))
-    return tuple(observed(scalar(info, name)) for name in CONSOLE_LEVEL)
-
-
-def console_observation(root, entry, node):
-    uid = _entry_key(entry)
-    net._attributes(node, net._METADATA)
-    require_element_content(node)
-    info = observed(optional_element(node, UOM_NS, "VersionInfo"))
-    level = version_fields(info)
-    metadata = optional_element(node, UOM_NS, "Metadata")
-    if metadata is not None:
-        net._metadata(metadata)
-        check_field(node, "Metadata/Atom/AtomID", uid)
-    base = optional_element(node, UOM_NS, "BaseVersion")
-    if base is not None:
-        net._leaf(base, net._METADATA)
-        require(base.text == f"V{level[0]}R{level[1]}")
-    current = optional_element(node, UOM_NS, "ManagementConsoleCurrentLevel")
-    if current is not None:
-        net._leaf(current, net._METADATA)
-        pattern = rf"V{level[0]} R{level[1]} SP{level[2]} / MF[0-9]+"
-        require(re.fullmatch(pattern, observed(current.text)))
-    direct = {node, info, base, current, *info}
-    direct.update(source.find(_ATOM + "id") for source in envelopes(root))
-    direct.update(
-        optional_element(node, UOM_NS, "Metadata/Atom/" + name)
-        for name in ("AtomID", "AtomCreated")
-    )
-    reserved = {
-        "id",
-        "uuid",
-        "atomid",
-        "atomcreated",
-        "managementconsole",
-        "managementconsoleuuid",
-        "managementconsoleid",
-        "consoleuuid",
-        "consoleid",
-        "versioninfo",
-        "baseversion",
-        "managementconsolecurrentlevel",
+def check_diagnostics(root):
+    # A successful job entry cannot clear an error in its containing feed.
+    errors = {
+        "error",
+        "errordata",
+        "errorcode",
+        "httperror",
+        "httperrorresponse",
+        "httpstatus",
+        "reasoncode",
+        "message",
+        "errormessage",
     }
-    reserved.update(name.casefold() for name in VERSION_FIELDS)
-    for item in root.iter():
-        require(all(localname(key).casefold() not in reserved for key in item.attrib))
-        if localname(item.tag).casefold() in reserved:
-            require(item in direct)
-    return uid, level
-
-
-def declared_profile_name(entry, node):
-    name = observed(scalar(node, "ProfileName"))
-    title = entry.find(_ATOM + "title")
-    if title is not None:
-        require(title.text in {PROFILE_KIND, f"{PROFILE_KIND}:{name}"})
-    return name
-
-
-def check_atom_declaration(item, parent, resource):
-    kind = localname(resource)
-    if item.tag == _ATOM + "category":
-        require(item.get("term") == item.get("label", kind) == kind)
-        require_element_content(item)
-        scheme = item.get("scheme")
-        require(scheme is None or resource == f"{{{scheme}}}{kind}")
-    # A profile entry's title needs its paired ProfileName from check_inventory.
-    profile_entry = kind == PROFILE_KIND and parent.tag == _ATOM + "entry"
-    if item.tag == _ATOM + "title" and not profile_entry:
-        require(item.text == kind)
-
-
-def check_attributes(item, direct):
-    for key in item.attrib:
-        name = localname(key).casefold()
-        require(name != "nil" and not error_field(name))
-        if name == "type":
-            require(key == "type" and item in direct)
-            # The envelope and entry readers check the values at these positions.
-            require(
-                item.tag == _ATOM + "title"
-                or item.tag == _ATOM + "content"
-                and direct[item].tag == _ATOM + "entry"
-            )
-
-
-JOB_ECHO = {"RequestedOperation", "JobParameters"}
-JOB_FIELDS = JOB_ECHO | {
-    "JobID",
-    "Status",
-    "TargetUuid",
-    "TargetUUID",
-    "RequestURL",
-    "JobRequestInstance",
-    "Results",
-    "Progress",
-    "TimeStarted",
-    "TimeCompleted",
-}
-# Volume groups and SR-IOV status records are outside this procedure.
-JOB_ONLY = {field.casefold() for field in JOB_FIELDS} | {
-    "operationname",
-    "groupname",
-    "parametername",
-    "parametervalue",
-    "partitionprofilename",
-    "returncode",
-    "result",
-    "detailedstatus",
-    "completedtasks",
-    "linearprogress",
-    "nlsmessage",
-    "untranslatedmessage",
-    "messagekey",
-}
-
-
-def job_claim(key):
-    name = localname(key).casefold()
-    return name.startswith("job") or name in JOB_ONLY
-
-
-def check_declarations(root, resource):
-    direct = {child: parent for parent in envelopes(root) for child in parent}
-    job = resource in _JOB_TAGS
-    options = set()
-    for item in root.iter():
-        if not job:
-            require(not any(job_claim(key) for key in (item.tag, *item.attrib)))
-            allowed = REPORTING_OPTIONS.get(item.tag, ())
-            if allowed:
-                options.update(child for child in item if child.tag in allowed)
-        if item.tag in ATOM_DECLARATIONS:
-            require(item in direct)
-            check_atom_declaration(item, direct[item], resource)
-        check_attributes(item, direct)
-        if error_field(localname(item.tag).casefold()):
-            require(item in options)
-            net._leaf(item, net._METADATA)
-            require(item.text in {"true", "false", "1", "0"})
-
-
-def clean_job(root):
-    # The facade projects the selected job, leaving feed-level evidence behind.
-    [job] = [node for node in root.iter() if node.tag in _JOB_TAGS]
-    check_declarations(root, job.tag)
-    kind = localname(job.tag)
-    for source in envelopes(root):
-        net._envelope(source, kind, 1 if source.tag == _ATOM + "feed" else None)
-        for child in source:
-            require(
-                localname(child.tag)
-                in {
-                    "entry",
-                    "id",
-                    "title",
-                    "category",
-                    "link",
-                    "published",
-                    "updated",
-                    "author",
-                    "content",
-                    "totalResults",
-                    "startIndex",
-                    "itemsPerPage",
-                }
-            )
-    return job
-
-
-def check_job_shape(entry, job, ns):
-    prefix = "{" + ns + "}"
-    for item in job.iter():
-        require(item.tag.startswith(prefix))
-        if item.tag != prefix + "RequestURL":
-            net._attributes(item, {"kb", "kxe", "ksv", "schemaVersion"})
-    net._unique_children(job)
-    fields = {localname(item.tag): item for item in job}
-    require({"JobID", "Status"} <= fields.keys())
-    require(
-        fields.keys()
-        <= JOB_FIELDS | {"SystemUUID", "ManagedSystemUUID", "PartitionUUID", "Metadata"}
-    )
-    if "Metadata" in fields:
-        check_job_metadata(entry, fields["Metadata"], ns)
-    if "Results" in fields:
-        require_element_content(fields["Results"])
-    if "Progress" in fields:
-        check_progress(fields["Progress"], ns)
-    check_echo(fields)
-
-
-def check_job_metadata(entry, metadata, ns):
-    [atom] = metadata
-    require_element_content(metadata)
-    require(atom.tag == f"{{{ns}}}Atom")
-    net._unique_children(atom)
-    for field in atom:
-        net._leaf(field, net._METADATA)
-        if localname(field.tag) == "AtomID":
-            require(resource_uuid_key(field.text) == _entry_key(observed(entry)))
-        else:
-            require(
-                localname(field.tag) == "AtomCreated" and observed(field.text).strip()
-            )
-
-
-def check_progress(progress, ns):
-    if optional_element(progress, ns, "CompletedTasks") is None:
-        _save_fields(progress)
-        return
-    _check_save_progress(progress)
-    # The shared check only tests metadata multiplicity for Web jobs.
-    optional_element(progress, ns, "CompletedTasks/Metadata")
-    value = observed(scalar(progress, "LinearProgress", ns))
-    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) and Decimal(value) <= 100)
-
-
-def check_echo(fields):
-    if "JobRequestInstance" in fields:
-        require(not JOB_ECHO.intersection(fields))
-        fields = _save_fields(fields["JobRequestInstance"], *JOB_ECHO)
-    if "RequestedOperation" in fields:
-        _save_fields(fields["RequestedOperation"], "OperationName", "GroupName")
-    if "JobParameters" in fields:
-        parameter = _save_fields(fields["JobParameters"], "JobParameter")[
-            "JobParameter"
-        ]
-        _save_fields(parameter, "ParameterName", "ParameterValue")
+    for node in root.iter():
+        for field in (node.tag, *node.attrib):
+            if not field.startswith("{") or field.startswith(
+                (_ATOM, _UOM, f"{{{WEB_NS}}}")
+            ):
+                require(localname(field).casefold() not in errors)
+            require(not _profile_alias(field, None))
 
 
 SYSTEM = {
@@ -1608,13 +1316,13 @@ def check_devices(node, *, allowed=None):
             require_element_content(child)
 
 
-def checked_root(response, path, kind, *, created=False):
+def checked_root(response, path, *, created=False):
     require(created or response.status_code == 200)
     payload = observed_payload(response, path) if created else _payload(response, path)
     if not payload:
         raise ValueError("Missing XML observation")
     root = _root(payload)
-    check_declarations(root, _UOM + kind)
+    check_diagnostics(root)
     check_spellings(root)
     for child in root.iter():
         if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
@@ -1820,7 +1528,6 @@ async def save(client, args):
     if job is None:
         raise ValueError("Missing original save job")
     check_save_target(client, submit)
-    _api_profiles._validate_handle(client, job)
     client.submission = submit
     outcome = await api.wait_for_job(client, job.job_id, job_href=job.job_href)
     require(outcome.found and not outcome.timed_out and not outcome.error)

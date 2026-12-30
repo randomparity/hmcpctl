@@ -252,12 +252,9 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
 - Before the baseline, read the management console UUID and version. Require
   agreement on the two later version reads. The console entry UUID and its
   supplied AtomID must agree. The feed ID identifies the collection. Expect one
-  direct VersionInfo with Version, Release and ServicePackName. Stop on conflicting
-  attributes, misplaced declarations or unfamiliar version fields. Check any
-  BaseVersion and ManagementConsoleCurrentLevel against the same level.
-  Expect forms such as `V10R3` and `V10 R3 SP1060 / MF71703`.
-  Offline tests isolate these fields because the full capture includes
-  unsupported ManagedSystems links. Check each resource link in its
+  direct VersionInfo with Version, Release and ServicePackName. The captured
+  console response includes ManagedSystems links that still stop this
+  procedure (see #2665). Check each resource link in its
   original position. Match Atom SELF to the requested feed or identified
   member and console links to this console or its collection. Match explicit
   parent paths to the approved system and guest. Check referenced partitions
@@ -298,23 +295,11 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   is absent. Submit once. Wait within the facade's poll deadline, then verify
   using the same job ID and original link when supplied. Each acknowledgement,
   poll and verification must agree with this save and contain no error, including
-  in the surrounding feed. Check response and inline type declarations against
-  the actual wrapper or resource. Stop on explicit HMC diagnostics, including
-  ReasonCode and Message, even alongside successful status or saved settings.
-  The script also stops on XML nil attributes, even on enclosing elements.
-  An Atom title may be absent or give just the resource kind. A profile entry
-  may also use `LogicalPartitionProfile:<name>` with its own exact profile name.
-  Any other suffix stops the script. Accept XML `type` only without a namespace
-  on a direct Atom title (text) or entry content (matching XML media and kind).
-  Other positions, including links, and namespaced declarations such as
-  `xsi:type` stop the script. These restrictions can stop otherwise
-  valid replies. Follow the same cleanup procedure on uncertainty.
-  Require a single job in the supported Web or UOM format. Stop on
-  unfamiliar fields, conflicting timing, misplaced metadata or a guest
-  name or number inside the job. The save identifies the guest by UUID.
-  Stop on job evidence in any other resource reply through restoration.
-  This includes standalone Status and GroupName fields, even where a
-  different operation might use them for storage or SR-IOV.
+  in the surrounding feed. Stop on an HMC diagnostic or a conflicting Web
+  profile identifier. The script checks the observations needed for this
+  save and relies on existing readers for general XML handling.
+  Require one job in a supported Web or UOM format. The save identifies
+  the guest by UUID. Never continue after a job status regression.
   Accept Atom job links only directly on the feed
   or entry. Check each original SELF path and the route the client will
   request against the job ID. Only a rotating UUID can extend that path.
@@ -325,7 +310,8 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   no diagnostic result and matching target, operation and profile echoes.
 - Check both the profile feed and detail against the guest and the approved
   resources. Require consistent dedicated CPU and memory ranges, exactly
-  the approved Ethernet adapter and no client SCSI adapters. Compare both
+  the approved Ethernet adapter with its slot, switch ID, VLAN and MAC,
+  and no client SCSI adapters. Compare both
   current configuration reads. Repeat the snapshot. Check that the default
   profile identity and selection are unchanged, the fresh profile is distinct
   and both native names match. Other default fields can go unmeasured.
