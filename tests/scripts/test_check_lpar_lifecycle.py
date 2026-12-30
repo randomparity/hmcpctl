@@ -1443,9 +1443,20 @@ def child_routes(router, lab, fault):
         running = changed(running, JOB_URL, JOB_URL + ";other-job")
     if fault == "job relation":
         running = changed(running, 'rel="SELF"', 'rel="ſelf"')
+    poll = running
+    if fault == "displaced request":
+        echo = (
+            captured_save(lab)
+            .split("<JobRequestInstance>")[1]
+            .split("</JobRequestInstance>")[0]
+        )
+        displaced = f'<JobRequestInstance xmlns="{WEB_NS}">{echo}</JobRequestInstance>'
+        poll = feed(
+            JOB.replace(UOM_NS, WEB_NS), changed(displaced, ">saved<", ">default<")
+        )
     job = router.get(JOB_URL).mock(
         side_effect=lambda request: httpx.Response(
-            200, request=request, text=completed if job.called else running
+            200, request=request, text=completed if job.called else poll
         )
     )
     eth, empty = paths["network"]
@@ -1870,6 +1881,7 @@ def test_captured_save(cycle):
         "profile alias",
         "version drift",
         "wrong job",
+        "displaced request",
         "conflicting status",
         "wrong guest",
         "wrong processor",

@@ -505,7 +505,7 @@ class ControlClient(api.HMCClient):
                 _inline_type(header, job.tag)
             else:
                 net._headers(response, root, localname(job.tag))
-            self.job_links(root, job, str(response.request.url))
+            self.check_job_document(root, job, str(response.request.url))
 
         if submitted:
             document = created_document(response, _JOB_TAGS, inspect_root=inspect)
@@ -555,10 +555,25 @@ class ControlClient(api.HMCClient):
             == self.args.fresh
         )
 
-    def job_links(self, root, job, origin):
+    def check_job_document(self, root, job, origin):
         ns = job.tag[1:].partition("}")[0]
-        _api_profiles._placed(root, ns, "JobID", job)
-        _api_profiles._placed(root, ns, "Status", job)
+        for field in (
+            "JobID",
+            "Status",
+            "JobRequestInstance",
+            "RequestURL",
+            "Results",
+            "TargetUuid",
+            "TargetUUID",
+            "PartitionUUID",
+            "SystemUUID",
+            "ManagedSystemUUID",
+        ):
+            _api_profiles._placed(root, ns, field, job)
+        request = optional_element(job, ns, "JobRequestInstance")
+        echo = job if request is None else request
+        for field in ("JobParameters", "RequestedOperation"):
+            _api_profiles._placed(root, ns, field, echo)
         ident = observed(scalar(job, "JobID", ns))
         url = optional_element(job, ns, "RequestURL")
         relative = {
