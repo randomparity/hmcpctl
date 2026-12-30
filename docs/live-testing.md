@@ -297,7 +297,10 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   The script also stops on XML nil attributes, even on enclosing elements.
   An Atom title may be absent or give just the resource kind. A profile entry
   may also use `LogicalPartitionProfile:<name>` with its own exact profile name.
-  Any other suffix stops the script. These restrictions can stop otherwise
+  Any other suffix stops the script. Accept XML `type` only without a namespace
+  on a direct Atom title (text) or entry content (matching XML media and kind).
+  Other positions, including links, and namespaced declarations such as
+  `xsi:type` stop the script. These restrictions can stop otherwise
   valid replies. Follow the same cleanup procedure on uncertainty.
   Accept Atom job links only directly on the feed
   or entry. Check each original SELF path and the route the client will

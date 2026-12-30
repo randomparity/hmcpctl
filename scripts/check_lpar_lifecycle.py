@@ -1112,8 +1112,7 @@ def resource_placement(node, approved):
             net._attributes(child, net._METADATA)
 
 
-def error_field(key):
-    name = localname(key).casefold()
+def error_field(name):
     return name in {"httpstatus", "reasoncode", "message"} or "error" in name
 
 
@@ -1156,6 +1155,20 @@ def check_atom_declaration(item, parent, resource):
         require(item.text == kind)
 
 
+def check_attributes(item, direct):
+    for key in item.attrib:
+        name = localname(key).casefold()
+        require(name != "nil" and not error_field(name))
+        if name == "type":
+            require(key == "type" and item in direct)
+            # The envelope and entry readers check the values at these positions.
+            require(
+                item.tag == _ATOM + "title"
+                or item.tag == _ATOM + "content"
+                and direct[item].tag == _ATOM + "entry"
+            )
+
+
 def check_declarations(root, resource):
     direct = {child: parent for parent in envelopes(root) for child in parent}
     job = resource in _JOB_TAGS
@@ -1167,9 +1180,8 @@ def check_declarations(root, resource):
         if item.tag in ATOM_DECLARATIONS:
             require(item in direct)
             check_atom_declaration(item, direct[item], resource)
-        for key in item.attrib:
-            require(localname(key).casefold() != "nil" and not error_field(key))
-        if error_field(item.tag):
+        check_attributes(item, direct)
+        if error_field(localname(item.tag).casefold()):
             require(item in options)
             net._leaf(item, net._METADATA)
             require(item.text in {"true", "false", "1", "0"})

@@ -1869,7 +1869,7 @@ def check_stop(actual, expected, order, index, field):
     if (
         order[index] in {"system", "io"}
         and isinstance(field, tuple)
-        and field[0] in {"<content", "</feed>"}
+        and field[0] in {"<content", "</feed>", "<ManagedSystem ", "<VirtualIOServer "}
     ):
         assert actual == expected[: index + 1] + expected[-1:]
     if order[index] in {
@@ -2940,6 +2940,76 @@ MEMBERS = (
         if name in {"system", "io", "switch", "profiles", "member", "fresh", "console"}
     ]
 )
+
+
+XML_REPLIES = set(VIOS_ONLY) - {
+    "login",
+    "logout",
+    "summary",
+    "power",
+    "delete",
+    "absent",
+}
+
+
+def resource_marker(index):
+    if index in SAVE_REPLIES:
+        return "<JobResponse "
+    if index in GUEST_OBSERVATIONS:
+        return "<LogicalPartition "
+    if index in ATTACHED:
+        return "<ClientNetworkAdapter "
+    if index not in MEMBERS:
+        return "<feed "
+    kind = {
+        "console": "ManagementConsole",
+        "system": "ManagedSystem",
+        "io": "VirtualIOServer",
+        "switch": "VirtualSwitch",
+    }.get(VIOS_ONLY[index], "LogicalPartitionProfile")
+    return f"<{kind} "
+
+
+@pytest.mark.parametrize("index,lost", list(replies(VIOS_ONLY, XML_REPLIES)))
+def test_instance_type(cycle, monkeypatch, index, lost):
+    prefix = "instance" if lost or index == SAVE_REPLIES[-1] else "xsi"
+    declaration = (
+        f'xmlns:{prefix}="http://www.w3.org/2001/XMLSchema-instance" '
+        f'xmlns:web="{WEB_NS}" {prefix}:type="web:HttpErrorResponse" '
+    )
+    marker = resource_marker(index)
+    if index in positions("profiles")[-2:]:
+        uid = cycle.documents["member"][0].rsplit("/", 1)[1]
+        marker += (
+            f'xmlns="{UOM_NS}">\n        <Metadata><Atom><AtomID>{saved_uuid(uid)}'
+        )
+    field = marker.replace(" ", " " + declaration, 1)
+    exercise(cycle, monkeypatch, index=index, field=(marker, field), lost=lost)
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        ("<content>", '<title type="text">JobResponse</title><content>', True),
+        ("<content>", '<title type="html">JobResponse</title><content>', False),
+        ("<content>", '<content type="application/xml; type=JobResponse">', True),
+        (
+            "<content>",
+            '<content type="application/xml; type=HttpErrorResponse">',
+            False,
+        ),
+        ("<content>", '<content TYPE="application/xml">', False),
+        ("<content>", '<content xmlns:x="other" x:type="application/xml">', False),
+        ("<JobID>", '<JobID xmlns:q="other" q:type="HttpErrorResponse">', False),
+        ("<JobResponse ", '<JobResponse type="JobResponse" ', False),
+        ("<Status>", '<Status TYPE="HttpErrorResponse">', False),
+        ("<link ", '<link type="application/xml" ', False),
+    ],
+)
+def test_atom_type(cycle, monkeypatch, index, declaration):
+    marker, replacement, valid = declaration
+    exercise(cycle, monkeypatch, index=index, field=(marker, replacement), valid=valid)
 
 
 @pytest.mark.parametrize("index", MEMBERS)
