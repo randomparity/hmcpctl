@@ -58,6 +58,55 @@ operation requires private investigation. Stop and retain the evidence
 outside Git. Sequential reads cannot detect a change between samples that
 leaves no observable difference.
 
+## Standalone named-system inventory
+
+Run this read-only #2651 check independently of fleet inventory. No release
+credit or hardware authorization follows from its installation.
+
+1. Stop on unresolved recovery. Prepare a clean checkout with `just setup`.
+   Privately confirm the deployed full commit and imported facade. Review the
+   existing named profile, exact DNS or IPv4 host, explicit integer REST port,
+   credentials, CA or pin, effective SSH route and known hosts. Keep verification
+   enabled for both transports and use positive finite timeouts. Remove
+   overrides in any case including `GIT_*`, `HMC_*`, `SSL_CERT_FILE`,
+   `SSL_CERT_DIR`, `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
+2. Obtain and privately record approval for the commit, endpoint, profile,
+   unique system name and UUID, session, discovery across the HMC and the
+   reads below. Discovery includes native system inventory and REST system
+   summaries. Allow selected system detail and possible name search, scoped
+   guest and VIOS feeds, guest detail, optional profiles, quick states,
+   ownership descriptions and virtual switches. The flag acknowledges
+   prior approval. Do not run in CI or a `just` recipe.
+3. Require full visibility on a stable operating system with guests, VIOS
+   and switches. Use a system name starting with an ASCII letter, digit
+   or underscore. Subsequent characters may include dots, hyphens and
+   internal spaces. Confirm the native fields, CSV output and states for
+   this firmware. Quote the approved values and run once.
+
+```sh
+uv run --no-sync python scripts/check_system_inventory.py \
+  --profile '<profile>' --hmc-host '<host>' --system '<system-name>' \
+  --system-uuid '<system-uuid>' --approve-discovery
+```
+
+Compare `lssyscfg -r sys` UUID, name and operating state with discovery and
+detail. On that system compare `lssyscfg -r lpar` UUIDs, names, IDs, roles,
+Running or Not Activated states and guest descriptions with the scoped
+inventories, guest details, quick states and advisory ownership. Require
+one printable line per native record. An empty description can be absent
+in REST. Compare `lshwres -r virtualio --rsubtype vswitch` fields `vswitch`
+and `switch_mode` by name, ignoring mode case. Numeric switch IDs and UUIDs
+are checked for uniqueness on REST only. No profile comparison is made.
+
+Expect seven short commit results with `cleanup=not-needed`. Only seven
+passes give exit 0. Exit 2 means local refusal, 1 a session, comparison or
+read failure and 130 interruption. The first result includes session setup.
+A rejected logoff marks the last result as failed even if the switches match.
+A lost logoff may leave a session until timeout. Stop on missing, skipped or
+failed evidence. Investigate privately outside Git. No resource is changed.
+Sequential observations cannot detect a change hidden between samples or a
+shared omission.
+
 ## Standalone volume-group inventory pilot
 
 This read-only pilot implements #2631 under #2630; it gives no release credit.
