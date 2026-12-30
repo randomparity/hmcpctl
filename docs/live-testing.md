@@ -250,7 +250,14 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
 ```
 
 - Before the baseline, read the management console UUID and version. Require
-  agreement on the two later version reads. Check each resource link in its
+  agreement on the two later version reads. The console entry UUID and its
+  supplied AtomID must agree. The feed ID identifies the collection. Expect one
+  direct VersionInfo with Version, Release and ServicePackName. Stop on conflicting
+  attributes, misplaced declarations or unfamiliar version fields. Check any
+  BaseVersion and ManagementConsoleCurrentLevel against the same level.
+  Expect forms such as `V10R3` and `V10 R3 SP1060 / MF71703`.
+  Offline tests isolate these fields because the full capture includes
+  unsupported ManagedSystems links. Check each resource link in its
   original position. Match Atom SELF to the requested feed or identified
   member and console links to this console or its collection. Match explicit
   parent paths to the approved system and guest. Check referenced partitions

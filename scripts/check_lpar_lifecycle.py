@@ -703,12 +703,7 @@ class ControlClient(api.HMCClient):
         pairs = checked_entries(root, response, kind, path)
         if kind == "ManagementConsole":
             [(entry, node)] = pairs
-            version = tuple(
-                scalar(node, "VersionInfo/" + name)
-                for name in ("Version", "Release", "ServicePackName")
-            )
-            identity = (_entry_key(entry), version)
-            check_field(node, "Metadata/Atom/AtomID", identity[0])
+            identity = console_observation(root, entry, node)
             require(self.console is None or self.console == identity)
             self.console = identity
         approved = set()
@@ -1161,6 +1156,73 @@ REPORTING_OPTIONS = {
         _UOM + "RedundantErrorPathReportingCapable",
     },
 }
+
+
+CONSOLE_LEVEL = ("Version", "Release", "ServicePackName")
+VERSION_FIELDS = {*CONSOLE_LEVEL, "BuildLevel", "Maintenance", "Minor"}
+
+
+def version_fields(info):
+    net._attributes(info, net._METADATA)
+    net._unique_children(info)
+    for child in info:
+        if child.tag == _UOM + "Metadata":
+            net._metadata(child)
+        else:
+            require(
+                child.tag == _UOM + localname(child.tag)
+                and localname(child.tag) in VERSION_FIELDS
+            )
+            net._leaf(child, net._METADATA)
+            require(re.fullmatch("[0-9]+", observed(child.text)))
+    return tuple(observed(scalar(info, name)) for name in CONSOLE_LEVEL)
+
+
+def console_observation(root, entry, node):
+    uid = _entry_key(entry)
+    net._attributes(node, net._METADATA)
+    require_element_content(node)
+    info = observed(optional_element(node, UOM_NS, "VersionInfo"))
+    level = version_fields(info)
+    metadata = optional_element(node, UOM_NS, "Metadata")
+    if metadata is not None:
+        net._metadata(metadata)
+        check_field(node, "Metadata/Atom/AtomID", uid)
+    base = optional_element(node, UOM_NS, "BaseVersion")
+    if base is not None:
+        net._leaf(base, net._METADATA)
+        require(base.text == f"V{level[0]}R{level[1]}")
+    current = optional_element(node, UOM_NS, "ManagementConsoleCurrentLevel")
+    if current is not None:
+        net._leaf(current, net._METADATA)
+        pattern = rf"V{level[0]} R{level[1]} SP{level[2]} / MF[0-9]+"
+        require(re.fullmatch(pattern, observed(current.text)))
+    direct = {node, info, base, current, *info}
+    direct.update(source.find(_ATOM + "id") for source in envelopes(root))
+    direct.update(
+        optional_element(node, UOM_NS, "Metadata/Atom/" + name)
+        for name in ("AtomID", "AtomCreated")
+    )
+    reserved = {
+        "id",
+        "uuid",
+        "atomid",
+        "atomcreated",
+        "managementconsole",
+        "managementconsoleuuid",
+        "managementconsoleid",
+        "consoleuuid",
+        "consoleid",
+        "versioninfo",
+        "baseversion",
+        "managementconsolecurrentlevel",
+    }
+    reserved.update(name.casefold() for name in VERSION_FIELDS)
+    for item in root.iter():
+        require(all(localname(key).casefold() not in reserved for key in item.attrib))
+        if localname(item.tag).casefold() in reserved:
+            require(item in direct)
+    return uid, level
 
 
 def declared_profile_name(entry, node):

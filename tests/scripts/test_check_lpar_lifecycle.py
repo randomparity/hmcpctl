@@ -2505,6 +2505,73 @@ def test_console_version(cycle, monkeypatch, index):
     exercise(cycle, monkeypatch, index=index, field=(">1060<", f">{version}<"))
 
 
+@pytest.mark.parametrize("index", positions("console"))
+@pytest.mark.parametrize(
+    "field",
+    [
+        ("<ServicePackName>1060", '<ServicePackName ServicePackName="1059">1060'),
+        ("<VersionInfo>", "<VersionInfo>" + VERSION.replace("1060", "1059")),
+        ("<Version>", '<Version Release="2">'),
+        ("<Release>", '<Release other="2">'),
+        ("<VersionInfo>", '<VersionInfo ServicePackName="1059">'),
+        ("<VersionInfo>", "<VersionInfo>1059"),
+        ("<VersionInfo>", "<VersionInfo><ServicePack>1059</ServicePack>"),
+        (
+            "<VersionInfo>",
+            "<VersionInfo><Metadata><Atom><AtomID>other</AtomID></Atom></Metadata>",
+        ),
+        ("<VersionInfo>", "<VersionInfo><Release>2</Release>"),
+        ("<Version>10</Version>", ""),
+        ("<VersionInfo>", "<BaseVersion>V10R2</BaseVersion><VersionInfo>"),
+        ("<VersionInfo>", "<Other><Release>2</Release></Other><VersionInfo>"),
+        (
+            "<VersionInfo>",
+            "<ManagementConsoleUUID>other</ManagementConsoleUUID><VersionInfo>",
+        ),
+        ("<VersionInfo>", '<Other xmlns:c="other" c:version="9"/><VersionInfo>'),
+        ("<Atom>", '<Atom AtomID="other">'),
+        ("<AtomID>", "<AtomID>other"),
+        (
+            "<VersionInfo>",
+            "<Other><ManagementConsoleCurrentLevel/></Other><VersionInfo>",
+        ),
+        ("<VersionInfo>", "<Other><AtomID>other</AtomID></Other><VersionInfo>"),
+        ("<VersionInfo>", "<Other><id>other</id></Other><VersionInfo>"),
+    ],
+)
+def test_console_claims(cycle, monkeypatch, index, field):
+    exercise(cycle, monkeypatch, index=index, field=field)
+
+
+@pytest.mark.parametrize("index", positions("console"))
+def test_console_atom_id(cycle, monkeypatch, index):
+    field = (f"<AtomID>{cycle.vios}", f"<AtomID>{cycle.system}")
+    exercise(cycle, monkeypatch, index=index, field=field)
+
+
+@pytest.mark.parametrize("index", positions("console"))
+@pytest.mark.parametrize("service_pack", ["SP1060", "SP1059"])
+def test_console_capture(cycle, monkeypatch, index, service_pack):
+    body = live_fixture("rest-management-console")["body"]
+    level = ""
+    for name in ("VersionInfo", "BaseVersion", "ManagementConsoleCurrentLevel"):
+        start = body.index(f"<{name} ")
+        end = body.index(f"</{name}>") + len(f"</{name}>")
+        level += body[start:end]
+    level = changed(level, "SP1060", service_pack)
+    original = cycle.documents["console"][1]
+    control = changed(original, VERSION, level)
+    # Give the collection its own identity to detect conflation with the member.
+    control = changed(control, "<entry ", f"<id>{cycle.system}</id><entry ")
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(original, control),
+        valid=service_pack == "SP1060",
+    )
+
+
 @pytest.mark.parametrize("index", positions("console")[1:])
 def test_console_identity(cycle, monkeypatch, index):
     original = cycle.documents["console"][1]
