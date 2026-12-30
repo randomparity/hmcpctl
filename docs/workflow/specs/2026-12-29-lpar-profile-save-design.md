@@ -72,6 +72,34 @@ Allow a rotating UUID suffix, a matching entry nulljobs companion and a relative
 LogicalPartition save request echo with absent or exact via relation. The companion
 cannot choose the route. Match console links against the recorded console.
 
+## Agreement before projection
+
+Check each reply at the same guard, including the submission, each poll, the
+verification job read and both saved profile feed/detail pairs. A later match
+never repairs an earlier contradiction.
+
+1. Transport. Check framing, approved route and status. Match any Atom type to
+   the root, PowerVM media to the namespace and declared type to the actual
+   resource. Generic XML without a type makes no claim about the kind. Stop on a
+   conflicting header even with a successful job body.
+2. Envelope. Require direct Atom declarations and match any category scheme and
+   term to the resource namespace and kind. Check title, inline type and links
+   before flattening. Reject a declaration of an error or different member,
+   including one in the feed.
+3. Fields. Check HMC diagnostics across the entire original XML, including
+   attributes and surrounding elements. Require agreement on the request,
+   observations, status and results above. Reject ReasonCode, Message, HTTPStatus
+   and error evidence even beside a matching status or saved profile.
+
+Reuse the existing media, framing and XML helpers. Keep reporting booleans in
+their observed locations. Job progress may contain NLSMessage, MessageKey and
+UntranslatedMessage. These names do not declare an HMC Message field.
+Preserve the first refusal on default name collision before the ownership stamp,
+on inconsistent system identity including unsupported ManagedSystemUUID in
+profiles, and on console or guest errors before any dependent operation.
+After creation, require private cleanup on any such refusal and never delete.
+Retain the same one-job sequence and operation output.
+
 ## Failure model
 
 Actors and deployments
