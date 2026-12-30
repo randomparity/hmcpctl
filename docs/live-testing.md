@@ -99,11 +99,13 @@ and `switch_mode` by name, ignoring mode case. Numeric switch IDs and UUIDs
 are checked for uniqueness on REST only. No profile comparison is made.
 
 Expect seven short commit results with `cleanup=not-needed`. Only seven
-passes give exit 0. Exit 2 means local refusal, 1 failed comparison or read
-and 130 interruption. Stop on missing, skipped or failed evidence. Investigate
-privately outside Git. No resource is changed. A lost logoff may leave a
-session until timeout. Sequential observations cannot detect a change hidden
-between samples or a shared omission.
+passes give exit 0. Exit 2 means local refusal, 1 a session, comparison or
+read failure and 130 interruption. The first result includes session setup.
+A rejected logoff marks the last result as failed even if the switches match.
+A lost logoff may leave a session until timeout. Stop on missing, skipped or
+failed evidence. Investigate privately outside Git. No resource is changed.
+Sequential observations cannot detect a change hidden between samples or a
+shared omission.
 
 ## Standalone volume-group inventory pilot
 
