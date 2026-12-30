@@ -621,9 +621,11 @@ hold. Neither implementation nor rehearsal grants hardware access or credit.
 1. Use a clean prepared checkout and confirm its deployed full commit
    against the approved candidate. Secure exclusive access through recovery
    to the named system, running VIOS, volume group and owned, inactive
-   disposable client. Require full visibility, stable configuration, no
-   pending changes and no prior uncertain submission. Verify the profile's
-   exact host, REST and SSH ports, owner and TLS and SSH trust independently.
+   disposable AIX or Linux client (`aixlinux`). Require full visibility,
+   stable configuration, no pending changes and no prior uncertain submission.
+   Set an explicit integer REST `port` in the named profile. Independently
+   verify the exact host, REST port, effective SSH route and port, owner,
+   TLS trust and SSH host key.
    Remove environment overrides including HMC, Git, proxy and TLS settings.
 2. Privately record the approved commit, endpoint, names, UUIDs, partition IDs,
    ownership stamp and power states. Record volume group identities and disks
