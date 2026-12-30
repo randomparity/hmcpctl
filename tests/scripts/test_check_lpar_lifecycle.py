@@ -1332,6 +1332,10 @@ def job_reply(lab):
     )
 
 
+def saved_uuid(original):
+    return changed(original, "4-", "6-")
+
+
 def cycle_documents(lab, *, saved_io):
     docs = lab.documents
     for key in ("list", "guest"):
@@ -1346,7 +1350,7 @@ def cycle_documents(lab, *, saved_io):
         docs[key] = path, prefix + resources + suffix
     profile_path, default = docs["member"]
     original = profile_path.split("/")[-1]
-    saved = original.replace("4-", "6-", 1)
+    saved = saved_uuid(original)
     fresh = (
         default.replace(CPU + MEMORY, "")
         .replace(original, saved)
@@ -2072,6 +2076,58 @@ SAVE_REPLIES = positions("save") + positions("job")
 SAVED_READS = positions("fresh") + positions("profiles")[-2:]
 
 
+@pytest.mark.parametrize(
+    "index,marker",
+    [(i, "<Version>") for i in positions("console")]
+    + [(i, "<Status>") for i in SAVE_REPLIES]
+    + [(i, "<ParameterValue>0") for i in positions("job")[1:]]
+    + [(i, "<ProfileName>saved") for i in SAVED_READS]
+    + [(i, "<ProfileName>default") for i in positions("profiles") + positions("member")]
+    + [(i, "<VersionInfo>") for i in positions("console")]
+    + [(i, "<JobResponse xmlns") for i in SAVE_REPLIES]
+    + [(i, "<ProfileMemory>") for i in SAVED_READS],
+)
+def test_nil_declaration(cycle, monkeypatch, index, marker):
+    nil = ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"'
+    separator = " " if " " in marker else ">"
+    field = marker.replace(separator, nil + separator, 1)
+    exercise(cycle, monkeypatch, index=index, field=(marker, field))
+
+
+@pytest.mark.parametrize(
+    "index,name",
+    [(i, "default") for i in positions("profiles") + positions("member")]
+    + [(i, "saved") for i in SAVED_READS],
+)
+@pytest.mark.parametrize("suffix", ["", ":saved", ":default"])
+def test_profile_title(cycle, monkeypatch, index, name, suffix):
+    uid = cycle.documents["member"][0].rsplit("/", 1)[1]
+    if name == "saved":
+        uid = saved_uuid(uid)
+    marker = f"<id>{uid}</id>"
+    title = f"<title>LogicalPartitionProfile{suffix}</title>"
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(marker, marker + title),
+        valid=suffix in {"", ":" + name},
+    )
+
+
+@pytest.mark.parametrize("index", positions("profiles") + SAVE_REPLIES)
+@pytest.mark.parametrize("suffix", ["", ":other"])
+def test_feed_title(cycle, monkeypatch, index, suffix):
+    kind = "JobResponse" if index in SAVE_REPLIES else "LogicalPartitionProfile"
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=("</feed>", f"<title>{kind}{suffix}</title></feed>"),
+        valid=not suffix,
+    )
+
+
 @pytest.mark.parametrize("index", positions("profiles")[-2:])
 @pytest.mark.parametrize(
     "scheme,kind",
@@ -2170,6 +2226,7 @@ def test_web_job(cycle, monkeypatch, index, declaration):
     [
         ("</feed>", "<ErrorData/></feed>"),
         ("<content>", "<title>HttpErrorResponse</title><content>"),
+        ("<content>", "<title>JobResponse:other</title><content>"),
         ("<JobID>", f'<title xmlns="{ATOM_NS}">HttpErrorResponse</title><JobID>'),
         ("<content>", f'<category scheme="{WEB_NS}" term="JobResponse"/><content>'),
         ("</feed>", '<category term="HttpErrorResponse"/></feed>'),
@@ -2668,6 +2725,8 @@ def test_owner_again(cycle, index):
 def test_native_changes(cycle, reply):
     code, _, writes = cycle.cycle(reply)
     assert (code, writes) == (1, (1, 1, 0))
+    assert cycle.attach.called
+    assert cycle.ssh.call_count > reply[0]
     assert cycle.save.called == (reply[0] >= 15)
 
 

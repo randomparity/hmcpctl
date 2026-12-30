@@ -798,7 +798,7 @@ class ControlClient(api.HMCClient):
         if kind in {"LogicalPartition", "VirtualIOServer"}:
             self.partitions(pairs, kind, origin, collection=collection)
         if kind == PROFILE_KIND:
-            names = [observed(scalar(node, "ProfileName")) for _, node in pairs]
+            names = [declared_profile_name(entry, node) for entry, node in pairs]
             if collection:
                 require(sorted(names) == self.profile_names())
             for entry, node in pairs:
@@ -1136,8 +1136,28 @@ REPORTING_OPTIONS = {
 }
 
 
+def declared_profile_name(entry, node):
+    name = observed(scalar(node, "ProfileName"))
+    title = entry.find(_ATOM + "title")
+    if title is not None:
+        require(title.text in {PROFILE_KIND, f"{PROFILE_KIND}:{name}"})
+    return name
+
+
+def check_atom_declaration(item, parent, resource):
+    kind = localname(resource)
+    if item.tag == _ATOM + "category":
+        require(item.get("term") == kind)
+        scheme = item.get("scheme")
+        require(scheme is None or resource == f"{{{scheme}}}{kind}")
+    # A profile entry's title needs its paired ProfileName from check_inventory.
+    profile_entry = kind == PROFILE_KIND and parent.tag == _ATOM + "entry"
+    if item.tag == _ATOM + "title" and not profile_entry:
+        require(item.text == kind)
+
+
 def check_declarations(root, resource):
-    direct = {child for parent in envelopes(root) for child in parent}
+    direct = {child: parent for parent in envelopes(root) for child in parent}
     job = resource in _JOB_TAGS
     options = set()
     for item in root.iter():
@@ -1146,12 +1166,9 @@ def check_declarations(root, resource):
             options.update(child for child in item if child.tag in allowed)
         if item.tag in ATOM_DECLARATIONS:
             require(item in direct)
-            if item.tag == _ATOM + "category":
-                kind = localname(resource)
-                require(item.get("term") == kind)
-                scheme = item.get("scheme")
-                require(scheme is None or resource == f"{{{scheme}}}{kind}")
-        require(not any(error_field(key) for key in item.attrib))
+            check_atom_declaration(item, direct[item], resource)
+        for key in item.attrib:
+            require(localname(key).casefold() != "nil" and not error_field(key))
         if error_field(item.tag):
             require(item in options)
             net._leaf(item, net._METADATA)

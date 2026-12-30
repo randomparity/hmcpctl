@@ -294,6 +294,11 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   in the surrounding feed. Check response and inline type declarations against
   the actual wrapper or resource. Stop on explicit HMC diagnostics, including
   ReasonCode and Message, even alongside successful status or saved settings.
+  The script also stops on XML nil attributes, even on enclosing elements.
+  An Atom title may be absent or give just the resource kind. A profile entry
+  may also use `LogicalPartitionProfile:<name>` with its own exact profile name.
+  Any other suffix stops the script. These restrictions can stop otherwise
+  valid replies. Follow the same cleanup procedure on uncertainty.
   Accept Atom job links only directly on the feed
   or entry. Check each original SELF path and the route the client will
   request against the job ID. Only a rotating UUID can extend that path.
