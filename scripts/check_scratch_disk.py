@@ -427,7 +427,7 @@ async def adapters(client):
     known = [(str(i), name) for name, i in client.numbers.items()]
     require(_virtual_slots_consistent(slots, known_partitions=known))
     return {
-        (r["lpar_name"], r["slot_num"]): (
+        (r["lpar_name"], r["lpar_id"], r["slot_num"]): (
             r["adapter_type"],
             r["remote_lpar_name"],
             r["remote_lpar_id"],
@@ -453,10 +453,12 @@ def mapped(client, row, slots, guests):
     [(slot, (_, owner, peer))] = guests.items()
     require((slot, owner, peer) == (remote, vios, local))
     require(
-        slots.pop((a.vios, str(local))) == ("server", a.lpar, str(guest), str(remote))
+        slots.pop((a.vios, str(vios), str(local)))
+        == ("server", a.lpar, str(guest), str(remote))
     )
     require(
-        slots.pop((a.lpar, str(remote))) == ("client", a.vios, str(vios), str(local))
+        slots.pop((a.lpar, str(guest), str(remote)))
+        == ("client", a.vios, str(vios), str(local))
     )
 
 
@@ -479,7 +481,7 @@ async def cycle(client):
     baseline, prior, guests = await inspect_state(client)
     client.original = baseline, prior, guests
     require(not guests)
-    for (local, _), (_, remote, remote_id, _) in prior.items():
+    for (local, _, _), (_, remote, remote_id, _) in prior.items():
         require(a.lpar not in (local, remote))
         require(remote_id != str(client.numbers[a.lpar]))
     for identity, row in baseline.items():

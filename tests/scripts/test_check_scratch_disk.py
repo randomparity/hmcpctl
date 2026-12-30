@@ -264,6 +264,11 @@ class Lab:
         self.reads.add(("slots", self.phase))
         if self.fault == "guest by number":
             return fields + "\nvios,1,19,server,,2,9"
+        if self.fault == "peer partition":
+            number = 5 if self.phase == 3 else 3
+            fields += f"\nother,{number},9,client,altvios,4,8\naltvios,4,8,server,,3,9"
+            if self.phase != 2:
+                return fields
         server = "vios,1,11,server,lpar,2,7"
         if self.phase == 2:
             return fields + "\n" + server + "\nlpar,2,7,client,vios,1,11"
@@ -397,6 +402,7 @@ def test_no_create(lab, fault):
         ("still mapped", 3),
         ("client remains", 3),
         ("orphan", 3),
+        ("peer partition", 3),
         ("unreadable", 3),
         ("lost peer", 4),
     ],
