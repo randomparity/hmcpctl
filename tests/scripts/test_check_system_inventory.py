@@ -295,6 +295,7 @@ def test_fallback(lab, drift):
 def test_missing(lab):
     lab.routes[lab.guests] = feed(lab.first)
     lab.check(1, 1)
+    assert lab.switches not in {call.args[1] for call in lab.ssh.await_args_list}
 
 
 def test_foreign(lab):
