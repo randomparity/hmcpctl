@@ -122,7 +122,14 @@ def post(lab, request):
         raise asyncio.CancelledError
     if (lab.fault, target) in {("lost", CPU), ("restore", BASE)}:
         raise httpx.ReadError("private")
-    return httpx.Response(200, text=guest(lab, "reply"))
+    reply = guest(lab, "reply")
+    if lab.fault == "stopped":
+        reply = reply.replace(
+            "<PartitionState>running", "<PartitionState>not activated"
+        )
+    if lab.fault == "drift" and target == BASE:
+        reply = reply.replace("<MaximumProcessors>4", "<MaximumProcessors>8")
+    return httpx.Response(200, text=reply)
 
 
 def read(lab, request):
@@ -351,10 +358,19 @@ def test_both(lab):
         *((f, 1, [CPU, BASE, MEM], PASS, STOP) for f in ("memory", "saved_mem")),
         *(
             (f, 1, [CPU], STOP, SKIP)
-            for f in ("saved", "still", "busy", "unknown", "reply", "profile")
+            for f in (
+                "saved",
+                "still",
+                "busy",
+                "unknown",
+                "reply",
+                "profile",
+                "stopped",
+            )
         ),
         ("cleanup", 1, [CPU, BASE], STOP, SKIP),
         ("unreadable", 1, [CPU, BASE], STOP, SKIP),
+        ("drift", 1, [CPU, BASE], "FAIL restored", SKIP),
         ("lost", 1, [CPU, BASE], "FAIL restored", SKIP),
         ("restore", 1, [CPU, BASE], "FAIL restored", SKIP),
         ("interrupt", 130, [CPU, BASE], "INTERRUPTED restored", SKIP),

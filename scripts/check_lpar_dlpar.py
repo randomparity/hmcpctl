@@ -160,13 +160,18 @@ class Result:
     cleanup: str = "not-needed"
 
 
-def quantities(resource, uuid, processor_row, mem):
+def checked_snapshot(resource, uuid, processor_row):
     snap = current._snapshot(resource, uuid, processor_row)
     require(snap["state"] == "running" and snap["partition_type"] == "AIX/Linux")
     require(not snap["operation_in_progress"] and snap["rmc"] == "active")
     require(snap["processor_mode"] == "ded" and not snap["shared"])
     require(snap["dynamic_processor"] == "true" and snap["dynamic_memory"] == "true")
     require(snap["change_location"].current_profile_sync == "Disabled")
+    return snap
+
+
+def quantities(resource, uuid, processor_row, mem):
+    snap = checked_snapshot(resource, uuid, processor_row)
     require(
         snap["current_processors"]
         == snap["runtime_processors"]
@@ -412,26 +417,33 @@ class Check(api.HMCClient):
                     system_name_or_uuid=args.system_uuid,
                     ownership_override=False,
                 )
-            require(
-                self.sent and ack.change_location.current_profile_sync == "Disabled"
-            )
-            if not ack.resource:
+            if not self.sent or not ack.resource:
                 raise ValueError("Missing acknowledgment")
-            reply: dict[str, Any] = dict(ack.resource)
-            self.identity(reply)
-            cpu = reply["PartitionProcessorConfiguration"][
-                "DedicatedProcessorConfiguration"
-            ]
-            require(
-                integer(cpu["DesiredProcessors"], "DesiredProcessors") == wanted.cpu
-            )
-            mem = reply["PartitionMemoryConfiguration"]
-            require(integer(mem["DesiredMemory"], "DesiredMemory") == wanted.memory)
+            self.check_reply(ack.resource, wanted)
         except INTERRUPTS:
             self.result.outcome = "INTERRUPTED"
             raise
         finally:
             self.guard = False
+
+    def check_reply(self, reply, wanted):
+        # A POST may still echo the old allocation. Compare its control fields
+        # to the requested edit. Only a new native sample can prove the effect.
+        self.identity(reply)
+        cpu = reply["PartitionProcessorConfiguration"]
+        active = cpu["CurrentDedicatedProcessorConfiguration"]
+        count = integer(active["CurrentProcessors"], "CurrentProcessors")
+        require(count in (self.state.cpu, wanted.cpu))
+        expected = self.processor_row | {
+            "curr_procs": str(count),
+            "pend_procs": str(wanted.cpu),
+        }
+        entry = {"UUID": self.args.lpar_uuid, "Resource": reply}
+        snap = checked_snapshot(entry, self.args.lpar_uuid, expected)
+        require(bounds(snap) == wanted.bounds)
+        require(snap["desired_memory_mib"] == wanted.memory)
+        for key in ("current_memory_mib", "runtime_memory_mib"):
+            require(snap[key] in (self.state.memory, wanted.memory))
 
     async def restore(self, op, baseline, temporary):
         require(await self.sample() == temporary)
