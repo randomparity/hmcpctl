@@ -479,7 +479,9 @@ async def cycle(client):
     baseline, prior, guests = await inspect_state(client)
     client.original = baseline, prior, guests
     require(not guests)
-    require(all(a.lpar not in (name, value[1]) for (name, _), value in prior.items()))
+    for (local, _), (_, remote, remote_id, _) in prior.items():
+        require(a.lpar not in (local, remote))
+        require(remote_id != str(client.numbers[a.lpar]))
     for identity, row in baseline.items():
         require(identity.split("/")[1] != a.target)
         require(not same(mapping_lpar_uuid(row), a.lpar_uuid))

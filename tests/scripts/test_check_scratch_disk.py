@@ -250,7 +250,12 @@ class Lab:
             )
         if not command.startswith("lshwres -r virtualio "):
             raise AssertionError(command)
+        return self.slots(fields)
+
+    def slots(self, fields):
         self.reads.add(("slots", self.phase))
+        if self.fault == "guest by number":
+            return fields + "\nvios,1,19,server,,2,9"
         server = "vios,1,11,server,lpar,2,7"
         if self.phase == 2:
             return fields + "\n" + server + "\nlpar,2,7,client,vios,1,11"
@@ -353,7 +358,7 @@ def test_override(lab, monkeypatch, fault):
 
 
 @pytest.mark.parametrize(
-    "fault", ["wrong target", "unowned", "collision", "missing size"]
+    "fault", ["wrong target", "unowned", "collision", "missing size", "guest by number"]
 )
 def test_no_create(lab, fault):
     lab.run(fault, 0, cleanup="not-needed")
