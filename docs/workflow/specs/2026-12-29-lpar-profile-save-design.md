@@ -91,6 +91,17 @@ never repairs an earlier contradiction.
    observations, status and results above. Reject ReasonCode, Message, HTTPStatus
    and error evidence even beside a matching status or saved profile.
 
+Treat each declaration and its value as one observation. Reject a nil
+attribute, including on a surrounding element, even if text is present. Keep
+absent and exact kind-only Atom titles where supported. A profile entry may
+also use `LogicalPartitionProfile:<name>` only with its own exact ProfileName.
+Compare the complete title without trimming, splitting the name or consulting
+another entry. This includes the pre-submit default and both saved feed/detail
+pairs. Refuse any other suffix, including on feeds or job entries. A title
+suffix has no single meaning across resources. For example, system fixtures
+use both names and machine identifiers. The standalone check can therefore
+stop on valid but unsupported layouts. Keep this policy local to the script.
+
 Reuse the existing media, framing and XML helpers. Keep reporting booleans in
 their observed locations. Job progress may contain NLSMessage, MessageKey and
 UntranslatedMessage. These names do not declare an HMC Message field.
@@ -146,4 +157,7 @@ profile and current reads. Assert the first comparable conflict stops progress,
 no subsequent mutation occurs and output reports the correct operation and cleanup.
 Cover the name boundary, valid rotating links, rejected spellings, feed errors,
 contradictory profile contents, unchanged controls sharing the guest MAC, lost
-replies, interruption and incomplete restoration.
+replies, interruption and incomplete restoration. Alter job status, terminal
+return code, console version and profile evidence with nil declarations. Vary
+a single title while holding the body fixed. Check actual native row consumption,
+attachment and save separately when the native control disagrees.
