@@ -127,6 +127,33 @@ profiles, and on console or guest errors before any dependent operation.
 After creation, require private cleanup on any such refusal and never delete.
 Retain the same one-job sequence and operation output.
 
+## Which observation establishes console support
+
+At admission, before submitting and before verifying, inspect one complete
+ManagementConsole feed with one entry. Match the UUID in the entry ID to any
+supplied direct resource metadata AtomID. The feed ID identifies the collection.
+Retain the existing route and link checks. Reject alternate and misplaced UUID
+claims across the reply, including attributes or additional nested identities.
+
+Require exactly one direct UOM VersionInfo. Accept only the three measured
+fields Version, Release and ServicePackName, optional captured numeric
+BuildLevel, Maintenance and Minor, and metadata. Require unique, unambiguous
+scalar values with supported renderer attributes. Reject competing claims
+anywhere in the response, including an entire extra tuple. Match a supplied
+direct BaseVersion to the same version and release in V10R3 form. Match
+any direct ManagementConsoleCurrentLevel to the same version, release
+and service pack using the captured V10 R3 SP1060 / MF71703 format. The
+suffix identifies a fix. It cannot supply the service pack. Keep the
+existing profile minimum version gate. Compare the three measured fields
+and entry UUID with admission before any dependent operation. The extra
+fields never establish console eligibility.
+
+Use the version fragment from the console capture with a distinct feed ID
+as a positive control. The complete capture includes unrelated ManagedSystems
+links that this procedure already refuses. Keep that limit. Mutate one reply
+in both labs. Require no creation at admission and required cleanup without
+deletion on the two subsequent refusals.
+
 ## Which replies may carry a job
 
 Only the save submission, job polls and verification job read can supply job
