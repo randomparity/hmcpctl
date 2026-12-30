@@ -485,7 +485,9 @@ async def cycle(client):
     for identity, row in baseline.items():
         require(identity.split("/")[1] != a.target)
         require(not same(mapping_lpar_uuid(row), a.lpar_uuid))
-        require(not disk_mappings([row], a.group_uuid, a.disk))
+    prior_mappings = tuple(baseline.values())
+    planned = storage.VirtualDiskIdentity(a.disk, None, a.capacity_mib)
+    storage._reject_references(prior_mappings, planned)
     prefix = (client, a.vios_uuid)
     client.expected = resource_link_key(client.group_path)
     created = await api.create_virtual_disk(
@@ -494,7 +496,7 @@ async def cycle(client):
     require(created.job is None)
     client.created()
     require(await inspect_state(client) == (baseline, prior, {}))
-    storage._reject_references(tuple(baseline.values()), client.disk)
+    storage._reject_references(prior_mappings, client.disk)
 
     result.index = 1
     client.expected = resource_link_key(client.map_path)

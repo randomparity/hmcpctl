@@ -193,6 +193,14 @@ class Lab:
     def mappings(self, request):
         active = self.phase == 2
         xml = self.mapped() if active else self.server("")
+        if self.fault == "mapped collision":
+            peer = (
+                MAPPING.replace(LPAR, OTHER)
+                .replace(GROUP, PROFILE)
+                .replace("vtscsi0", "vtscsi1")
+                .replace("RemoteLogicalPartitionID>2", "RemoteLogicalPartitionID>3")
+            )
+            xml = self.server(peer)
         tag = "mapping"
         if self.phase == 3 and self.fault == "still mapped":
             xml = (
@@ -358,7 +366,15 @@ def test_override(lab, monkeypatch, fault):
 
 
 @pytest.mark.parametrize(
-    "fault", ["wrong target", "unowned", "collision", "missing size", "guest by number"]
+    "fault",
+    [
+        "wrong target",
+        "unowned",
+        "collision",
+        "mapped collision",
+        "missing size",
+        "guest by number",
+    ],
 )
 def test_no_create(lab, fault):
     lab.run(fault, 0, cleanup="not-needed")
