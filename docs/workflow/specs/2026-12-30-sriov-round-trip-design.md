@@ -2,8 +2,9 @@
 
 ## Scope
 
-For #2637 under #2630, exercise the four SR-IOV facade operations together in
-one standalone script. Use the [ADR 0056](../../adr/0056-evidence-bounded-sriov-logical-port-assignment.md)
+[Operators](../../../PROJECT_GOAL.md) need to verify which hardware changed
+and what cleanup restored. For #2637 under #2630, exercise the four SR-IOV
+facade operations together in one standalone script. Use the [ADR 0056](../../adr/0056-evidence-bounded-sriov-logical-port-assignment.md)
 mutation environment with a working REST create and SaveCurrentConfig.
 Fresh save must persist the Ethernet port in the named profile. This is
 a lab requirement to check on each run, not an established firmware guarantee.
@@ -20,14 +21,21 @@ Preserve UUID spelling on the wire. Keep hardware out of CI and just.
    physical and logical port is free. Compare facade results to fresh native
    reads. Require the mutation environment and capacity headroom and granularity.
 2. Create one disposable AIX/Linux guest in the exclusive window. Refuse
-   CLI creation fallback. Bind the original UUID, partition number, inactive
+   CLI creation fallback on rejected or unreadable replies. Match the system
+   on repeated resolutions. Before stamping, compare the receipt with the
+   native inventory delta. Bind the original UUID, partition number, inactive
    state, stamp with unique caller, and empty default profile across reads.
    Refuse a reused name or identity. Recheck the port before assigning.
+   Retain the other configured ports on the adapter as controls. Refuse
+   sibling ownership or capacity changes, including an extra attachment.
 3. Require a changed dynamic assignment, the same empty profile, and the exact
    effective parent, owner and capacity. Save once under a fresh name, wait
    on the original job and verify it. Save verification compares ordinary
    resources only. Independently read the native profile field for the sole
    port and its capacity before permitting removal.
+   Use the [private requirement](2026-12-30-sriov-preconditions-design.md)
+   in the same task around each SR-IOV write. Supply the exact guest, system,
+   selector and profile with the approved empty or just-observed saved field.
 4. Require a changed profile removal with that exact prior value and an empty
    result. Recheck both profiles and the still-owned effective port. Delete
    only that inactive guest. Require direct UUID absence, restored native
@@ -36,7 +44,16 @@ Preserve UUID spelling on the wire. Keep hardware out of CI and just.
    cleanup. A failure or interruption stops further mutations. After an
    uncertain write take bounded readback, never replay. Only proven final
    restoration can clear cleanup, even after a lost delete reply. A lost
-   reply still fails the run. Stop for approved private recovery otherwise.
+   reply still fails the run. Preserve interruption status on readback failure. Stop for approved private recovery otherwise.
+
+## Evidence boundaries
+
+Use existing product readers on the receipt and scoped guest responses.
+The facade returns only after stamping and can resolve a changed name inside
+a mutation. A comparison only after return would be too late. Keep the
+lifecycle safeguards by using the facade for setup. No caller changes.
+Read the saved Ethernet field directly because save verification omits it.
+Check just the fields needed to attribute this port and percentage.
 
 ## Failure model
 
