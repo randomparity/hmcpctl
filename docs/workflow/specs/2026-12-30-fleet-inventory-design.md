@@ -21,8 +21,8 @@ transport, UUID handling and protocol readers with their current owners.
 No caller migration or replacement is needed.
 
 1. Require a clean deployed checkout and local facade. Check the prior
-   fleet approval flag, existing profile, explicit endpoint and trust settings
-   before contacting either service.
+   fleet approval flag, existing profile, explicit endpoint and enabled TLS
+   and SSH verification flags before contacting either service.
 2. Take one independent native inventory with `lssyscfg -r sys`. Require a
    nonempty operating fleet, distinct UUIDs and unique usable names.
 3. Compare `api.list_systems` to that inventory. Require matching UUID/name

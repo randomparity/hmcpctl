@@ -23,8 +23,10 @@ It has no release credit. Stop if a previous recovery is unresolved.
 1. Use a stable, clean checkout prepared with `just setup`. Privately verify
    the deployed full commit and its installed facade. Check the existing
    named profile, exact DNS host or IPv4 address, explicit integer REST port,
-   credentials, CA or pin, verified SSH route and known hosts. Keep TLS and
-   SSH verification enabled and use finite positive timeouts. Remove overrides
+   credentials, CA or pin, verified SSH route and known hosts. Confirm that
+   any configured CA bundle is readable. The REST client loads it after the
+   native inventory. Keep TLS and SSH verification enabled and use finite
+   positive timeouts. Remove overrides
    in any case including `GIT_*`, `HMC_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
    `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
 2. Obtain and privately record explicit approval for this commit, endpoint,
