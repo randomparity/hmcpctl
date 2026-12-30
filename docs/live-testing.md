@@ -291,7 +291,10 @@ uv run --no-sync python scripts/check_lpar_lifecycle.py \
   is absent. Submit once. Wait within the facade's poll deadline, then verify
   using the same job ID and original link when supplied. Each acknowledgement,
   poll and verification must agree with this save and contain no error, including
-  in the surrounding feed. Accept Atom job links only directly on the feed
+  in the surrounding feed. Check response and inline type declarations against
+  the actual wrapper or resource. Stop on explicit HMC diagnostics, including
+  ReasonCode and Message, even alongside successful status or saved settings.
+  Accept Atom job links only directly on the feed
   or entry. Check each original SELF path and the route the client will
   request against the job ID. Only a rotating UUID can extend that path.
   A matching `nulljobs` companion can corroborate the job ID but cannot

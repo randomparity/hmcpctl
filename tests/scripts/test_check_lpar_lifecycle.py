@@ -1898,8 +1898,33 @@ def check_stop(actual, expected, order, index, field):
         assert actual == expected[: stop + 1] + expected[-1:]
 
 
+async def alter_reply(response, field, *, name, role, guest, media):
+    if isinstance(field, tuple):
+        old, new = field
+        body = (await response.aread()).decode()
+        response = httpx.Response(
+            response.status_code, text=changed(body, old, new), request=response.request
+        )
+    elif field in {"role", "missing", "wrong"}:
+        response = await altered_type(response, name, field, role)
+    elif field:
+        target = f"/rest/api/uom/LogicalPartition/{guest}"
+        response.headers[field] = "bytes 0-0/2" if field == "Content-Range" else target
+    if media is not None:
+        response.headers["Content-Type"] = media
+    return response
+
+
 def exercise(
-    lab, monkeypatch, *, role="vioserver", index=None, field="", lost=False, valid=False
+    lab,
+    monkeypatch,
+    *,
+    role="vioserver",
+    index=None,
+    field="",
+    lost=False,
+    valid=False,
+    media=None,
 ):
     order = typed_documents(lab, role)
     actual, altered = [], []
@@ -1913,19 +1938,14 @@ def exercise(
             if field == "lost":
                 altered.append(position)
                 raise httpx.ReadTimeout("private", request=request)
-            if isinstance(field, tuple):
-                old, new = field
-                body = (await response.aread()).decode()
-                response = httpx.Response(
-                    response.status_code, text=changed(body, old, new), request=request
-                )
-            elif field in {"role", "missing", "wrong"}:
-                response = await altered_type(response, order[position], field, role)
-            else:
-                target = f"/rest/api/uom/LogicalPartition/{lab.vios}"
-                response.headers[field] = (
-                    "bytes 0-0/2" if field == "Content-Range" else target
-                )
+            response = await alter_reply(
+                response,
+                field,
+                name=order[position],
+                role=role,
+                guest=lab.vios,
+                media=media,
+            )
             altered.append(position)
         return response
 
@@ -2049,6 +2069,99 @@ def test_lost_observation(cycle, monkeypatch, index):
 
 
 SAVE_REPLIES = positions("save") + positions("job")
+SAVED_READS = positions("fresh") + positions("profiles")[-2:]
+
+
+@pytest.mark.parametrize("index", positions("profiles")[-2:])
+@pytest.mark.parametrize(
+    "scheme,kind",
+    [
+        (WEB_NS, "JobResponse"),
+        (WEB_NS, "LogicalPartitionProfile"),
+        (UOM_NS, "LogicalPartitionProfile"),
+    ],
+)
+def test_saved_feed_category(cycle, monkeypatch, index, scheme, kind):
+    category = f'<category scheme="{scheme}" term="{kind}"/>'
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=("</feed>", category + "</feed>"),
+        valid=scheme == UOM_NS,
+    )
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES + SAVED_READS)
+@pytest.mark.parametrize("diagnostic", ["ReasonCode", "Message"])
+@pytest.mark.parametrize("attribute", [True, False])
+def test_diagnostic(cycle, monkeypatch, index, diagnostic, attribute):
+    tag = "JobID" if index in SAVE_REPLIES else "SettingID"
+    marker = f"<{tag}>" + ("J1" if tag == "JobID" else "18")
+    if attribute:
+        field = marker.replace(">", f' {diagnostic}="failure">')
+    else:
+        field = f"<{diagnostic}>failure</{diagnostic}>" + marker
+    exercise(cycle, monkeypatch, index=index, field=(marker, field))
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+def test_job_progress(cycle, monkeypatch, index):
+    progress = (
+        "<Progress><CompletedTasks><NLSMessage>"
+        "<UntranslatedMessage>Saving</UntranslatedMessage><MessageKey>task</MessageKey>"
+        "</NLSMessage></CompletedTasks><LinearProgress>50</LinearProgress></Progress>"
+    )
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=("<JobID>", progress + "<JobID>"),
+        valid=True,
+    )
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES + SAVED_READS)
+@pytest.mark.parametrize(
+    "shape", ["atom", "uom", "error", "wrong envelope", "wrong resource"]
+)
+def test_media_agreement(cycle, monkeypatch, index, shape):
+    job = index in SAVE_REPLIES
+    kind = "JobResponse" if job else "LogicalPartitionProfile"
+    envelope = "entry" if index in positions("fresh") else "feed"
+    media = {
+        "atom": f"application/atom+xml; type={envelope}",
+        "uom": f"application/vnd.ibm.powervm.uom+xml; type={kind}",
+        "error": "application/vnd.ibm.powervm.web+xml; type=HttpErrorResponse",
+        "wrong envelope": "application/atom+xml; type="
+        + ("entry" if envelope == "feed" else "feed"),
+        "wrong resource": "application/xml; type=HttpErrorResponse",
+    }[shape]
+    exercise(
+        cycle, monkeypatch, index=index, media=media, valid=shape in {"atom", "uom"}
+    )
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        (True, "web", "JobResponse"),
+        (True, "web", "HttpErrorResponse"),
+        (True, "uom", "JobResponse"),
+        (False, "web", "JobResponse"),
+    ],
+)
+def test_web_job(cycle, monkeypatch, index, declaration):
+    web, media, kind = declaration
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=(UOM_NS, WEB_NS) if web else "",
+        media=f"application/vnd.ibm.powervm.{media}+xml; type={kind}",
+        valid=web and media == "web" and kind == "JobResponse",
+    )
 
 
 @pytest.mark.parametrize("index", SAVE_REPLIES)
@@ -2057,6 +2170,8 @@ SAVE_REPLIES = positions("save") + positions("job")
     [
         ("</feed>", "<ErrorData/></feed>"),
         ("<content>", "<title>HttpErrorResponse</title><content>"),
+        ("<JobID>", f'<title xmlns="{ATOM_NS}">HttpErrorResponse</title><JobID>'),
+        ("<content>", f'<category scheme="{WEB_NS}" term="JobResponse"/><content>'),
         ("</feed>", '<category term="HttpErrorResponse"/></feed>'),
         ("</feed>", "<HTTPStatus>500</HTTPStatus></feed>"),
         ("<JobID>", "<HTTPStatus>500</HTTPStatus><JobID>"),
@@ -2252,7 +2367,7 @@ def test_explicit_client_role(cycle):
     assert cycle.cycle("client") == (0, report("PASS", "PASS", "restored"), (1, 1, 1))
 
 
-@pytest.mark.parametrize("index", positions("fresh") + positions("profiles")[-2:])
+@pytest.mark.parametrize("index", SAVED_READS)
 @pytest.mark.parametrize(
     "old,new",
     [
@@ -2338,7 +2453,7 @@ def test_saved_contents(cycle, monkeypatch, index, old, new):
     exercise(cycle, monkeypatch, index=index, field=(old, new))
 
 
-@pytest.mark.parametrize("index", positions("fresh") + positions("profiles")[-2:])
+@pytest.mark.parametrize("index", SAVED_READS)
 @pytest.mark.parametrize("field", ["SystemUUID", "ManagedSystemUUID"])
 @pytest.mark.parametrize("same", [True, False])
 def test_saved_system(cycle, monkeypatch, index, field, same):

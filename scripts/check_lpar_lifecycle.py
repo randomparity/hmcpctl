@@ -26,6 +26,7 @@ from hmcpctl._api_submission import _JOB_TAGS  # noqa: E402
 from hmcpctl._api_xml import (  # noqa: E402
     _entry,
     _feed,
+    _inline_type,
     _payload,
     _root,
     created_document,
@@ -36,7 +37,7 @@ from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.client import _network_response as net  # noqa: E402
 from hmcpctl.client._network_uri import _parts  # noqa: E402
 from hmcpctl.client._response_text import observed_payload  # noqa: E402
-from hmcpctl.client.core import _job_request_path  # noqa: E402
+from hmcpctl.client.core import MEDIA_UOM, MEDIA_WEB, _job_request_path  # noqa: E402
 from hmcpctl.client.discovery import _href  # noqa: E402 - install the warning filter first
 from hmcpctl.client.discovery import _one as optional_element  # noqa: E402
 from hmcpctl.client.volume_group_inventory import (  # noqa: E402
@@ -385,7 +386,7 @@ class ControlClient(api.HMCClient):
         return response
 
     async def receipt(self, response, path):
-        root = checked_root(response, path, created=True)
+        root = checked_root(response, path, "LogicalPartition", created=True)
         [(entry, node)] = self.entries(
             root, response, "LogicalPartition", path, receipt=True
         )
@@ -476,7 +477,7 @@ class ControlClient(api.HMCClient):
             require(response.status_code in {200, 201, 204})
             self.attached = True
             if response.content:
-                checked_root(response, path, created=True)
+                checked_root(response, path, NIC, created=True)
                 self.network(response)
         return response
 
@@ -500,6 +501,11 @@ class ControlClient(api.HMCClient):
     def check_job(self, response, path, *, submitted=False):
         def inspect(root):
             job = clean_job(root)
+            header = response.headers.get("content-type", "")
+            if header.partition(";")[0].strip().lower() in {MEDIA_WEB, MEDIA_UOM}:
+                _inline_type(header, job.tag)
+            else:
+                net._headers(response, root, localname(job.tag))
             self.job_links(root, job, str(response.request.url))
 
         if submitted:
@@ -650,7 +656,7 @@ class ControlClient(api.HMCClient):
             return
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
-        root = checked_root(response, path)
+        root = checked_root(response, path, kind)
         origin = str(response.request.url)
         if kind == NIC:
             self.network(response)
@@ -1108,9 +1114,10 @@ def resource_placement(node, approved):
 
 def error_field(key):
     name = localname(key).casefold()
-    return "error" in name or name == "httpstatus"
+    return name in {"httpstatus", "reasoncode", "message"} or "error" in name
 
 
+ATOM_DECLARATIONS = {_ATOM + name for name in ("title", "category", "content")}
 PARTITION_REPORTING = {_UOM + "IsRedundantErrorPathReportingEnabled"}
 REPORTING_OPTIONS = {
     _UOM + PROFILE_KIND: {
@@ -1129,12 +1136,21 @@ REPORTING_OPTIONS = {
 }
 
 
-def check_errors(root, *, job=False):
+def check_declarations(root, resource):
+    direct = {child for parent in envelopes(root) for child in parent}
+    job = resource in _JOB_TAGS
     options = set()
     for item in root.iter():
         if not job and item.tag in REPORTING_OPTIONS:
             allowed = REPORTING_OPTIONS[item.tag]
             options.update(child for child in item if child.tag in allowed)
+        if item.tag in ATOM_DECLARATIONS:
+            require(item in direct)
+            if item.tag == _ATOM + "category":
+                kind = localname(resource)
+                require(item.get("term") == kind)
+                scheme = item.get("scheme")
+                require(scheme is None or resource == f"{{{scheme}}}{kind}")
         require(not any(error_field(key) for key in item.attrib))
         if error_field(item.tag):
             require(item in options)
@@ -1144,13 +1160,11 @@ def check_errors(root, *, job=False):
 
 def clean_job(root):
     # The facade projects the selected job, leaving feed-level evidence behind.
-    check_errors(root, job=True)
     [job] = [node for node in root.iter() if node.tag in _JOB_TAGS]
+    check_declarations(root, job.tag)
     kind = localname(job.tag)
     for source in envelopes(root):
         net._envelope(source, kind, 1 if source.tag == _ATOM + "feed" else None)
-        for category in source.findall(_ATOM + "category"):
-            require(category.get("term") == kind)
     inside = set(job.iter())
     fields = {
         "JobID",
@@ -1395,13 +1409,13 @@ def check_devices(node, *, allowed=None):
             require_element_content(child)
 
 
-def checked_root(response, path, *, created=False):
+def checked_root(response, path, kind, *, created=False):
     require(created or response.status_code == 200)
     payload = observed_payload(response, path) if created else _payload(response, path)
     if not payload:
         raise ValueError("Missing XML observation")
     root = _root(payload)
-    check_errors(root)
+    check_declarations(root, _UOM + kind)
     check_spellings(root)
     for child in root.iter():
         if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
