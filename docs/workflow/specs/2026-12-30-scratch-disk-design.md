@@ -46,6 +46,16 @@ observed version of its own resource using If-Match. A VIOS version says
 nothing about a disk. No transaction spans the resources. Require exclusive
 control, consistent reads and meaningful version changes on this lab.
 
+### Removal confirmation
+
+The storage facade can return the same result for a clean empty response
+and a rejected acknowledgement. Before accepting either detach or delete,
+run the product acknowledgement reader on the submitted response, including
+an empty body. For example, an empty reply with a next page is incomplete.
+Stop on rejection, jobs or disagreement with a supplied resource. Require
+the independent reads even after a valid synchronous acknowledgement.
+A failed check permits only bounded inspection.
+
 ## Failure model
 
 - Actors and deployments
