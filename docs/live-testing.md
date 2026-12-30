@@ -467,6 +467,86 @@ UUID. Require direct bounded absence for any created UUID and repeat the full
 baseline comparison after recovery. Sequential reads can miss concealed changes.
 If any effect or identity remains uncertain, keep recovery open with the operator.
 
+## Standalone processor and memory changes
+
+This check covers `lpar.dlpar_proc` and `lpar.dlpar_mem` under #2636. Expansion
+approval grants no hardware access or release credit. Never invoke this from CI,
+a `just` recipe or an automatic retry.
+
+### Prepare one owned guest
+
+1. Use `just setup` in a separate clean checkout. Confirm its deployed commit
+   and imported facade match the full approved SHA. Verify the existing named
+   profile, host, explicit REST port, credentials, finite positive timeouts,
+   CA or pin and SSH host keys. Check the native client's effective SSH route
+   and options for this account. Keep TLS and SSH verification enabled.
+   Remove overrides in any letter case including `HMC_*`, `GIT_*`, `SSL_CERT_FILE`,
+   `SSL_CERT_DIR`, `SSLKEYLOGFILE`, `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
+2. Obtain explicit approval for that deployment, endpoint, profile, exact
+   resources, reads below, temporary increments and restorations. Reserve
+   exclusive access through recovery, full visibility and one disposable
+   AIX/Linux guest owned by the profile's effective agent. Require no unresolved
+   or pending work. Keep a private record outside Git of approval, identities,
+   baseline, temporary targets, operator contact and recovery steps before writing.
+3. Under approved read access, match the exact operating frame and running guest
+   names and UUIDs, parent, numeric guest ID, full ownership description and
+   current profile in HMC REST and native evidence. Require active RMC, both
+   dynamic capabilities, dedicated resources, an idle guest and profile sync
+   Disabled. Do not change sync mode. Record partition limits, free frame capacity
+   and memory region size in MiB. Require room for one CPU and one region.
+4. Use `lssyscfg -r sys -F uuid,name,state` and `lssyscfg -r lpar -m SYSTEM -F
+   uuid,name,lpar_id,lpar_env,state,rmc_state,curr_profile,sync_curr_profile,description`.
+   For that frame and `--filter lpar_ids=ID`, read `lshwres -r proc -m SYSTEM --level lpar`
+   and `lshwres -r mem -m SYSTEM --level lpar`. Require current, pending and running counts
+   to agree with each other and REST. Record `run_procs` and `run_mem`. Separately
+   read `lssyscfg -r prof -m SYSTEM --filter lpar_ids=ID -F
+   lpar_id,lpar_name,name,desired_procs,desired_mem`. Record the current profile's
+   own saved pair even when different. Stop on any conflict with the approved
+   record. Keep the checkout, profile and guest under exclusive control.
+
+### Run once and verify
+
+Substitute the approved shell-quoted values. The flag acknowledges prior approval.
+
+```sh
+uv run --no-sync python scripts/check_lpar_dlpar.py \
+  --profile PROFILE --hmc-host HOST --system SYSTEM --system-uuid SYSTEM_UUID \
+  --lpar GUEST --lpar-uuid GUEST_UUID --current-profile CURRENT --approve-write
+```
+
+The script calls `hmcpctl.api.set_lpar_processors` for one extra CPU and restores
+the original count before `set_lpar_memory` adds one region and restores memory.
+Each step needs fresh direct HMC and REST observations. Only the selected runtime
+allocation may change. Both saved values must remain at their original settings.
+Repeat the independent checks above and retain the evidence privately.
+
+Two `dlpar` lines give operation, full SHA (or unavailable), outcome and cleanup.
+Exit 0 requires two PASS results with cleanup=restored. Exit 2 means local refusal,
+1 check failure and 130 interruption. FAIL or INTERRUPTED persists even after
+verified restoration. SKIP means the next change never started. Cleanup is
+not-needed before dispatch and unresolved until the original state is proven.
+
+### Recover a resource change
+
+Never rerun to recover. A lost reply or interruption can allow one automatic
+reversal only after fresh evidence of the exact temporary effect. Stop on
+missing output, unresolved cleanup or drift. Keep exclusive access and involve
+the operator. Resolve outstanding operations before considering any write.
+Repeat all identity, ownership, readiness and value checks against the private
+record using the same approved deployment and profile. If both complete baselines
+match and no operation remains pending, record restoration without writing.
+
+Only if the operator confirms this run's completed increment, no restoration
+attempt and fresh approval for reversal, use the same verified
+`api.HMCClient(load_profile(PROFILE))` session pattern as the description pilot.
+For the exact recorded temporary state call only the corresponding setter once,
+`await api.set_lpar_processors(hmc, GUEST_UUID, api.LparResources(desired_procs=CPU),
+system_name_or_uuid=SYSTEM_UUID, ownership_override=False)` or
+`await api.set_lpar_memory(hmc, GUEST_UUID, api.LparResources(desired_memory=MIB),
+system_name_or_uuid=SYSTEM_UUID, ownership_override=False)`, with the original
+**running** value. Recheck both live and saved pairs even after reply loss.
+Any uncertainty prohibits further writes and leaves recovery with the operator.
+
 ## Capturing an HMC's vocabulary
 
 This is a separate, read-only procedure. It records what an HMC answers to every
