@@ -2188,6 +2188,12 @@ def test_default_contents(cycle, monkeypatch, index, extra):
     exercise(cycle, monkeypatch, index=index, field=(marker, extra + marker))
 
 
+@pytest.mark.parametrize("index", positions("console") + GUEST_OBSERVATIONS)
+def test_observed_error(cycle, monkeypatch, index):
+    marker = "<VersionInfo>" if VIOS_ONLY[index] == "console" else "<PartitionID>"
+    exercise(cycle, monkeypatch, index=index, field=(marker, "<ErrorData/>" + marker))
+
+
 @pytest.mark.parametrize("index", positions("console"))
 def test_console_version(cycle, monkeypatch, index):
     version = "1059" if index == positions("console")[0] else "1061"

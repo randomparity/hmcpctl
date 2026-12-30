@@ -650,8 +650,6 @@ class ControlClient(api.HMCClient):
         parts = path.split("/")
         kind = parts[-2] if is_uuid(parts[-1]) else parts[-1]
         root = checked_root(response, path)
-        if kind == PROFILE_KIND:
-            check_errors(root, profiles=True)
         origin = str(response.request.url)
         if kind == NIC:
             self.network(response)
@@ -1108,6 +1106,11 @@ def resource_placement(node, approved):
             net._attributes(child, net._METADATA)
 
 
+def error_field(key):
+    name = localname(key).casefold()
+    return "error" in name or name == "httpstatus"
+
+
 def check_errors(root, *, profiles=False):
     options = set()
     if profiles:
@@ -1118,8 +1121,8 @@ def check_errors(root, *, profiles=False):
             ):
                 options.update(profile.findall(_UOM + name))
     for item in root.iter():
-        require(all("error" not in localname(key).casefold() for key in item.attrib))
-        if "error" in localname(item.tag).casefold():
+        require(not any(error_field(key) for key in item.attrib))
+        if error_field(item.tag):
             require(item in options)
             net._leaf(item, net._METADATA)
             require(item.text in {"true", "false", "1", "0"})
@@ -1160,7 +1163,6 @@ def clean_job(root):
         {
             "result",
             "returncode",
-            "httpstatus",
             "detailedstatus",
             "partitionprofilename",
             "profilename",
@@ -1393,6 +1395,7 @@ def checked_root(response, path, *, created=False):
     if not payload:
         raise ValueError("Missing XML observation")
     root = _root(payload)
+    check_errors(root, profiles=PROFILE_KIND in path.split("/"))
     check_spellings(root)
     for child in root.iter():
         if localname(child.tag) in {"startIndex", "itemsPerPage", "totalResults"}:
