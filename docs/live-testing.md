@@ -547,6 +547,71 @@ system_name_or_uuid=SYSTEM_UUID, ownership_override=False)`, with the original
 **running** value. Recheck both live and saved pairs even after reply loss.
 Any uncertainty prohibits further writes and leaves recovery with the operator.
 
+## Standalone SR-IOV logical port round trip
+
+Use this #2637 check only with separate live approval. It gives no release
+credit under ADR 0454. Qualification remains on hold. Use one exclusive
+POWER9 8375-42A lab with HMC V10R3 M1060 under
+[ADR 0056](adr/0056-evidence-bounded-sriov-logical-port-assignment.md).
+Require full inventory visibility, working REST creation, stable inactive
+guests with no pending jobs, and working SaveCurrentConfig. Confirm private
+readback of the Ethernet profile field on this firmware. The procedure
+expects one colon-separated port record with adapter, physical and logical
+IDs in fields 2–4 and capacity in field 13. Check that layout before use.
+Whether a fresh save persists this assignment must be proven during the run.
+
+1. Stop on unresolved recovery. Prepare a clean checkout with `just setup`.
+   Verify its deployed full SHA and installed facade. Check the existing
+   profile, exact host, integer REST port, credentials, CA or pin, SSH route,
+   known hosts and finite positive timeouts. Keep both transports verified.
+   Remove GIT_ and HMC_ overrides, SSL_CERT_FILE, SSL_CERT_DIR,
+   SSLKEYLOGFILE, HTTP_PROXY, HTTPS_PROXY and ALL_PROXY in any case.
+2. Reserve exclusive access. Before connecting obtain explicit approval
+   for that commit, profile, endpoint, system name and UUID, discovery,
+   session and job traffic, inventory and the exact changes below. Require
+   the approved unused guest name, a unique caller token, dedicated CPUs
+   and memory in MiB, expected initial profile, fresh name and one approved
+   free port with exact IDs and percentage. Confirm that the
+   firmware supplies the guest name, UUID, number, role, inactive state,
+   pending flag, default and description on scoped observations. Reject
+   REST create refusals without falling back to the CLI. Do not use CI or a just recipe.
+3. Before writing privately record that approval, the frame's partition
+   and profile inventory, adapter and port locations, effective and saved
+   assignments and available capacity. Use native lssyscfg and lshwres.
+   Record recovery steps and arrange private observation of the generated
+   guest and profile UUIDs, partition number, stamp and save job. Keep
+   the window exclusive through final verification. Run once.
+
+```sh
+uv run --no-sync python scripts/check_sriov.py \
+  --profile '<profile>' --hmc-host '<host>' --system '<system>' \
+  --system-uuid '<uuid>' --lpar '<new-guest>' --caller '<token>' \
+  --cpus '<count>' --memory-mib '<MiB>' --default '<initial-name>' \
+  --fresh '<new-profile>' --adapter '<id>' --physical '<id>' \
+  --logical '<uppercase-DRC>' --capacity '<percent>' --approve-write
+```
+
+The script creates and stamps an inactive disposable AIX/Linux guest,
+assigns the free port dynamically, saves a fresh profile and clears only
+that profile's proven assignment. The default stays empty. The effective
+port must remain assigned until deletion removes the guest and its profiles.
+The script checks the original port is free again. Four passes with
+`cleanup=restored` and exit 0 are required. Exit 2 means local refusal,
+1 means check failure and 130 means interruption. A missing, failed or
+skipped result requires investigation even if cleanup succeeded.
+
+After interruption or lost reply, do not rerun or repeat an uncertain
+write. Retain exclusive access. Privately confirm operation completion
+including the original job. Compare the exact guest UUID, number, name,
+stamp, inactive state and profiles against the private record. Check the
+effective owner and capacity separately from both saved values. Stop for
+operator reconciliation on drift, uncertainty or unresolved work. Under
+separate approval remove only this run's proven saved assignment and delete
+only its confirmed idle guest. Recheck UUID absence, the original partition
+and profile lists, sibling assignments and free port against baseline.
+Never clear an existing assignment. Sequential observations cannot detect shared omissions or
+transient changes between samples.
+
 ## Capturing an HMC's vocabulary
 
 This is a separate, read-only procedure. It records what an HMC answers to every
