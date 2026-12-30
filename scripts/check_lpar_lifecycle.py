@@ -1129,6 +1129,11 @@ def clean_job(root):
     # The facade projects the selected job, leaving feed-level evidence behind.
     check_errors(root)
     [job] = [node for node in root.iter() if node.tag in _JOB_TAGS]
+    kind = localname(job.tag)
+    for source in envelopes(root):
+        net._envelope(source, kind, 1 if source.tag == _ATOM + "feed" else None)
+        for category in source.findall(_ATOM + "category"):
+            require(category.get("term") == kind)
     inside = set(job.iter())
     fields = {
         "JobID",
@@ -1155,6 +1160,7 @@ def clean_job(root):
         {
             "result",
             "returncode",
+            "httpstatus",
             "detailedstatus",
             "partitionprofilename",
             "profilename",

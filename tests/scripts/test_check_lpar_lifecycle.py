@@ -2048,11 +2048,18 @@ def test_lost_observation(cycle, monkeypatch, index):
     exercise(cycle, monkeypatch, index=index, field="lost")
 
 
-@pytest.mark.parametrize("index", positions("save") + positions("job"))
+SAVE_REPLIES = positions("save") + positions("job")
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
 @pytest.mark.parametrize(
     "old,new",
     [
         ("</feed>", "<ErrorData/></feed>"),
+        ("<content>", "<title>HttpErrorResponse</title><content>"),
+        ("</feed>", '<category term="HttpErrorResponse"/></feed>'),
+        ("</feed>", "<HTTPStatus>500</HTTPStatus></feed>"),
+        ("<JobID>", "<HTTPStatus>500</HTTPStatus><JobID>"),
         (
             "</feed>",
             (
@@ -2099,6 +2106,18 @@ def test_lost_observation(cycle, monkeypatch, index):
 )
 def test_job_document(cycle, monkeypatch, index, old, new):
     exercise(cycle, monkeypatch, index=index, field=(old, new))
+
+
+@pytest.mark.parametrize("index", SAVE_REPLIES)
+def test_job_declarations(cycle, monkeypatch, index):
+    declarations = '<title>JobResponse</title><category term="JobResponse"/>'
+    exercise(
+        cycle,
+        monkeypatch,
+        index=index,
+        field=("<content>", declarations + "<content>"),
+        valid=True,
+    )
 
 
 @pytest.mark.parametrize("index", positions("job")[1:])
@@ -2525,7 +2544,6 @@ def test_child_failure(cycle, operation, failure):
 
 REGISTRY_SELF = "http://www.iana.org/assignments/relation/self"
 ATTACHED = positions("attach") + positions("network")[2:]
-SAVE_REPLIES = positions("save") + positions("job")
 
 
 def added_link(
