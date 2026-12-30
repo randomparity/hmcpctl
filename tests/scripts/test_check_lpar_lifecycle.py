@@ -2188,6 +2188,21 @@ def test_default_contents(cycle, monkeypatch, index, extra):
     exercise(cycle, monkeypatch, index=index, field=(marker, extra + marker))
 
 
+def test_default_collision_in_receipt(cycle, monkeypatch):
+    exercise(
+        cycle,
+        monkeypatch,
+        index=VIOS_ONLY.index("create"),
+        field=("<DefaultProfileName>default", "<DefaultProfileName>saved"),
+    )
+
+
+def test_fresh_is_default(cycle):
+    cycle.argv[cycle.argv.index("--fresh") + 1] = "default"
+    assert cycle.cycle() == (1, report("FAIL", "SKIP", "required"), (1, 0, 0))
+    assert not cycle.attach.called and not cycle.save.called
+
+
 @pytest.mark.parametrize("index", positions("console") + GUEST_OBSERVATIONS)
 def test_observed_error(cycle, monkeypatch, index):
     marker = "<VersionInfo>" if VIOS_ONLY[index] == "console" else "<PartitionID>"

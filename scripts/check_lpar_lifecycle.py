@@ -396,14 +396,15 @@ class ControlClient(api.HMCClient):
         self.key = resource_uuid_key(self.guest)
         require(self.key == _entry_key(entry) and self.key not in self.inventory)
         check_field(node, "Metadata/Atom/AtomID", self.guest)
+        default = scalar(node, "DefaultProfileName")
+        if not default or default != default.strip():
+            raise ValueError("Missing or ambiguous default profile")
+        require(default != self.args.fresh)
         current = await native_inventory(self.config, shlex.quote(self.system_name))
         name, number, role = current[self.key]
         require((name, role) == (self.name, "aixlinux"))
         require(current == self.inventory | {self.key: (name, number, role)})
         self.inventory = current
-        default = scalar(node, "DefaultProfileName")
-        if not default or default != default.strip():
-            raise ValueError("Missing or ambiguous default profile")
         require(optional_element(node, UOM_NS, "Description") is None)
         self.expected = {
             "PartitionName": name,
@@ -1017,7 +1018,6 @@ class ControlClient(api.HMCClient):
 
     def profile_names(self):
         names = [self.expected["DefaultProfileName"]]
-        require(self.args.fresh not in names)
         if self.saved:
             names.append(self.args.fresh)
         return sorted(names)
