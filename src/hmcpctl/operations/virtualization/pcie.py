@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import re
 import shlex
+from asyncio import Task, current_task
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Generic, Literal, NoReturn, TypeVar
@@ -95,6 +99,44 @@ class InventorySelector:
     adapter_id: str | None = None
     physical_port_id: str | None = None
     logical_port_id: str | None = None
+
+
+@dataclass(frozen=True)
+class _SriovWrite:
+    system: str
+    lpar: str
+    profile: str
+    selector: InventorySelector
+    saved_ports: str
+
+
+_WRITE_REQUIREMENT: ContextVar[tuple[Task[object] | None, _SriovWrite] | None] = (
+    ContextVar("sriov_write_requirement", default=None)
+)
+
+
+@contextmanager
+def _require_sriov_write(approval: _SriovWrite) -> Generator[None]:
+    """Restrict one directly awaited write to this task and an inactive guest."""
+    token = _WRITE_REQUIREMENT.set((current_task(), approval))
+    try:
+        yield
+    finally:
+        _WRITE_REQUIREMENT.reset(token)
+
+
+def _check_sriov_write(observed: _SriovWrite, state: str) -> None:
+    requirement = _WRITE_REQUIREMENT.get()
+    if requirement is None:
+        return
+    owner, approved = requirement
+    if owner is not current_task():
+        raise ValueError("Run the SR-IOV write in the task that set its requirement.")
+    if state != "Not Activated" or observed != approved:
+        raise ValueError(
+            "SR-IOV write requires the approved inactive guest, port and saved "
+            "profile. Refresh inventory and review the target."
+        )
 
 
 @dataclass(frozen=True)
@@ -831,15 +873,15 @@ async def _require_sriov_assignment_capacity_and_state(
     config: HMCConfig,
     system_name: str,
     lpar_name: str,
+    *,
     adapter_id: str,
     physical_port_id: str,
     logical_port_id: str,
     physical_port: dict[str, str],
     configured_rows: list[dict[str, str]],
     capacity: Decimal,
-    *,
     target: str | MutationTarget,
-) -> None:
+) -> str:
     """Require an available logical port, sufficient capacity, and mutable LPAR state."""
     require_capacity_granularity(capacity, eth_capacity_granularity(physical_port))
     candidates = await list_sriov_unconfigured_logical_port_rows(config, system_name)
@@ -871,6 +913,7 @@ async def _require_sriov_assignment_capacity_and_state(
         raise SriovLogicalPortCapabilityError(
             f"unsupported LPAR state: {state['state']}"
         )
+    return state["state"]
 
 
 async def _preflight_sriov_assignment(
@@ -879,6 +922,7 @@ async def _preflight_sriov_assignment(
     lpar_name_or_uuid: str | MutationTarget,
     selector: InventorySelector,
     capacity_percent: Decimal,
+    *,
     profile_name: str,
     ownership_override: bool,
 ) -> _SriovAssignmentPreflight:
@@ -938,17 +982,21 @@ async def _preflight_sriov_assignment(
                 output="",
             ),
         )
-    await _require_sriov_assignment_capacity_and_state(
+    state = await _require_sriov_assignment_capacity_and_state(
         config,
         system_name,
         lpar_name,
-        adapter_id,
-        physical_port_id,
-        logical_port_id,
-        physical,
-        rows,
-        capacity,
+        adapter_id=adapter_id,
+        physical_port_id=physical_port_id,
+        logical_port_id=logical_port_id,
+        physical_port=physical,
+        configured_rows=rows,
+        capacity=capacity,
         target=lpar_name_or_uuid,
+    )
+    _check_sriov_write(
+        _SriovWrite(system_name, lpar_name, profile_name, selector, profile_before),
+        state,
     )
     return _SriovAssignmentPreflight(
         config, system_name, lpar_name, selector, capacity, before, profile_before
@@ -1036,20 +1084,17 @@ async def assign_sriov_logical_port(
         lpar_name_or_uuid,
         selector,
         capacity_percent,
-        profile_name,
-        ownership_override,
+        profile_name=profile_name,
+        ownership_override=ownership_override,
     )
     if preflight.idempotent_result is not None:
         return preflight.idempotent_result
     config = preflight.config
     system_name = preflight.system_name
     lpar_name = preflight.lpar_name
-    selector = preflight.selector
-    _selector, adapter_id, physical_port_id, logical_port_id = _required_sriov_selector(
-        selector
+    selector, adapter_id, physical_port_id, logical_port_id = _required_sriov_selector(
+        preflight.selector
     )
-    capacity = preflight.capacity
-    before = preflight.effective_before
     profile_before = preflight.profile_before
     output = ""
     error: Exception | None = None
@@ -1061,9 +1106,9 @@ async def assign_sriov_logical_port(
             adapter_id,
             physical_port_id,
             logical_port_id,
-            str(capacity),
+            str(preflight.capacity),
         )
-    except Exception as caught:  # noqa: BLE001 - captured into the readback result and reconciled by the caller
+    except Exception as caught:  # noqa: BLE001 - reconcile against readback
         error = caught
     readback = await _read_assignment_state(
         config,
@@ -1080,7 +1125,7 @@ async def assign_sriov_logical_port(
         path="dynamic",
         changed=True,
         selector=selector,
-        effective_before=before,
+        effective_before=preflight.effective_before,
         effective_after=after,
         profile_before=profile_before,
         profile_after=profile_after,
@@ -1094,7 +1139,7 @@ async def assign_sriov_logical_port(
         or after.physical_port_id != physical_port_id
         or after.functional_state != "1"
         or after.owner_lpar != lpar_name
-        or after.capacity_percent != capacity
+        or after.capacity_percent != preflight.capacity
         or profile_after != profile_before
     ):
         readback_errors = "; ".join(
@@ -1107,7 +1152,7 @@ async def assign_sriov_logical_port(
         )
         matches_pre_mutation = (
             readback.error is None
-            and after == before
+            and after == preflight.effective_before
             and profile_after == profile_before
         )
         outcome = _SriovReadbackOutcome(
@@ -1175,19 +1220,23 @@ async def unassign_sriov_logical_port(
         )
     ):
         raise ValueError("profile does not contain exactly the selected logical port")
+    _check_sriov_write(
+        _SriovWrite(system_name, lpar_name, profile_name, selector, before),
+        state["state"],
+    )
     output = ""
     error: Exception | None = None
     try:
         output = await unassign_sriov_logical_port_profile(
             config, system_name, lpar_name, profile_name
         )
-    except Exception as caught:  # noqa: BLE001 - captured into the readback result and reconciled by the caller
+    except Exception as caught:  # noqa: BLE001 - reconcile against readback
         error = caught
     after = None
     read_error: Exception | None = None
     try:
         after = await _profile_ports(config, system_name, lpar_name, profile_name)
-    except Exception as caught:  # noqa: BLE001 - captured into the readback result and reconciled by the caller
+    except Exception as caught:  # noqa: BLE001 - reconcile against readback
         read_error = caught
     result = SriovLogicalPortChangeResult(
         operation="unassign",
