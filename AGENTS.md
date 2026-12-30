@@ -1,5 +1,9 @@
 # Repository instructions
 
+## Project goal
+
+See [the project goal](PROJECT_GOAL.md).
+
 ## Scope and references
 
 Read applicable nested instructions before editing a subtree:
