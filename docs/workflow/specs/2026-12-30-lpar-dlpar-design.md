@@ -31,9 +31,12 @@ Never print equipment identifiers, credentials or raw errors.
    via `api.set_lpar_memory`. Neither acknowledgment proves effect.
    Check the setter's fresh document too. A new desired count there would
    otherwise be overwritten even with a matching ETag.
-4. On interruption or reply loss, use bounded observations and at most one
-   restoration of a proven temporary state. No replay. Drift, unreadable
-   evidence or uncertain completion stops subsequent writes. A failed
+4. After dispatch, use the product's submission evidence. Only interruption
+   before a reply or transport loss with unknown submission permits a bounded
+   observation for recovery. Refusals, including translated errors, stop writes
+   even if the guest matches the proposed change. Contradictory successful replies
+   also stop writes. Reverse a proven temporary state once. No replay.
+   Drift, unreadable evidence or uncertain completion stops later writes. A failed
    operation stays failed after cleanup. Emit two short operation results with
    scenario, full commit when available, outcome and cleanup. Exit zero only
    for two verified round trips. Rehearse in two synthetic labs using real
