@@ -394,39 +394,32 @@ async def native_ports(client, a):
         cfg, a.system, a.adapter, max_output_bytes=LIMIT
     )
     # Apply the product's cross-row checks to this later sample before comparing raw values.
-    _api_sriov._logical_ports(a.system, a.adapter, effective, free, physical)
+    native = _api_sriov._logical_ports(a.system, a.adapter, effective, free, physical)
     [parent] = [r for r in physical if r["phys_port_id"] == a.physical]
     require(parent["state"] == "1" and parent["phys_port_loc"] not in {"", "null"})
-    return effective, free, parent
+    return effective, free, parent, native
 
 
-def controls(a, ports, effective):
-    # Keep other configured ports as controls even though the request names only one.
-    others = sorted(
-        (
-            port.logical_port_id,
-            port.physical_port_id,
-            port.owner_lpar,
-            port.owner_lpar_id,
-            port.capacity_percent,
-        )
-        for port in ports
-        if port.availability != "unconfigured" and port.logical_port_id != a.logical
-    )
-    native = sorted(
-        (
-            row["logical_port_id"],
-            row["phys_port_id"],
-            row["lpar_name"],
-            row["lpar_id"],
-            validate_capacity_percent(Decimal(row["capacity"])),
-        )
-        for row in effective
-        if row["logical_port_id"] != a.logical
-    )
-    require(others == native)
-    require(all(owner != a.lpar for _, _, owner, _, _ in native))
-    return native
+def controls(a, listed, native):
+    def siblings(ports):
+        result = {}
+        for port in ports:
+            if port.logical_port_id == a.logical or port.availability == "unconfigured":
+                continue
+            require(port.owner_lpar and port.owner_lpar != a.lpar)
+            require(port.owner_lpar_id and port.physical_port_id)
+            result[port.logical_port_id] = (
+                port.physical_port_id,
+                port.owner_lpar,
+                port.owner_lpar_id,
+                validate_capacity_percent(present(port.capacity_percent)),
+                port.maximum_capacity_percent,
+            )
+        return result
+
+    baseline = siblings(listed)
+    require(baseline == siblings(native))
+    return baseline
 
 
 def match_owner(port, a, number):
@@ -452,7 +445,7 @@ async def port_state(client, a, number=None):
     [port] = [item for item in listing.items if item.logical_port_id == a.logical]
     require(port.system == a.system and port.adapter_id == a.adapter)
     require(port.physical_port_id == a.physical and port.logical_port_id == a.logical)
-    effective, free, parent = await native_ports(client, a)
+    effective, free, parent, native = await native_ports(client, a)
     [row] = [
         r
         for r in effective + free
@@ -475,7 +468,7 @@ async def port_state(client, a, number=None):
         require(row["phys_port_id"] == a.physical and row["lpar_id"] == number)
         require(row["lpar_name"] == a.lpar and Decimal(row["capacity"]) == a.capacity)
         require(row["functional_state"] == port.availability == "1")
-    return parent["phys_port_loc"], controls(a, listing.items, effective)
+    return parent["phys_port_loc"], controls(a, listing.items, native)
 
 
 async def inventories(client, a):

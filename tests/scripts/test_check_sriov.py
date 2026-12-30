@@ -307,9 +307,12 @@ class Lab:
         if self.fault == "sibling" and self.assigned:
             other = f"{self.lpar},7"
         moved = self.fault == "moved sibling" and ("port", 6) in self.reads
+        drift = self.fault == "ceiling" and "assign" in self.writes
+        later = self.fault == "disagree" and ("port", 3) in self.reads
+        maximum = 10 if drift or later else 100
         rows = [
             header,
-            f"1,{other},Not Activated,{2 if moved else 1},27004009,eth,1,1,5,100",
+            f"1,{other},Not Activated,{2 if moved else 1},27004009,eth,1,1,5,{maximum}",
         ]
         if self.assigned or self.fault == "occupied":
             owner = (
@@ -533,6 +536,8 @@ def test_admission(lab, fault, monkeypatch):
         ("renamed guest", 5),
         ("last state", 2),
         ("sibling", 3),
+        ("ceiling", 3),
+        ("disagree", 3),
         ("free owner", 2),
         ("moved sibling", 6),
         ("late capacity", 4),
