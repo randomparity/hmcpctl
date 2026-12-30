@@ -18,7 +18,7 @@ from hmcpctl._dependency_warnings import silence_dependency_import_warnings
 
 silence_dependency_import_warnings()
 from hmcpctl import _api_inventory as inventory  # noqa: E402 - filter imports first
-from hmcpctl import api, config  # noqa: E402
+from hmcpctl import _api_sriov, api, config  # noqa: E402
 from hmcpctl._api_xml import created_document, observed_feed, scalar  # noqa: E402
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
@@ -393,6 +393,8 @@ async def native_ports(client, a):
     physical = await sriov.list_sriov_physical_port_rows(
         cfg, a.system, a.adapter, max_output_bytes=LIMIT
     )
+    # Apply the product's cross-row checks to this later sample before comparing raw values.
+    _api_sriov._logical_ports(a.system, a.adapter, effective, free, physical)
     [parent] = [r for r in physical if r["phys_port_id"] == a.physical]
     require(parent["state"] == "1" and parent["phys_port_loc"] not in {"", "null"})
     return effective, free, parent
@@ -439,8 +441,6 @@ def check_free(port, a, native, parent):
     require(port.capacity_percent is None)
     require(native["location_code"].rpartition("-S")[0] == parent["phys_port_loc"])
     require(native.get("phys_port_id", a.physical) == a.physical)
-    for field in ("lpar_name", "lpar_id", "capacity", "config_id"):
-        require(native.get(field) in {None, "", "null"})
     granularity = pcie.eth_capacity_granularity(parent)
     require(granularity is not None)
     pcie.require_capacity_granularity(a.capacity, granularity)

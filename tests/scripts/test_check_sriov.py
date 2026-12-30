@@ -285,6 +285,10 @@ class Lab:
             return value.replace(",1.0", ",7.0") if self.fault == "capacity" else value
         if "--level eth" in command:
             return self.effective()
+        return self.free()
+
+    def free(self):
+        contradiction = self.fault == "free owner" and ("port", 2) in self.reads
         assigned = self.assigned
         self.reads.append(("port", len(self.writes)))
         if self.fault == "unreadable" and "delete" in self.writes:
@@ -294,6 +298,7 @@ class Lab:
         return (
             f"adapter_id=1,logical_port_id={self.logical},logical_port_type=unconfigured,"
             "location_code=<REDACTED-LOC>-T1-S2"
+            + (",lpar_state=Running" if contradiction else "")
         )
 
     def effective(self):
@@ -301,7 +306,11 @@ class Lab:
         other = "other,1"
         if self.fault == "sibling" and self.assigned:
             other = f"{self.lpar},7"
-        rows = [header, f"1,{other},Not Activated,1,27004009,eth,1,1,5,100"]
+        moved = self.fault == "moved sibling" and ("port", 6) in self.reads
+        rows = [
+            header,
+            f"1,{other},Not Activated,{2 if moved else 1},27004009,eth,1,1,5,100",
+        ]
         if self.assigned or self.fault == "occupied":
             owner = (
                 "other,1" if self.fault in {"owner", "occupied"} else f"{self.lpar},7"
@@ -524,6 +533,8 @@ def test_admission(lab, fault, monkeypatch):
         ("renamed guest", 5),
         ("last state", 2),
         ("sibling", 3),
+        ("free owner", 2),
+        ("moved sibling", 6),
         ("late capacity", 4),
         ("stamp", 2),
         ("active", 2),
