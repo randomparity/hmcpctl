@@ -83,7 +83,8 @@ never repairs an earlier contradiction.
    resource. Generic XML without a type makes no claim about the kind. Stop on a
    conflicting header even with a successful job body.
 2. Envelope. Require direct Atom declarations and match any category scheme and
-   term to the resource namespace and kind. Check title, inline type and links
+   term to the resource namespace and kind. Require the kind on supplied category
+   labels and empty category content. Check title, inline type and links
    before flattening. Reject a declaration of an error or different member,
    including one in the feed.
 3. Fields. Check HMC diagnostics across the entire original XML, including
@@ -125,6 +126,34 @@ on inconsistent system identity including unsupported ManagedSystemUUID in
 profiles, and on console or guest errors before any dependent operation.
 After creation, require private cleanup on any such refusal and never delete.
 Retain the same one-job sequence and operation output.
+
+## Which replies may carry a job
+
+Only the save submission, job polls and verification job read can supply job
+evidence. Inspect the complete document before flattening. The job reader
+accepts one Web or UOM Job or JobResponse, bare or in a single Atom entry,
+possibly inside a feed. Accept the existing envelope fields needed for
+identity, title, category, links, publication, author, inline content and
+counts. Stop on unfamiliar fields including free-form summaries. Corroborate
+any direct metadata AtomID against its own entry ID. Neither this ID nor a
+rotating SELF suffix identifies the durable job.
+
+Keep the resource in one namespace. Accept one direct job ID and status,
+the existing matching UUID and URL bindings, request echoes and results.
+Accept the supported renderer metadata, bounded progress structure and
+optional timestamps. Require supplied nonzero start and completion times to
+agree across replies, in order and consistent with status. A zero denotes
+an event not yet reached. Treat progress as advisory, never authorization.
+Refuse populated results before completion. Reject unfamiliar elements and
+attributes, mixed text in containers and misplaced claims, including a guest
+name or number even beside the correct UUID. A friendly name cannot select
+the guest on a job response.
+
+On every other XML resource observation refuse job elements and attributes
+regardless of namespace and case, including status or result evidence on its
+own. Share UUIDs, Atom and ordinary metadata with the resource owners.
+Standalone Status and GroupName are unsupported here. Storage and SR-IOV
+observations using those fields are outside this procedure.
 
 ## Failure model
 
@@ -178,3 +207,7 @@ a single title while holding the body fixed. Check actual native row consumption
 attachment and save separately when the native control disagrees. Change
 one type declaration in each original XML reply, including the final inventory.
 Check both supported typed positions and refuse alternate instance prefixes.
+Insert a failed job at every non-job XML observation through restoration.
+Insert a different guest into the reply to the save, each poll and verification.
+Compare with a complete captured save response, metadata-only running progress
+and the existing UOM controls. Check the earliest stop and cleanup in both labs.
