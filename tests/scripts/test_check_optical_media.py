@@ -44,8 +44,7 @@ FILE = "/rest/api/web/File"
 PUT = FILE + "/contents/" + OTHER
 RELEASE = FILE + "/" + OTHER
 MOUNT = (
-    MAPPING.replace(f'<VolumeGroup rel="related" href="{VG}"/>', "")
-    .replace("VirtualDisk", "VirtualOpticalMedia")
+    MAPPING.replace("VirtualDisk", "VirtualOpticalMedia")
     .replace("DiskName", "MediaName")
     .replace("work", "seed.iso")
     .replace("LogicalVolumeVirtualTargetDevice", "VirtualOpticalTargetDevice")
@@ -191,7 +190,8 @@ class Lab:
         repo = (
             "<MediaRepositories><VirtualMediaRepository><RepositoryName>library</RepositoryName>"
             "<OpticalMedia><VirtualOpticalMedia><MediaName>old.iso</MediaName>"
-            "<MediaUDID>keep</MediaUDID><Size>1</Size></VirtualOpticalMedia>"
+            "<MediaUDID>keep</MediaUDID><Size>1</Size><MountType>ro</MountType>"
+            "</VirtualOpticalMedia>"
             f"{extra}</OpticalMedia></VirtualMediaRepository></MediaRepositories>"
         )
         xml = self.local(
@@ -199,6 +199,8 @@ class Lab:
                 "</VolumeGroup>", repo + "</VolumeGroup>"
             )
         )
+        if self.fault == "peer mode" and self.phase == 6:
+            return xml.replace(">ro<", ">rw<")
         if self.fault == "replacement" and ("selected", 5) in self.reads:
             return xml.replace("disk-one", "another")
         if self.fault == "reselected" and ("authorized", 3) in self.reads:
@@ -224,12 +226,15 @@ class Lab:
         if self.fault == "library" and self.phase == 2:
             xml = xml.replace(">library<", ">wrong<")
         self.reads.add(("detail", self.phase))
-        return httpx.Response(200, text=xml, headers={"ETag": "group"}, request=request)
+        headers = {} if self.fault == "no version" else {"ETag": "group"}
+        return httpx.Response(200, text=xml, headers=headers, request=request)
 
     def mappings(self, request):
         row = MOUNT if self.phase == 4 else ""
         if self.fault == "other client":
             row = row.replace(LPAR, OTHER)
+        if self.fault == "group link":
+            row = row.replace(VG, VG.replace(GROUP, PROFILE))
         if self.fault == "wrong backing":
             row = row.replace("disk-one", "different")
         if self.fault == "stale name":
@@ -247,9 +252,12 @@ class Lab:
 
     def handle(self):
         server = PROFILE if self.fault == "file target" else self.ids[VIOS]
+        atom_id = PROFILE if self.fault == "handle" else OTHER
         return (
             f'<entry xmlns="http://www.w3.org/2005/Atom"><id>{OTHER}</id><content>'
-            f'<File xmlns="{WEB_NS}"><FileUUID>{OTHER}</FileUUID><Filename>seed.iso</Filename>'
+            f'<File xmlns="{WEB_NS}">'
+            f"<Metadata><Atom><AtomID>{atom_id}</AtomID></Atom></Metadata>"
+            f"<FileUUID>{OTHER}</FileUUID><Filename>seed.iso</Filename>"
             f"<ExpectedFileSizeInBytes>{len(DATA)}</ExpectedFileSizeInBytes>"
             f"<TargetVirtualIOServerUUID>{server}</TargetVirtualIOServerUUID>"
             "<FileEnumType>BROKERED_MEDIA_ISO</FileEnumType></File></content></entry>"
@@ -412,7 +420,15 @@ def test_override(lab, monkeypatch, fault):
 
 @pytest.mark.parametrize(
     "fault",
-    ["source", "wrong target", "unowned", "collision", "guest by number", "stale name"],
+    [
+        "source",
+        "wrong target",
+        "unowned",
+        "collision",
+        "guest by number",
+        "stale name",
+        "no version",
+    ],
 )
 def test_no_upload(lab, fault):
     lab.run(fault, 0, cleanup="not-needed")
@@ -422,6 +438,7 @@ def test_no_upload(lab, fault):
     ("fault", "count"),
     [
         ("file target", 1),
+        ("handle", 1),
         ("size", 2),
         ("library", 2),
         ("reselected", 3),
@@ -431,6 +448,7 @@ def test_no_upload(lab, fault):
         ("owner drift", 4),
         ("other client", 4),
         ("wrong backing", 4),
+        ("group link", 4),
         ("changed mapping", 4),
         ("partial unmount", 5),
         ("replacement", 5),
@@ -440,6 +458,7 @@ def test_no_upload(lab, fault):
         ("peer partition", 5),
         ("unreadable", 5),
         ("missing peer", 6),
+        ("peer mode", 6),
     ],
 )
 def test_stop_on_drift(lab, fault, count):

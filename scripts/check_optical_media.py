@@ -32,6 +32,7 @@ from hmcpctl._resource_uuid import resource_link_key, resource_uuid_key  # noqa:
 from hmcpctl.client import inventory, mapping_inventory  # noqa: E402
 from hmcpctl.client._response_text import observed_payload  # noqa: E402
 from hmcpctl.client.client_storage import mapping_lpar_uuid  # noqa: E402
+from hmcpctl.client.volume_group_inventory import _check_links, _reference  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
 from hmcpctl.documents.storage import named_storage_children, storage_mapping_id  # noqa: E402
 from hmcpctl.operations.lpar import ownership  # noqa: E402
@@ -199,7 +200,9 @@ def library(resource):
     images = named_storage_children(
         repo["OpticalMedia"], "VirtualOpticalMedia", "MediaName"
     )
-    return name, {k: medium(row) for k, row in images.items()}
+    return name, {
+        k: (*medium(row), leaf_text(row.get("MountType"))) for k, row in images.items()
+    }
 
 
 class CheckedClient(api.HMCClient):
@@ -217,7 +220,6 @@ class CheckedClient(api.HMCClient):
         self.groups = None
         self.listed = []
         self.image = None
-        self.visible = False
         self.sent = False
         self.file = None
         self.edit = None
@@ -346,7 +348,7 @@ class CheckedClient(api.HMCClient):
             response, self.listed, a.system_uuid, self.group_identity
         )
         images = self.repository(resource)
-        if self.sent and not self.visible and not self.reconciling:
+        if self.sent and self.image is None and not self.reconciling:
             self.visibility(images)
         else:
             require(images == self.advertised)
@@ -359,12 +361,12 @@ class CheckedClient(api.HMCClient):
         if images == self.images:
             return
         others = images.copy()
-        item, device = others.pop(a.media)
+        item, device, _ = others.pop(a.media)
         require(others == self.images and item.size_mib * 1048576 == a.size)
-        require(device not in {d for _, d in others.values()})
+        require(device not in {d for _, d, _ in others.values()})
         require(device not in referenced_devices(self.mappings))
-        self.visible = True
         self.image = item, device
+        self.images = images
 
     def file_receipt(self, response):
         a = self.a
@@ -372,9 +374,13 @@ class CheckedClient(api.HMCClient):
         document = created_document(response, f"{{{WEB_NS}}}File")
         if document is None or document[0] is None:
             raise ValueError("Check the web File identity before uploading")
-        uid = scalar(document[1], "FileUUID", WEB_NS)
-        require(same(inventory._entry_key(document[0]), uid))
-        node = document[1]
+        entry, node = document[0], document[1]
+        uid = scalar(node, "FileUUID", WEB_NS)
+        require(same(inventory._entry_key(entry), uid))
+        atom = scalar(node, "Metadata/Atom/AtomID", WEB_NS)
+        require(atom is None or same(atom, uid))
+        paths = {f"{FILE}/{resource_uuid_key(uid)}"}
+        _check_links(entry, paths, str(response.request.url), plain=True)
         require(same(scalar(node, "TargetVirtualIOServerUUID", WEB_NS), a.vios_uuid))
         require(scalar(node, "Filename", WEB_NS) == a.media)
         require(scalar(node, "ExpectedFileSizeInBytes", WEB_NS) == str(a.size))
@@ -393,7 +399,11 @@ class CheckedClient(api.HMCClient):
 
     async def _web_file_delete(self, file_uuid):
         # ADR 0177 invokes release even after a lost reply. Leave that File for inspection.
-        require(self.visible and sys.exception() is None and same(file_uuid, self.file))
+        require(
+            self.image is not None
+            and sys.exception() is None
+            and same(file_uuid, self.file)
+        )
         await super()._web_file_delete(file_uuid)
 
     async def read_repository(self):
@@ -538,7 +548,14 @@ async def adapters(client):
 
 def mapped(client, row, slots, guests):
     a = client.a
-    require(medium(row["Storage"]["VirtualOpticalMedia"]) == client.image)
+    backing = row["Storage"]["VirtualOpticalMedia"]
+    require(medium(backing) == client.image)
+    if "VolumeGroup" in backing:
+        href = backing["VolumeGroup"]["href"]
+        require(
+            _reference(href, client._rest_base_url, "")
+            == resource_link_key(client.group_path)
+        )
     require(same(mapping_lpar_uuid(row), a.lpar_uuid))
     server = row["ServerAdapter"]
     require(leaf_text(server["BackingDeviceName"]) == a.media)
@@ -587,6 +604,9 @@ def fresh(client):
     a = client.a
     images, rows, prior, guests = client.original
     require(not guests and a.media not in images)
+    require(
+        all(tag and tag.strip() not in ("", "*") for tag in client.approved.values())
+    )
     for (local, _, _), (_, remote, remote_id, _) in prior.items():
         require(a.lpar not in (local, remote))
         require(remote_id != str(client.numbers[a.lpar]))
@@ -606,7 +626,7 @@ async def listed(client):
     require(client.detail == client.images)
     require(
         {item.name: item for item in rows}
-        == {k: x for k, (x, _) in client.images.items()}
+        == {k: x for k, (x, _, _) in client.images.items()}
     )
 
 
@@ -655,7 +675,6 @@ async def cycle(client):
         uploaded.source_sha256 == a.sha256
         and medium(uploaded.raw["media"]) == client.image
     )
-    client.images = {**client.images, a.media: client.image}
     approved = (client.images, *client.original[1:])
     require(await inspect_state(client) == approved)
     await listed(client)
