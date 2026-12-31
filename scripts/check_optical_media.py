@@ -33,6 +33,7 @@ from hmcpctl.client import inventory, mapping_inventory  # noqa: E402
 from hmcpctl.client._response_text import observed_payload  # noqa: E402
 from hmcpctl.client.client_storage import mapping_lpar_uuid  # noqa: E402
 from hmcpctl.client.volume_group_inventory import _check_links, _reference  # noqa: E402
+from hmcpctl.client.volume_group_lifecycle import _owners  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
 from hmcpctl.documents.storage import (  # noqa: E402
     device_identity,
@@ -216,6 +217,8 @@ class CheckedClient(api.HMCClient):
         self.baseline = None
         self.groups = None
         self.listed = []
+        self.current_group = None
+        self.vios_views = []
         self.image = None
         self.sent = False
         self.file = None
@@ -268,6 +271,16 @@ class CheckedClient(api.HMCClient):
             self.owner(scalar(node, "Description"))
         if guest or node.find(f"{{{UOM_NS}}}IsOperationInProgress") is not None:
             require(scalar(node, "IsOperationInProgress") == "false")
+
+        if not guest and node.find(f"{{{UOM_NS}}}MediaRepositories") is not None:
+            self.vios_views.append(element_to_dict(node))
+            self.compare_repositories()
+
+    def compare_repositories(self):
+        # VIOS observations can precede the first group read after a change.
+        if self.vios_views and self.current_group is not None:
+            _owners([self.current_group], self.vios_views)
+            self.vios_views.clear()
 
     def check_partition(self, path, response):
         a = self.a
@@ -352,6 +365,8 @@ class CheckedClient(api.HMCClient):
         if self.baseline is None:
             self.baseline = stable
         require(stable == self.baseline)
+        self.current_group = {"Resource": resource}
+        self.compare_repositories()
         return images
 
     async def _media_response(self, vios_uuid, vg_uuid):
@@ -486,6 +501,10 @@ class CheckedClient(api.HMCClient):
             require(self.edit == route)
             tag = kwargs["headers"]["If-Match"]
             require(tag == self.approved[route])
+        if (method == "PUT" and path.startswith(FILE + "/")) or (
+            method == "POST" and self.result.index == 5
+        ):
+            self.current_group = None
         response = await super()._request(method, path, **kwargs)
         if method == "GET":
             self.observation(path, response)

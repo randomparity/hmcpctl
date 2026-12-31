@@ -154,6 +154,13 @@ class Lab:
         if ("client", self.phase) in self.reads:
             self.reads.add(("selected", self.phase))
         xml = self.server("")
+        if self.fault in {"VIOS collision", "VIOS retained", "matching repository"}:
+            extra = (self.fault, self.phase) in {
+                ("VIOS collision", 0),
+                ("VIOS retained", 6),
+            }
+            repo = self.repository(self.imported or extra)
+            xml = xml.replace("</VirtualIOServer>", repo + "</VirtualIOServer>")
         if self.phase == 4 and self.fault == "VIOS":
             xml = xml.replace(">1</PartitionID>", ">8</PartitionID>")
         return httpx.Response(200, text=feed(xml), request=request)
@@ -181,20 +188,19 @@ class Lab:
             200, text=feed(adapter if active else ""), request=request
         )
 
-    def library(self):
+    @property
+    def imported(self):
+        return self.phase in (2, 3, 4, 5)
+
+    def repository(self, occupied):
         extra = ""
-        if self.phase in (2, 3, 4, 5) or self.fault == "collision":
+        if occupied:
             size = "1" if self.fault == "size" else "0.0009765625"
             extra = (
                 "<VirtualOpticalMedia><MediaName>seed.iso</MediaName>"
                 f"<MediaUDID>disk-one</MediaUDID><Size>{size}</Size></VirtualOpticalMedia>"
             )
-        free = 10 if self.phase in (2, 3, 4, 5) else 11
-        repo = (
-            f"<GroupCapacity>30</GroupCapacity><FreeSpace>{free}</FreeSpace>"
-            "<GroupSerialID>base</GroupSerialID>"
-            "<PhysicalVolumes><PhysicalVolume><VolumeName>hdisk0</VolumeName>"
-            "<UniqueDeviceID>physical</UniqueDeviceID></PhysicalVolume></PhysicalVolumes>"
+        return (
             "<MediaRepositories><VirtualMediaRepository><RepositoryName>library</RepositoryName>"
             "<RepositorySize>15</RepositorySize>"
             "<OpticalMedia><VirtualOpticalMedia><MediaName>old.iso</MediaName>"
@@ -202,7 +208,17 @@ class Lab:
             "</VirtualOpticalMedia>"
             f"{extra}</OpticalMedia></VirtualMediaRepository></MediaRepositories>"
         )
-        xml = self.volume(repo)
+
+    def library(self):
+        free = 10 if self.imported else 11
+        group = (
+            f"<GroupCapacity>30</GroupCapacity><FreeSpace>{free}</FreeSpace>"
+            "<GroupSerialID>base</GroupSerialID>"
+            "<PhysicalVolumes><PhysicalVolume><VolumeName>hdisk0</VolumeName>"
+            "<UniqueDeviceID>physical</UniqueDeviceID></PhysicalVolume></PhysicalVolumes>"
+        )
+        repo = self.repository(self.imported or self.fault == "collision")
+        xml = self.volume(group + repo)
         if self.fault == "no mode":
             return xml.replace("<MountType>ro</MountType>", "")
         if self.fault == "no size":
@@ -443,8 +459,9 @@ def lab(request, monkeypatch, capsys):
     return site
 
 
-def test_round_trip(lab):
-    out = lab.run("", 6, code=0, cleanup="restored")
+@pytest.mark.parametrize("fault", ["", "matching repository"])
+def test_round_trip(lab, fault):
+    out = lab.run(fault, 6, code=0, cleanup="restored")
     assert out.splitlines() == [
         f"optical-media media.{name} commit={SHA} PASS cleanup=restored"
         for name in STEPS
@@ -482,6 +499,7 @@ def test_override(lab, monkeypatch, fault):
         "wrong target",
         "unowned",
         "collision",
+        "VIOS collision",
         "guest by number",
         "stale name",
         "no version",
@@ -522,6 +540,7 @@ def test_no_upload(lab, fault):
         ("peer partition", 5),
         ("unreadable", 5),
         ("missing peer", 6),
+        ("VIOS retained", 6),
         ("peer mode", 6),
         ("disk", 5),
         ("disk visibility", 6),
@@ -542,6 +561,7 @@ def test_stop_on_drift(lab, fault, count):
         "replacement": "delete",
         "reselected": "mount",
         "serial": "delete",
+        "VIOS retained": "delete",
     }.get(fault)
     if operation:
         assert f"media.{operation} commit={SHA} FAIL" in out

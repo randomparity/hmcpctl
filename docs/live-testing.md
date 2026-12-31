@@ -695,7 +695,9 @@ release credit. Qualification remains on hold.
    exactly in GiB, with device IDs in repository and mapping. Require stable
    ETags between reads of an unchanged resource. Require one usable version,
    full group capacity and free space, disk and physical volume identities,
-   repository size and existing image modes. Stop if uncertain.
+   repository size and existing image modes. When the VIOS reports its
+   repository, it must agree with the group, including after deletion.
+   Stop if uncertain.
 3. Record privately the commit, approval, endpoint, names, UUIDs, partition IDs,
    power and ownership, group capacity, disks, physical volumes, repository
    size and media inventory with modes, mappings,
