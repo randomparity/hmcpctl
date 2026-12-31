@@ -65,6 +65,15 @@ match the confirmed File or submitted VIOS or group, including origin
 and requested projection. Stop before another write or a restoration
 claim on any discrepancy. Use the existing product reference reader.
 
+The selected VIOS in the managed-system feed can supply mappings too.
+For each inspection compare every supplied collection, by mapping identity
+and row, with the grouped VIOS inventory. Between inspections require agreement
+with the approved inventory. A missing optional collection adds no evidence.
+A supplied empty collection says there are no mappings. Do not infer an
+unmount from one source while another reports the attachment. Check this
+before deletion and during final and read-only recovery inspections. Preserve
+the receipt, typed listing, REST client and native slot checks above.
+
 When a selected VIOS supplies a repository inventory, check it against
 the selected group with the product ownership reader. Keep observations
 until group evidence is available and refresh that evidence after contents
