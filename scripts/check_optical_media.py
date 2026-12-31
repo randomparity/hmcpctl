@@ -389,13 +389,15 @@ class CheckedClient(api.HMCClient):
         self.images = images
 
     @staticmethod
-    def file_location(response, uid):
-        paths = {f"{FILE}/{resource_uuid_key(uid)}"}
-        locations = response.headers.get_list("Location")
-        if locations:
-            [location] = locations
-            require(_reference(location, str(response.request.url), "") in paths)
-        return paths
+    def check_locations(response, expected):
+        path, _, projection = expected.partition("?")
+        for header in ("Location", "Content-Location"):
+            locations = response.headers.get_list(header)
+            if locations:
+                [location] = locations
+                require(
+                    _reference(location, str(response.request.url), projection) == path
+                )
 
     def file_receipt(self, response):
         a = self.a
@@ -408,13 +410,14 @@ class CheckedClient(api.HMCClient):
         require(same(inventory._entry_key(entry), uid))
         atom = scalar(node, "Metadata/Atom/AtomID", WEB_NS)
         require(atom is None or same(atom, uid))
-        paths = self.file_location(response, uid)
-        _check_links(entry, paths, str(response.request.url), plain=True)
+        target = f"{FILE}/{resource_uuid_key(uid)}"
+        self.check_locations(response, target)
+        _check_links(entry, {target}, str(response.request.url), plain=True)
         require(same(scalar(node, "TargetVirtualIOServerUUID", WEB_NS), a.vios_uuid))
         require(scalar(node, "Filename", WEB_NS) == a.media)
         require(scalar(node, "ExpectedFileSizeInBytes", WEB_NS) == str(a.size))
         require(scalar(node, "FileEnumType", WEB_NS) == "BROKERED_MEDIA_ISO")
-        self.file = uid
+        self.file = resource_uuid_key(uid)
 
     async def _web_file_create(self, vios_uuid, filename, size_bytes):
         await self.read_repository()
@@ -463,6 +466,7 @@ class CheckedClient(api.HMCClient):
         require(response.status_code in (200, 201))
         kind = "VolumeGroup" if stage == 5 else "VirtualIOServer"
         require(storage.installation_receipt(self, response, kind).job is None)
+        self.check_locations(response, self.edit)
         self.receipt = response
         self.approved.clear()
         self.edit = None
@@ -495,7 +499,7 @@ class CheckedClient(api.HMCClient):
                 "link" not in response.headers
                 and "content-range" not in response.headers
             )
-            self.file_location(response, self.file)
+            self.check_locations(response, f"{FILE}/{self.file}")
             if method == "PUT":
                 self.approved.clear()
                 self.sent = True

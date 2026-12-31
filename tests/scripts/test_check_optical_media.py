@@ -311,16 +311,34 @@ class Lab:
             return httpx.Response(
                 200, text=self.library().replace(">group<", ">wrong<")
             )
+        if self.phase >= 4:
+            return self.storage_reply(request)
+        return self.file_reply()
+
+    def file_reply(self):
         if self.phase == 1:
             uid = PROFILE if self.fault == "location" else OTHER
             return httpx.Response(
                 201, text=self.handle(), headers={"Location": FILE + "/" + uid}
             )
-        if self.phase in (2, 3):
-            if self.phase == 2 and self.fault == "contents location":
-                return httpx.Response(204, headers={"Location": FILE + "/" + PROFILE})
-            return httpx.Response(204)
-        return httpx.Response(200)
+        if self.phase == 2 and self.fault == "contents location":
+            return httpx.Response(204, headers={"Location": FILE + "/" + PROFILE})
+        if self.phase == 3 and self.fault == "release reference":
+            return httpx.Response(
+                204, headers={"Content-Location": FILE + "/" + PROFILE}
+            )
+        return httpx.Response(204)
+
+    def storage_reply(self, request):
+        if self.phase == 4:
+            return httpx.Response(200)
+        target = str(request.url)
+        headers = {"Location": target, "Content-Location": target}
+        if self.phase == 5 and self.fault == "other VIOS":
+            headers["Location"] = target.replace(self.ids[VIOS], PROFILE)
+        if self.phase == 6 and self.fault == "other group":
+            headers["Content-Location"] = target.replace(self.ids[GROUP], PROFILE)
+        return httpx.Response(201, headers=headers)
 
     async def ssh(self, _config, command, *_args, **_kwargs):
         if command.endswith("-F description"):
@@ -483,6 +501,7 @@ def test_no_upload(lab, fault):
         ("handle", 1),
         ("location", 1),
         ("contents location", 2),
+        ("release reference", 3),
         ("size", 2),
         ("library", 2),
         ("reselected", 3),
@@ -495,6 +514,7 @@ def test_no_upload(lab, fault):
         ("group link", 4),
         ("changed mapping", 4),
         ("partial unmount", 5),
+        ("other VIOS", 5),
         ("replacement", 5),
         ("serial", 5),
         ("client remains", 5),
@@ -535,6 +555,7 @@ def test_stop_on_drift(lab, fault, count):
         ("interrupt", 5),
         ("lost delete", 6),
         ("partial delete", 6),
+        ("other group", 6),
         ("wrong receipt", 6),
     ],
 )
