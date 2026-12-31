@@ -26,6 +26,7 @@ from hmcpctl.documents.common import UOM_NS  # noqa: E402
 from hmcpctl.documents.native_records import build_filter  # noqa: E402
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES  # noqa: E402
 from hmcpctl.operations.lpar import ownership  # noqa: E402
+from hmcpctl.operations.lpar.decommission.core import _partition_number  # noqa: E402
 from hmcpctl.ssh.transport import run_hmc_command  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -211,6 +212,8 @@ class Check(api.HMCClient):
                 self, entries, a.system_uuid, None, "LogicalPartition"
             )
             [(row, node)] = [item for item in rows if item[0].name == a.lpar]
+            numbers = [_partition_number(peer) for _, peer in rows]
+            require(numbers.count(_partition_number(node)) == 1)
         else:
             detail = inventory._partition_detail(
                 self, (a.lpar_uuid, a.lpar), a.system_uuid, response, path

@@ -12,7 +12,17 @@ import httpx
 import pytest
 import respx
 from conftest import LOGON_RESPONSE
-from lifecycle_fixtures import GROUP, JOB, LPAR, OTHER, STAMP, SYSTEM, entry, feed
+from lifecycle_fixtures import (
+    GROUP,
+    JOB,
+    LPAR,
+    OTHER,
+    PROFILE,
+    STAMP,
+    SYSTEM,
+    entry,
+    feed,
+)
 from unit.test_console_capture import (
     BANNER,
     CONTENTION,
@@ -57,6 +67,21 @@ def guest(lab, collection):
 <AssociatedManagedSystem rel="related" href="{parent}"/>
 <PartitionState>{lab.state.lower()}</PartitionState>""",
     )
+
+
+def partition_feed(lab):
+    selected = guest(lab, True)
+    conflict = lab.fault == "late_peer" and lab.console.create_process_calls
+    number = lab.number if conflict else 9
+    peer = entry(
+        "LogicalPartition",
+        PROFILE,
+        f"""
+<PartitionName>peer</PartitionName><PartitionID>{number}</PartitionID>
+<AssociatedManagedSystem rel="related" href="{lab.frame}"/>
+<PartitionState>running</PartitionState>""",
+    )
+    return feed(selected, peer)
 
 
 def submit(lab, request):
@@ -113,7 +138,7 @@ def read(lab, request):
             200, json=[{"UUID": lab.system, "SystemName": name, "State": "operating"}]
         )
     if path == lab.frame + "/LogicalPartition":
-        text = feed(guest(lab, True))
+        text = partition_feed(lab)
     elif path == lab.path:
         text = guest(lab, False)
     elif path == lab.path + "/quick/PartitionState":
@@ -362,6 +387,7 @@ def test_cycle(lab):
             for cause in (
                 "drift",
                 "late_feed",
+                "late_peer",
                 "late_detail",
                 "late_summary",
                 "late_owner",
