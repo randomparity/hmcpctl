@@ -693,9 +693,12 @@ release credit. Qualification remains on hold.
    unused image name and optical target, no pending work, synchronous writes
    and known removal of both adapters. Check that media sizes can be reported
    exactly in GiB, with device IDs in repository and mapping. Require stable
-   ETags between reads of an unchanged resource. Stop if uncertain.
+   ETags between reads of an unchanged resource. Require one usable version,
+   full group capacity and free space, disk and physical volume identities,
+   repository size and existing image modes. Stop if uncertain.
 3. Record privately the commit, approval, endpoint, names, UUIDs, partition IDs,
-   power and ownership, group, repository and media inventory, mappings,
+   power and ownership, group capacity, disks, physical volumes, repository
+   size and media inventory with modes, mappings,
    native slots on both sides, REST client adapters and recovery steps.
    Arrange independent private observation of the File handle, upload completion,
    media device ID, mapping ID, backing and paired slots during the run.
@@ -730,7 +733,8 @@ The script attempts bounded inspection after a submission. Even
 in ADR 0177, the script refuses web File release on uncertain transfer or
 visibility. Inspect possible retained File handles and temporary files.
 
-Compare the repository, media device IDs and sizes, unfiltered VIOS mappings,
+Compare group capacity, disks and physical volumes, repository size and media
+device IDs, sizes and modes. Free space can vary. Compare unfiltered VIOS mappings,
 REST client adapters and native HMC vSCSI inventories on both ends with the
 private baseline. If restored, make no further changes. Otherwise get separate
 operator authorization. Do not infer ownership from a name or repeat a lost

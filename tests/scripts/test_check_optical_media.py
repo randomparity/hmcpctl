@@ -187,36 +187,51 @@ class Lab:
                 "<VirtualOpticalMedia><MediaName>seed.iso</MediaName>"
                 f"<MediaUDID>disk-one</MediaUDID><Size>{size}</Size></VirtualOpticalMedia>"
             )
+        free = 10 if self.phase in (2, 3, 4, 5) else 11
         repo = (
+            f"<GroupCapacity>30</GroupCapacity><FreeSpace>{free}</FreeSpace>"
+            "<GroupSerialID>base</GroupSerialID>"
+            "<PhysicalVolumes><PhysicalVolume><VolumeName>hdisk0</VolumeName>"
+            "<UniqueDeviceID>physical</UniqueDeviceID></PhysicalVolume></PhysicalVolumes>"
             "<MediaRepositories><VirtualMediaRepository><RepositoryName>library</RepositoryName>"
+            "<RepositorySize>15</RepositorySize>"
             "<OpticalMedia><VirtualOpticalMedia><MediaName>old.iso</MediaName>"
             "<MediaUDID>keep</MediaUDID><Size>1</Size><MountType>ro</MountType>"
             "</VirtualOpticalMedia>"
             f"{extra}</OpticalMedia></VirtualMediaRepository></MediaRepositories>"
         )
-        xml = self.local(
-            group(("existing", "saved")).replace(
-                "</VolumeGroup>", repo + "</VolumeGroup>"
-            )
-        )
-        if self.fault == "peer mode" and self.phase == 6:
-            return xml.replace(">ro<", ">rw<")
+        xml = self.volume(repo)
+        if self.fault == "no mode":
+            return xml.replace("<MountType>ro</MountType>", "")
+        if self.fault == "no size":
+            return xml.replace(">15<", ">unknown<")
         if self.fault == "replacement" and ("selected", 5) in self.reads:
             return xml.replace("disk-one", "another")
         if self.fault == "reselected" and ("authorized", 3) in self.reads:
             return xml.replace("disk-one", "another")
         return xml
 
+    def volume(self, repo):
+        volume = group(("existing", "saved"))
+        if self.fault == "disk visibility":
+            volume = group().replace(">group<", ">rootvg<")
+            if self.phase == 6:
+                volume = volume.replace("<VirtualDisks></VirtualDisks>", "")
+        xml = self.local(volume.replace("</VolumeGroup>", repo + "</VolumeGroup>"))
+        if self.fault == "disk" and ("selected", 5) in self.reads:
+            return xml.replace(">saved<", ">changed<")
+        if self.fault == "physical" and self.phase == 6:
+            return xml.replace(">physical<", ">other<")
+        if self.fault == "capacity" and self.phase == 6:
+            return xml.replace(">15<", ">16<")
+        if self.fault == "peer mode" and self.phase == 6:
+            return xml.replace(">ro<", ">rw<")
+        return xml
+
     def listing(self, request):
         xml = self.library()
-        serial = (
-            "changed"
-            if self.fault == "serial" and ("selected", 5) in self.reads
-            else "base"
-        )
-        xml = xml.replace(
-            "<GroupName>", f"<GroupSerialID>{serial}</GroupSerialID><GroupName>"
-        )
+        if self.fault == "serial" and ("selected", 5) in self.reads:
+            xml = xml.replace(">base<", ">changed<")
         if self.fault == "missing peer" and self.phase == 6:
             xml = xml.replace("keep", "gone")
         return httpx.Response(200, text=feed(xml), request=request)
@@ -246,8 +261,13 @@ class Lab:
         if self.fault == "changed mapping" and ("authorized", 4) in self.reads:
             row = row.replace("vtopt0", "vtopt9")
         self.reads.add(("maps", self.phase))
+        headers = [("ETag", "mapping")]
+        if self.fault == "new version" and ("authorized", 4) in self.reads:
+            headers = [("ETag", "changed")]
+        if self.fault == "versions":
+            headers.append(("ETag", "another"))
         return httpx.Response(
-            200, text=self.server(row), headers={"ETag": "mapping"}, request=request
+            200, text=self.server(row), headers=headers, request=request
         )
 
     def handle(self):
@@ -280,7 +300,10 @@ class Lab:
                 200, text=self.library().replace(">group<", ">wrong<")
             )
         if self.phase == 1:
-            return httpx.Response(200, text=self.handle())
+            uid = PROFILE if self.fault == "location" else OTHER
+            return httpx.Response(
+                201, text=self.handle(), headers={"Location": FILE + "/" + uid}
+            )
         if self.phase in (2, 3):
             return httpx.Response(204)
         return httpx.Response(200)
@@ -325,6 +348,8 @@ class Lab:
 
     def run(self, fault, count, *, code=1, cleanup="unresolved"):
         self.fault = fault
+        if fault == "disk visibility":
+            self.argv[self.argv.index("group")] = "rootvg"
         with respx.mock(
             base_url=f"https://{self.host}", assert_all_called=False
         ) as router:
@@ -428,6 +453,9 @@ def test_override(lab, monkeypatch, fault):
         "guest by number",
         "stale name",
         "no version",
+        "versions",
+        "no mode",
+        "no size",
     ],
 )
 def test_no_upload(lab, fault):
@@ -439,6 +467,7 @@ def test_no_upload(lab, fault):
     [
         ("file target", 1),
         ("handle", 1),
+        ("location", 1),
         ("size", 2),
         ("library", 2),
         ("reselected", 3),
@@ -459,6 +488,11 @@ def test_no_upload(lab, fault):
         ("unreadable", 5),
         ("missing peer", 6),
         ("peer mode", 6),
+        ("disk", 5),
+        ("disk visibility", 6),
+        ("new version", 4),
+        ("physical", 6),
+        ("capacity", 6),
     ],
 )
 def test_stop_on_drift(lab, fault, count):

@@ -34,7 +34,13 @@ from hmcpctl.client._response_text import observed_payload  # noqa: E402
 from hmcpctl.client.client_storage import mapping_lpar_uuid  # noqa: E402
 from hmcpctl.client.volume_group_inventory import _check_links, _reference  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
-from hmcpctl.documents.storage import named_storage_children, storage_mapping_id  # noqa: E402
+from hmcpctl.documents.storage import (  # noqa: E402
+    device_identity,
+    named_storage_children,
+    storage_mapping_id,
+    storage_quantity,
+    volume_group_state,
+)
 from hmcpctl.operations.lpar import ownership  # noqa: E402
 from hmcpctl.operations.storage import iso_upload, optical  # noqa: E402
 from hmcpctl.ssh.commands import parse_hmc_result_rows  # noqa: E402
@@ -188,21 +194,12 @@ def medium(row):
     return item, device
 
 
-def library(resource):
-    repos = named_storage_children(
+def repositories(resource):
+    return named_storage_children(
         resource.get("MediaRepositories", ""),
         "VirtualMediaRepository",
         "RepositoryName",
     )
-    if not repos:
-        return None
-    [(name, repo)] = repos.items()
-    images = named_storage_children(
-        repo["OpticalMedia"], "VirtualOpticalMedia", "MediaName"
-    )
-    return name, {
-        k: (*medium(row), leaf_text(row.get("MountType"))) for k, row in images.items()
-    }
 
 
 class CheckedClient(api.HMCClient):
@@ -216,7 +213,7 @@ class CheckedClient(api.HMCClient):
         self.a, self.result = a, result
         self.numbers = {}
         self.stamp = None
-        self.group_identity = {}
+        self.baseline = None
         self.groups = None
         self.listed = []
         self.image = None
@@ -306,7 +303,6 @@ class CheckedClient(api.HMCClient):
         rows = await super().list_volume_groups(vios_uuid)
         inventory.group_system(rows, a.system_uuid)
         selected = storage._listed_group(rows, a.group_uuid)
-        self.check_group(selected["Resource"])
         snapshot = {
             resource_uuid_key(r["UUID"]): leaf_text(r["Resource"]["GroupName"])
             for r in rows
@@ -316,22 +312,45 @@ class CheckedClient(api.HMCClient):
         require(snapshot == self.groups)
         for row in rows:
             if not same(row["UUID"], a.group_uuid):
-                require(library(row["Resource"]) is None)
+                require(not repositories(row["Resource"]))
         self.listed = rows
         self.advertised = self.repository(selected["Resource"])
         if self.images is not None and not self.reconciling:
             require(self.advertised == self.images)
         return rows
 
-    def check_group(self, resource):
-        a = self.a
-        require(leaf_text(resource["GroupName"]) == a.group)
-        inventory.group_system([{"Resource": resource}], a.system_uuid)
-        inventory._remember_identity(self.group_identity, a.system_uuid, resource)
-
     def repository(self, resource):
-        name, images = library(resource)
-        require(name == self.a.repository)
+        a = self.a
+        inventory.group_system([{"Resource": resource}], a.system_uuid)
+        group = volume_group_state(resource, a.group_uuid, "optical media")
+        [(name, repo)] = group.repositories.items()
+        require(group.name == a.group and name == a.repository)
+        require("VirtualDisks" in group.child_collections)
+        size = storage_quantity(repo, "RepositorySize", "optical media")
+        require(size is not None and size > 0)
+        for disk in group.disks.values():
+            device_identity(disk)
+        rows = named_storage_children(
+            repo["OpticalMedia"], "VirtualOpticalMedia", "MediaName"
+        )
+        images = {
+            k: (*medium(row), leaf_text(row.get("MountType")))
+            for k, row in rows.items()
+        }
+        peers = {k: v for k, v in images.items() if k != a.media}
+        require(all(mode for _, _, mode in peers.values()))
+        # Free space and this one approved image may change during the cycle.
+        stable = (
+            group.group_identifiers,
+            group.capacity,
+            group.pv_identities,
+            group.disks,
+            size,
+            peers,
+        )
+        if self.baseline is None:
+            self.baseline = stable
+        require(stable == self.baseline)
         return images
 
     async def _media_response(self, vios_uuid, vg_uuid):
@@ -345,7 +364,7 @@ class CheckedClient(api.HMCClient):
             )
             return response
         _, resource, _ = inventory.media_document(
-            response, self.listed, a.system_uuid, self.group_identity
+            response, self.listed, a.system_uuid, None
         )
         images = self.repository(resource)
         if self.sent and self.image is None and not self.reconciling:
@@ -380,7 +399,12 @@ class CheckedClient(api.HMCClient):
         atom = scalar(node, "Metadata/Atom/AtomID", WEB_NS)
         require(atom is None or same(atom, uid))
         paths = {f"{FILE}/{resource_uuid_key(uid)}"}
-        _check_links(entry, paths, str(response.request.url), plain=True)
+        request = str(response.request.url)
+        _check_links(entry, paths, request, plain=True)
+        locations = response.headers.get_list("Location")
+        if locations:
+            [location] = locations
+            require(_reference(location, request, "") in paths)
         require(same(scalar(node, "TargetVirtualIOServerUUID", WEB_NS), a.vios_uuid))
         require(scalar(node, "Filename", WEB_NS) == a.media)
         require(scalar(node, "ExpectedFileSizeInBytes", WEB_NS) == str(a.size))
@@ -444,7 +468,6 @@ class CheckedClient(api.HMCClient):
             self.images = self.advertised = self.original[0]
             if response.content:
                 _, resource = self.document(response, kind)
-                self.check_group(resource)
                 require(self.repository(resource) == self.images)
 
     async def _request(self, method, path, **kwargs):
@@ -452,7 +475,7 @@ class CheckedClient(api.HMCClient):
         if method == "POST":
             require(self.edit == route)
             tag = kwargs["headers"]["If-Match"]
-            require(tag and tag != "*" and tag == self.approved[route])
+            require(tag == self.approved[route])
         response = await super()._request(method, path, **kwargs)
         if method == "GET":
             self.observation(path, response)
@@ -473,8 +496,20 @@ class CheckedClient(api.HMCClient):
     def observation(self, path, response):
         self.check_partition(path, response)
         route = resource_link_key(path)
-        if self.edit == route:
-            require(response.headers.get("ETag") == self.approved[route])
+        if not self.reconciling and route in (
+            resource_link_key(self.map_path),
+            resource_link_key(self.group_path),
+        ):
+            [tag] = response.headers.get_list("ETag")
+            require(
+                tag
+                and tag.strip() == tag
+                and tag != "*"
+                and "," not in tag
+                and not tag.startswith("W/")
+            )
+            if self.edit == route:
+                require(tag == self.approved[route])
         if self.checking and route == resource_link_key(self.map_path):
             self.compare_mapping(response, self.mappings)
 
@@ -604,9 +639,6 @@ def fresh(client):
     a = client.a
     images, rows, prior, guests = client.original
     require(not guests and a.media not in images)
-    require(
-        all(tag and tag.strip() not in ("", "*") for tag in client.approved.values())
-    )
     for (local, _, _), (_, remote, remote_id, _) in prior.items():
         require(a.lpar not in (local, remote))
         require(remote_id != str(client.numbers[a.lpar]))
