@@ -28,7 +28,8 @@ visibility and an owned, inactive disposable client with no vSCSI connections.
 2. Pass the private approved HTTPS URL, SHA-256 and exact byte count to
    media.upload_iso. Only the download has a digest. The web File targets a
    VIOS, so recheck the repository before import. Compare the returned
-   File identity, VIOS, filename and byte count before streaming. Require
+   File UUID, metadata, SELF and any Location, VIOS, filename and byte count
+   before streaming. A conflicting reference stops the transfer. Require
    synchronous acceptance and a fresh device ID with exact size in the
    approved repository. Compare the returned media with independent detail.
 3. Request media.mount once. Require one new mapping to the approved guest.
@@ -46,10 +47,21 @@ A same-name replacement can have the same listed size but a different
 MediaUDID. The public list omits that field. Compare the direct HMC documents
 used during name-based selection with the observation that authorized the
 change. For group and VIOS edits bind If-Match to the checked resource
-version. Require exclusivity because the versions do not cover other resources.
+version. Require one usable ETag per edit resource, including at baseline.
+Refuse ambiguous, wildcard or weak versions. Require exclusivity because
+the versions do not cover other resources.
 Use the product installation receipt reader on both removals, including empty
 responses. The facade can otherwise hide a rejected reply with a next link.
 Stop on jobs, contradictory receipts or incomplete observations.
+
+The deletion posts the complete group. Even when listing and detail agree,
+both could now name another disk. Compare each selected group observation,
+including a returned document, with one original baseline. Use the existing
+volume group state reader for group identifiers and capacity, virtual disks,
+physical volume identities and the repository. Require complete evidence,
+including repository size. Preserve prior images by name, device, size and
+mount mode. Only the approved image may come and go. Free space is variable.
+A stable-field discrepancy prevents further edits or a restoration claim.
 
 ADR 0177 normally releases the temporary File in a finally block. In this
 script only, refuse that request unless the contents response and repository
