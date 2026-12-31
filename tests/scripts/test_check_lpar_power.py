@@ -102,7 +102,7 @@ def submit(lab, request):
 
 
 def poll(lab, path):
-    lab.reads.append(path)
+    lab.reads.append((lab.job, path))
     first = len(lab.reads) == 1
     later = len(lab.reads) == 2
     payload = JOB.replace("J1", lab.job)
@@ -348,7 +348,10 @@ def test_local(lab, monkeypatch, fault):
 
 def test_cycle(lab):
     lab.check(0, 2, "restored")
-    assert set(lab.reads) == {"/rest/api/uom/jobs/J1", "/rest/api/uom/jobs/J2"}
+    assert set(lab.reads) == {
+        ("J1", "/rest/api/uom/jobs/J1"),
+        ("J2", "/rest/api/uom/jobs/J2"),
+    }
     assert lab.console.create_process_calls and lab.probe.create_process_calls
     assert lab.console.closed and lab.probe.closed
 
