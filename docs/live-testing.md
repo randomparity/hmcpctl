@@ -678,6 +678,73 @@ receipt, possible attachment or residual adapter. Escalate for operator
 resolution without orphan repair or ownership override. Verify the full
 baseline again before releasing exclusivity.
 
+## Standalone optical media check
+
+Use `scripts/check_optical_media.py` for #2639 only with explicit operator
+approval. This expansion under ADR 0454 gives no live authorization or
+release credit. Qualification remains on hold.
+
+1. Secure exclusive access through recovery. Confirm the clean deployed commit.
+   Independently check the named profile, exact host, explicit REST port, SSH
+   route and port, TLS trust, SSH host key and owner. Clear HMC, Git, proxy
+   and TLS overrides. Reserve an owned inactive disposable AIX or Linux guest
+   without vSCSI connections on an operating system with a running VIOS.
+2. Require full, stable group and mapping evidence, one VIOS repository, an
+   unused image name and optical target, no pending work, synchronous writes
+   and known removal of both adapters. Check that media sizes can be reported
+   exactly in GiB, with device IDs in repository and mapping. Require stable
+   ETags between reads of an unchanged resource. Require one usable version,
+   full group capacity and free space, disk and physical volume identities,
+   repository size and existing image modes. When the VIOS reports its
+   repository, it must agree with the group, including after deletion.
+   Stop if uncertain.
+3. Record privately the commit, approval, endpoint, names, UUIDs, partition IDs,
+   power and ownership, group capacity, disks, physical volumes, repository
+   size and media inventory with modes, mappings,
+   native slots on both sides, REST client adapters and recovery steps.
+   Arrange independent private observation of the File handle, upload completion,
+   media device ID, mapping ID, backing and paired slots during the run.
+4. Approve the exact targets, effects and cleanup. Verify capacity locally
+   and on the VIOS. Use an approved HTTPS source on the profile's
+   `iso_url_allowlist`, with an independently verified digest and byte count.
+   Keep the single URL line in a private file outside Git without credentials
+   or fragments. Protect temporary storage. Run once from the prepared checkout.
+
+```sh
+uv run --no-sync python scripts/check_optical_media.py \
+  --profile '<profile>' --hmc-host '<host>' \
+  --system '<system>' --system-uuid '<uuid>' \
+  --vios '<vios>' --vios-uuid '<uuid>' \
+  --lpar '<client>' --lpar-uuid '<uuid>' \
+  --group '<group>' --group-uuid '<uuid>' --repository '<repository>' \
+  --media '<fresh-name.iso>' --target '<fresh-target>' \
+  --size '<bytes>' --sha256 '<lowercase-digest>' --approve-write < '<private-file>'
+```
+
+Require six PASS lines at the approved commit, `cleanup=restored` and exit
+zero. Keep results private. The digest covers the download only. The check
+verifies repository visibility and identity, mount, exact client mapping,
+unmount, both adapter inventories and deletion.
+
+### Optical media recovery
+
+On interruption, missing output, lost reply or discrepancy, stop writes.
+Do not rerun. Keep access exclusive and confirm operation completion privately.
+The script attempts bounded inspection after a submission. Even
+`unresolved-baseline` cannot rule out a late import. Unlike the normal release
+in ADR 0177, the script refuses web File release on uncertain transfer or
+visibility. Inspect possible retained File handles and temporary files.
+
+Compare group capacity, disks and physical volumes, repository size and media
+device IDs, sizes and modes. Free space can vary. Compare unfiltered VIOS mappings,
+REST client adapters and native HMC vSCSI inventories on both ends with the
+private baseline. If restored, make no further changes. Otherwise get separate
+operator authorization. Do not infer ownership from a name or repeat a lost
+upload. Only the confirmed new media and exact recorded client mapping can
+qualify for cleanup. Verify unmount and both adapter baselines before considering
+deletion. Escalate missing receipts, changed identities, orphan adapters or
+retained effects to the operator. Verify the complete baseline before release.
+
 ## Capturing an HMC's vocabulary
 
 This is a separate, read-only procedure. It records what an HMC answers to every
