@@ -23,6 +23,7 @@ from hmcpctl._api_xml import observed_feed, scalar  # noqa: E402
 from hmcpctl._resource_uuid import is_uuid, resource_uuid_key  # noqa: E402
 from hmcpctl.client.core import _job_request_path, _requested_job_key  # noqa: E402
 from hmcpctl.documents.common import UOM_NS  # noqa: E402
+from hmcpctl.documents.native_records import build_filter  # noqa: E402
 from hmcpctl.jobs import SUCCESSFUL_JOB_STATUSES  # noqa: E402
 from hmcpctl.operations.lpar import ownership  # noqa: E402
 from hmcpctl.ssh.transport import run_hmc_command  # noqa: E402
@@ -315,10 +316,11 @@ class Check(api.HMCClient):
         [row] = await api.list_lpar_refcodes(
             self, a.lpar_uuid, system_name_or_uuid=a.system_uuid
         )
+        selector = build_filter([("lpar_names", a.lpar)])
         [observed] = await native(
             self.config,
             f"lsrefcode -r lpar -m {shlex.quote(a.system)} "
-            f"--filter {shlex.quote('lpar_names=' + a.lpar)} -n 1 -F lpar_name,time_stamp,refcode",
+            f"--filter {shlex.quote(selector)} -n 1 -F lpar_name,time_stamp,refcode",
         )
         require(
             row.lpar_name == a.lpar and row.time_stamp.strip() and row.refcode.strip()
