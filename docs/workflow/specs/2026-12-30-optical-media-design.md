@@ -29,7 +29,8 @@ visibility and an owned, inactive disposable client with no vSCSI connections.
    media.upload_iso. Only the download has a digest. The web File targets a
    VIOS, so recheck the repository before import. Compare the returned
    File UUID, metadata, SELF and any Location, VIOS, filename and byte count
-   before streaming. A conflicting reference stops the transfer. Require
+   before streaming. Require any Location on contents or release to name
+   that same File. A conflicting reference stops further writes. Require
    synchronous acceptance and a fresh device ID with exact size in the
    approved repository. Compare the returned media with independent detail.
 3. Request media.mount once. Require one new mapping to the approved guest.
@@ -48,7 +49,11 @@ MediaUDID. The public list omits that field. Compare the direct HMC documents
 used during name-based selection with the observation that authorized the
 change. For group and VIOS edits bind If-Match to the checked resource
 version. Require one usable ETag per edit resource, including at baseline.
-Refuse ambiguous, wildcard or weak versions. Require exclusivity because
+Refuse ambiguous, wildcard or weak versions. From each approved inspection
+through submission, every intervening read of either edit resource must
+agree with its approved version, including the typed mapping list. Only
+successful contents or storage submission ends that comparison. Require
+an idle VIOS whenever it reports progress. Require exclusivity because
 the versions do not cover other resources.
 Use the product installation receipt reader on both removals, including empty
 responses. The facade can otherwise hide a rejected reply with a next link.
