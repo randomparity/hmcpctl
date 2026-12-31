@@ -612,6 +612,72 @@ and profile lists, sibling assignments and free port against baseline.
 Never clear an existing assignment. Sequential observations cannot detect shared omissions or
 transient changes between samples.
 
+## Standalone scratch disk check
+
+Use `scripts/check_scratch_disk.py` for #2638 under #2630. This is an
+operator-approved expansion check under ADR 0454. Qualification remains on
+hold. Neither implementation nor rehearsal grants hardware access or credit.
+
+1. Use a clean prepared checkout and confirm its deployed full commit
+   against the approved candidate. Secure exclusive access through recovery
+   to the named system, running VIOS, volume group and owned, inactive
+   disposable AIX or Linux client (`aixlinux`). Require full visibility,
+   stable configuration, no pending changes and no prior uncertain submission.
+   Set an explicit integer REST `port` in the named profile. Independently
+   verify the exact host, REST port, effective SSH route and port, owner,
+   TLS trust and SSH host key.
+   Remove environment overrides including HMC, Git, proxy and TLS settings.
+2. Privately record the approved commit, endpoint, names, UUIDs, partition IDs,
+   ownership stamp and power states. Record volume group identities and disks
+   across this VIOS with device IDs and capacities, full grouped SCSI mappings,
+   REST client adapters and the native vSCSI inventory for both ends. Require
+   no attachment to this client, no pre-existing orphan and fresh disk and
+   target names. Reserve sufficient space in the approved exclusive group.
+   Require synchronous operations, complete inline evidence including disk
+   IDs and sizes, stable resource ETags and a lab where detach removes the
+   new pair. If those conditions are unknown, stop before the run.
+3. Get explicit approval for the precise resources, effects and cleanup.
+   Arrange independent private observation of the create receipt, assigned
+   disk device ID, mapping ID, backing, paired slots and operation completion.
+   Record the recovery steps below outside Git. Run once from the checkout.
+
+```sh
+uv run --no-sync python scripts/check_scratch_disk.py \
+  --profile '<profile>' --hmc-host '<host>' \
+  --system '<system>' --system-uuid '<uuid>' \
+  --vios '<vios>' --vios-uuid '<uuid>' \
+  --lpar '<client>' --lpar-uuid '<uuid>' \
+  --group '<volume-group>' --group-uuid '<uuid>' \
+  --disk '<fresh-disk>' --capacity-mib '<whole-GiB-in-MiB>' \
+  --target '<fresh-target>' --approve-write
+```
+
+The script requests create, map, exact detach and delete in order. It checks
+the disk by device ID and size. Independent reads must restore the original
+mapping, adapter and disk inventories. Keep the four short operation results
+and observations private. Require exit zero, four PASS lines at that commit
+and `cleanup=restored`. No other result establishes success.
+
+### Scratch disk recovery
+
+On missing output, interruption, a lost reply or a failed check, keep exclusive
+control and stop. The script attempts bounded inspection after a submitted
+write. Even `cleanup=unresolved-baseline` means only that the inventories
+matched during inspection. It cannot prove that a lost operation has stopped. Do not replay the
+command. Have the operator confirm completion and compare fresh HMC group
+list and detail, grouped VIOS mappings, REST client adapters and native
+`lshwres -r virtualio --rsubtype scsi` slots with the private record.
+An already restored baseline requires no further writes.
+
+If effects remain, obtain separate recovery authorization. Only a uniquely
+recorded mapping for the created device, client and slots is eligible for
+exact detachment. Recheck both adapter inventories and original mappings
+before considering deletion of the exact new disk by its original group,
+name, device ID and size. Stop for any drift, unknown identity, missing
+receipt, possible attachment or residual adapter. Escalate for operator
+resolution without orphan repair or ownership override. Verify the full
+baseline again before releasing exclusivity.
+
 ## Capturing an HMC's vocabulary
 
 This is a separate, read-only procedure. It records what an HMC answers to every
