@@ -188,6 +188,10 @@ def mapping_set(rows):
     return indexed
 
 
+def document_mappings(node):
+    return mapping_set([element_to_dict(m) for m in mapping_inventory._rows(node)])
+
+
 def medium(row):
     item = optical._optical_media(row)
     device = leaf_text(row["MediaUDID"])
@@ -226,7 +230,7 @@ class CheckedClient(api.HMCClient):
         self.approved = {}
         self.mappings = {}
         self.images = None
-        self.checking = True
+        self.pending_mappings: list[dict] | None = None
         self.reconciling = False
         server = f"/rest/api/uom/VirtualIOServer/{a.vios_uuid}"
         self.group_path = f"{server}/VolumeGroup/{a.group_uuid}"
@@ -310,6 +314,17 @@ class CheckedClient(api.HMCClient):
                 ]
                 require(same(row.uuid, uid))
                 self.partition(node, kind)
+                if kind == "VirtualIOServer":
+                    self.feed_mappings(node)
+
+    def feed_mappings(self, node):
+        if node.find(f"{{{UOM_NS}}}VirtualSCSIMappings") is None:
+            return
+        observed = document_mappings(node)
+        if self.pending_mappings is None:
+            require(observed == self.mappings)
+        else:
+            self.pending_mappings.append(observed)
 
     async def list_volume_groups(self, vios_uuid):
         a = self.a
@@ -465,8 +480,7 @@ class CheckedClient(api.HMCClient):
         require(
             storage.parent_system(resource) == resource_uuid_key(self.a.system_uuid)
         )
-        rows = [element_to_dict(m) for m in mapping_inventory._rows(node)]
-        require(mapping_set(rows) == expected)
+        require(document_mappings(node) == expected)
 
     @staticmethod
     def document(response, kind):
@@ -541,7 +555,7 @@ class CheckedClient(api.HMCClient):
             )
             if route in self.approved:
                 require(tag == self.approved[route])
-        if self.checking and route == resource_link_key(self.map_path):
+        if self.pending_mappings is None and route == resource_link_key(self.map_path):
             self.compare_mapping(response, self.mappings)
 
 
@@ -646,19 +660,22 @@ async def inspect_state(client):
     target = await mutation_target(client, a.lpar_uuid, a.system_uuid, False)
     require(target.system == a.system and target.name == a.lpar)
     await ownership.authorize_lpar_mutation(client, a.system, a.lpar)
+    # Collect feed evidence until the grouped read establishes this inspection's state.
+    client.pending_mappings = []
     await storage._server(client, a.vios_uuid, a.system_uuid)
     await identities(client)
-    client.checking = False
     server = storage._Server(a.vios_uuid, a.system_uuid, client.numbers[a.vios], a.vios)
     view = await storage._view(
         client, server, client=a.lpar_uuid, number=client.numbers[a.lpar]
     )
     client.partition(view.node, "VirtualIOServer")
     client.mappings = mapping_set(view.rows)
-    client.checking = True
+    reports = client.pending_mappings
+    client.pending_mappings = None
     slots = await adapters(client)
     guests = await _scsi(client, target, corroborate=True)
     images = await client.read_repository()
+    require(all(report == client.mappings for report in reports))
     client.approved = {
         resource_link_key(client.map_path): view.etag,
         resource_link_key(client.group_path): client.group_tag,

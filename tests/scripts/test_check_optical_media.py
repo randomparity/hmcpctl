@@ -153,7 +153,7 @@ class Lab:
     def servers(self, request):
         if ("client", self.phase) in self.reads:
             self.reads.add(("selected", self.phase))
-        xml = self.server("")
+        xml = self.feed_server()
         if self.fault in {"VIOS collision", "VIOS retained", "matching repository"}:
             extra = (self.fault, self.phase) in {
                 ("VIOS collision", 0),
@@ -164,6 +164,28 @@ class Lab:
         if self.phase == 4 and self.fault == "VIOS":
             xml = xml.replace(">1</PartitionID>", ">8</PartitionID>")
         return httpx.Response(200, text=feed(xml), request=request)
+
+    def feed_server(self):
+        if self.fault in {
+            "matching repository",
+            "still attached",
+            "final attachment",
+            "feed backing",
+        }:
+            if (
+                self.fault == "feed backing"
+                and self.phase == 4
+                and ("client", 4) in self.reads
+            ):
+                return self.server(MOUNT.replace("disk-one", "different"))
+            retained = (self.fault, self.phase) in {
+                ("still attached", 5),
+                ("final attachment", 6),
+            }
+            return self.server(MOUNT if self.phase == 4 or retained else "")
+        return self.server("").replace(
+            "<VirtualSCSIMappings></VirtualSCSIMappings>", ""
+        )
 
     def server(self, mapping):
         busy = "true" if self.phase == 5 and self.fault == "VIOS busy" else "false"
@@ -541,6 +563,9 @@ def test_no_upload(lab, fault):
         ("unreadable", 5),
         ("missing peer", 6),
         ("VIOS retained", 6),
+        ("feed backing", 4),
+        ("still attached", 5),
+        ("final attachment", 6),
         ("peer mode", 6),
         ("disk", 5),
         ("disk visibility", 6),
@@ -562,6 +587,9 @@ def test_stop_on_drift(lab, fault, count):
         "reselected": "mount",
         "serial": "delete",
         "VIOS retained": "delete",
+        "feed backing": "list_mappings",
+        "still attached": "unmount",
+        "final attachment": "delete",
     }.get(fault)
     if operation:
         assert f"media.{operation} commit={SHA} FAIL" in out
