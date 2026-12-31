@@ -745,6 +745,82 @@ qualify for cleanup. Verify unmount and both adapter baselines before considerin
 deletion. Escalate missing receipts, changed identities, orphan adapters or
 retained effects to the operator. Verify the complete baseline before release.
 
+## Standalone ordinary LPAR power cycle
+
+Use this check for #2640 under #2630. Expansion approval does not authorize
+hardware use. This procedure gives no release credit. Never run it from CI,
+a `just` recipe or an automatic retry.
+
+### Prepare the power check
+
+1. Use `just setup` in a clean checkout. Confirm the full deployed SHA and
+   imported `hmcpctl.api` match the approved commit. Verify the existing named
+   profile's exact HMC host and explicit REST port, credentials, timeout bounds,
+   trusted CA or pin, SSH route and host keys. Require verified TLS and SSH and
+   `authorize_power_operations` enabled. Clear overrides in any letter case
+   including `HMC_*`, `GIT_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSLKEYLOGFILE`,
+   `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
+2. Obtain explicit approval for that deployment, profile, endpoint, exact frame
+   and disposable AIX/Linux guest. Include native and REST reads, one ordinary
+   activation with the normal boot configuration, passive capture and release
+   probe, and one ordinary non-immediate shutdown without restart. Ensure the
+   console is free and reserve exclusive access through recovery. The facade
+   closes its sealed input and can use `rmvterm` for its own hold if needed.
+   Require a guest prepared for this cycle, with no pending work or unresolved
+   recovery. Do not change the guest to make it eligible.
+3. With approval, read `lssyscfg -r sys -F uuid,name,state` and
+   `lssyscfg -r lpar -m SYSTEM -F uuid,name,lpar_id,lpar_env,state,description`.
+   Compare the operating frame, guest, full ownership description for this agent,
+   numeric ID, UUIDs, parent and Not Activated state with HMC REST. Stop on
+   discrepancies. Keep a private record outside Git of approvals, identities,
+   SHA, baseline, recovery steps and operator contact. During the run retain
+   original job IDs and outcomes from the HMC privately. Do not record console
+   output or reference code contents.
+
+### Run the power check once
+
+Substitute shell-quoted approved values. The flag acknowledges prior approval.
+
+```sh
+uv run --no-sync python scripts/check_lpar_power.py \
+  --profile PROFILE --hmc-host HOST --system SYSTEM --system-uuid SYSTEM_UUID \
+  --lpar GUEST --lpar-uuid GUEST_UUID --approve-write
+```
+
+The check follows the original activation and shutdown jobs with `job.get`
+and `job.wait`. Each must succeed and agree with independent native state,
+first Running and finally Not Activated. While running, the latest reference
+code must match a separate `lsrefcode -r lpar -m SYSTEM --filter lpar_names=GUEST
+-n 1 -F lpar_name,time_stamp,refcode` observation. A moving row can stop the
+check. Bounded passive capture requires the facade's independent release proof.
+Repeat the identity and state checks and confirm completion privately.
+
+Six lines report the scenario, operation, full SHA (or unavailable), outcome
+and shared cleanup. PASS for get and wait covers the jobs checked so far.
+SKIP means unreached. Exit 0 requires six passes and restored cleanup.
+Exit 2 indicates local refusal, 1 failure and 130 interruption. Before the
+first submission cleanup is not-needed. A dispatched cycle without complete
+proof leaves cleanup unresolved.
+
+### Recover a power check
+
+Do not rerun or repeat an uncertain request. On failure the script attempts one
+bounded native readback after dispatch. Off alone cannot settle an outstanding
+job. On missing results, a lost reply, interruption or unresolved cleanup, retain
+exclusive access and involve the operator. Using the approved endpoint and
+private records, identify each attempted job in HMC history and confirm its
+targets, effects and settlement. Confirm the console is released. Repeat the
+native and REST comparisons above. Stop on conflicting evidence, pending work,
+ownership drift or uncertainty about the hold. Do not take over a console.
+
+If back at the baseline with no pending work, privately record verified recovery.
+Only if the operator confirms this run's completed activation, an unchanged
+running target, no previous shutdown attempt and fresh explicit approval, submit
+one ordinary `await api.power_off_lpar(hmc, GUEST_UUID,
+system_name_or_uuid=SYSTEM_UUID)` using the same verified profile and client.
+Reconcile the original job, independently verify return to off and record
+the result privately. Leave further recovery to the operator.
+
 ## Capturing an HMC's vocabulary
 
 This is a separate, read-only procedure. It records what an HMC answers to every

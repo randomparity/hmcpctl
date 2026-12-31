@@ -924,6 +924,7 @@ def test_the_scan_finds_every_known_site(scanned_modules):
         "list_fc_ports",
         "list_lpar_memopt_scores",
         "_list_lpar_refcodes",
+        "codes",
         "list_sea_adapters",
         "list_vnics",
         "list_vnic_rows",
