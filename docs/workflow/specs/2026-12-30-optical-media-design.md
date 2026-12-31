@@ -29,7 +29,7 @@ visibility and an owned, inactive disposable client with no vSCSI connections.
    media.upload_iso. Only the download has a digest. The web File targets a
    VIOS, so recheck the repository before import. Compare the returned
    File UUID, metadata, SELF and any Location, VIOS, filename and byte count
-   before streaming. Require any Location on contents or release to name
+   before streaming. Check contents and release acknowledgements against
    that same File. A conflicting reference stops further writes. Require
    synchronous acceptance and a fresh device ID with exact size in the
    approved repository. Compare the returned media with independent detail.
@@ -58,6 +58,12 @@ the versions do not cover other resources.
 Use the product installation receipt reader on both removals, including empty
 responses. The facade can otherwise hide a rejected reply with a next link.
 Stop on jobs, contradictory receipts or incomplete observations.
+An empty 201 can name another resource despite a successful status.
+Apply one rule to every File and storage write, including empty replies.
+If supplied, Location and Content-Location must each be unambiguous and
+match the confirmed File or submitted VIOS or group, including origin
+and requested projection. Stop before another write or a restoration
+claim on any discrepancy. Use the existing product reference reader.
 
 The deletion posts the complete group. Even when listing and detail agree,
 both could now name another disk. Compare each selected group observation,
