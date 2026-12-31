@@ -266,6 +266,7 @@ class CheckedClient(api.HMCClient):
         )
         if guest:
             self.owner(scalar(node, "Description"))
+        if guest or node.find(f"{{{UOM_NS}}}IsOperationInProgress") is not None:
             require(scalar(node, "IsOperationInProgress") == "false")
 
     def check_partition(self, path, response):
@@ -387,6 +388,15 @@ class CheckedClient(api.HMCClient):
         self.image = item, device
         self.images = images
 
+    @staticmethod
+    def file_location(response, uid):
+        paths = {f"{FILE}/{resource_uuid_key(uid)}"}
+        locations = response.headers.get_list("Location")
+        if locations:
+            [location] = locations
+            require(_reference(location, str(response.request.url), "") in paths)
+        return paths
+
     def file_receipt(self, response):
         a = self.a
         require(response.status_code in (200, 201))
@@ -398,13 +408,8 @@ class CheckedClient(api.HMCClient):
         require(same(inventory._entry_key(entry), uid))
         atom = scalar(node, "Metadata/Atom/AtomID", WEB_NS)
         require(atom is None or same(atom, uid))
-        paths = {f"{FILE}/{resource_uuid_key(uid)}"}
-        request = str(response.request.url)
-        _check_links(entry, paths, request, plain=True)
-        locations = response.headers.get_list("Location")
-        if locations:
-            [location] = locations
-            require(_reference(location, request, "") in paths)
+        paths = self.file_location(response, uid)
+        _check_links(entry, paths, str(response.request.url), plain=True)
         require(same(scalar(node, "TargetVirtualIOServerUUID", WEB_NS), a.vios_uuid))
         require(scalar(node, "Filename", WEB_NS) == a.media)
         require(scalar(node, "ExpectedFileSizeInBytes", WEB_NS) == str(a.size))
@@ -459,6 +464,7 @@ class CheckedClient(api.HMCClient):
         kind = "VolumeGroup" if stage == 5 else "VirtualIOServer"
         require(storage.installation_receipt(self, response, kind).job is None)
         self.receipt = response
+        self.approved.clear()
         self.edit = None
         if stage == 4:
             self.mappings = self.original[1]
@@ -489,7 +495,9 @@ class CheckedClient(api.HMCClient):
                 "link" not in response.headers
                 and "content-range" not in response.headers
             )
+            self.file_location(response, self.file)
             if method == "PUT":
+                self.approved.clear()
                 self.sent = True
         return response
 
@@ -508,7 +516,7 @@ class CheckedClient(api.HMCClient):
                 and "," not in tag
                 and not tag.startswith("W/")
             )
-            if self.edit == route:
+            if route in self.approved:
                 require(tag == self.approved[route])
         if self.checking and route == resource_link_key(self.map_path):
             self.compare_mapping(response, self.mappings)

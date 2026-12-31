@@ -159,9 +159,11 @@ class Lab:
         return httpx.Response(200, text=feed(xml), request=request)
 
     def server(self, mapping):
+        busy = "true" if self.phase == 5 and self.fault == "VIOS busy" else "false"
         return self.local(vios(mapping)).replace(
             "</PartitionName>",
-            "</PartitionName><PartitionState>running</PartitionState>",
+            "</PartitionName><PartitionState>running</PartitionState>"
+            f"<IsOperationInProgress>{busy}</IsOperationInProgress>",
         )
 
     def client(self, request):
@@ -241,7 +243,8 @@ class Lab:
         if self.fault == "library" and self.phase == 2:
             xml = xml.replace(">library<", ">wrong<")
         self.reads.add(("detail", self.phase))
-        headers = {} if self.fault == "no version" else {"ETag": "group"}
+        tag = "imported" if self.phase in (2, 3, 4, 5) else "group"
+        headers = {} if self.fault == "no version" else {"ETag": tag}
         return httpx.Response(200, text=xml, headers=headers, request=request)
 
     def mappings(self, request):
@@ -261,14 +264,23 @@ class Lab:
         if self.fault == "changed mapping" and ("authorized", 4) in self.reads:
             row = row.replace("vtopt0", "vtopt9")
         self.reads.add(("maps", self.phase))
-        headers = [("ETag", "mapping")]
+        return httpx.Response(
+            200, text=self.server(row), headers=self.versions(), request=request
+        )
+
+    def versions(self):
+        headers = [("ETag", "mounted" if self.phase == 4 else "mapping")]
         if self.fault == "new version" and ("authorized", 4) in self.reads:
             headers = [("ETag", "changed")]
+        if (
+            self.fault == "list version"
+            and ("client", 4) in self.reads
+            and ("authorized", 4) not in self.reads
+        ):
+            headers = [("ETag", "intermediate")]
         if self.fault == "versions":
             headers.append(("ETag", "another"))
-        return httpx.Response(
-            200, text=self.server(row), headers=headers, request=request
-        )
+        return headers
 
     def handle(self):
         server = PROFILE if self.fault == "file target" else self.ids[VIOS]
@@ -305,6 +317,8 @@ class Lab:
                 201, text=self.handle(), headers={"Location": FILE + "/" + uid}
             )
         if self.phase in (2, 3):
+            if self.phase == 2 and self.fault == "contents location":
+                return httpx.Response(204, headers={"Location": FILE + "/" + PROFILE})
             return httpx.Response(204)
         return httpx.Response(200)
 
@@ -468,6 +482,7 @@ def test_no_upload(lab, fault):
         ("file target", 1),
         ("handle", 1),
         ("location", 1),
+        ("contents location", 2),
         ("size", 2),
         ("library", 2),
         ("reselected", 3),
@@ -491,6 +506,8 @@ def test_no_upload(lab, fault):
         ("disk", 5),
         ("disk visibility", 6),
         ("new version", 4),
+        ("list version", 4),
+        ("VIOS busy", 5),
         ("physical", 6),
         ("capacity", 6),
     ],
@@ -501,6 +518,7 @@ def test_stop_on_drift(lab, fault, count):
     )
     operation = {
         "changed mapping": "unmount",
+        "list version": "list_mappings",
         "replacement": "delete",
         "reselected": "mount",
         "serial": "delete",
