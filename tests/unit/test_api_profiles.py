@@ -439,7 +439,11 @@ async def test_clean_job_feed_verifies(mock_hmc, monkeypatch):
     metadata = f"""<id>jobs</id><title>JobResponse</title><published>now</published>
     <updated>now</updated><author><name>HMC</name></author><generator>HMC</generator>
     <link rel="SELF" href="https://hmc.test:443{JOB_URL}"/>"""
-    job = DONE.replace("<content>", f'<etag xmlns="{UOM}">1</etag><content>')
+    job = DONE.replace(
+        "<content>",
+        f'<etag xmlns="{UOM}">1</etag>'
+        '<content type="application/vnd.ibm.powervm.uom+xml; type=JobResponse">',
+    )
     mock_hmc.get(JOB_URL).respond(200, text=feed(metadata, job))
     async with client() as hmc:
         result = await save(hmc, "verify", HANDLE)
