@@ -30,7 +30,26 @@ from hmcpctl.jobs import FAILED_JOB_STATUSES
 from hmcpctl.operations import jobs
 from hmcpctl.operations.lpar.ownership import MutationTarget, authorize_lpar_mutation
 from hmcpctl.operations.lpar.profiles import core
-from hmcpctl.xmlutil import localname
+from hmcpctl.xmlutil import ATOM_NS, localname
+
+_ERROR_FIELDS = {"ErrorData", "errorData"}
+_ENVELOPE_TAGS = {
+    f"{{{ATOM_NS}}}{name}"
+    for name in (
+        "feed",
+        "entry",
+        "id",
+        "title",
+        "published",
+        "updated",
+        "link",
+        "author",
+        "name",
+        "generator",
+        "content",
+    )
+} | {f"{{{UOM_NS}}}etag"}
+_ENVELOPE_ATTRIBUTES = {"href", "rel", "type"}
 
 
 @dataclass(frozen=True)
@@ -261,16 +280,37 @@ async def _submit(
     return replace(result, execution="submitted", job=handle)
 
 
+def _contradicted(root: Element) -> bool:
+    """Find an error in the job, or anything but feed metadata around it."""
+    job: set[Element] = set()
+    for node in root.iter():
+        if node.tag in core._JOB_TAGS and node not in job:
+            job.update(node.iter())
+    return any(
+        _ERROR_FIELDS.intersection(map(localname, (node.tag, *node.attrib)))
+        if node in job
+        else node.tag not in _ENVELOPE_TAGS or node.attrib.keys() - _ENVELOPE_ATTRIBUTES
+        for node in root.iter()
+    )
+
+
 async def _execution(hmc: HMCClient, result: ProfileSaveResult) -> ProfileSaveResult:
     handle = result.job
     if handle is None:
         return result
     fresh = core._FreshSave(handle.job_id, result.lpar_uuid, result.profile_name)
+    contradicted = False
+
+    def inspect_root(root: Element) -> None:
+        nonlocal contradicted
+        contradicted = _contradicted(root)
+        fresh.inspect_root(root)
+
     read = partial(
         _api_jobs._job_entry,
         hmc,
         check=partial(_check_binding, hmc, result),
-        inspect_root=fresh.inspect_root,
+        inspect_root=inspect_root,
     )
     job = await jobs._observe_job(
         read, handle.job_id, handle.job_href, partial(_api_jobs._job_observation, hmc)
@@ -302,11 +342,10 @@ async def _execution(hmc: HMCClient, result: ProfileSaveResult) -> ProfileSaveRe
     if (
         job.status != "COMPLETED_OK"
         or code != "0"
+        or values["result"]
         or values["detailedStatus"]
-        or any(
-            values.get(key) or job.job["Resource"].get(key)
-            for key in ("ErrorData", "errorData")
-        )
+        or any(values.get(key) for key in _ERROR_FIELDS)
+        or contradicted
     ):
         return result
     return replace(result, execution="completed", unavailable_fields=("profile",))
