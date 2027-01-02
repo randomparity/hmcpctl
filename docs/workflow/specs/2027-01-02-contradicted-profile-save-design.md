@@ -11,10 +11,12 @@ API users check a fresh profile save with `phase="verify"`. The result can be `c
 The facade keeps its own job verdict. Shared readers stay unchanged, so callers need no migration.
 Forced saves belong to #2333.
 
-- Before reporting completion, inspect the whole reply. Around the job, accept only the Atom
-  metadata elements and attributes found in recorded HMC replies, and the HMC `etag`. This refuses
-  errors, a second status and other job fields without a list of error names.
-- Inside the job, refuse an `ErrorData` or `errorData` element or attribute at any depth.
+- Before reporting completion, inspect the whole reply. Around the job, accept only Atom `feed`,
+  `entry`, `id`, `title`, `published`, `updated`, `link`, `author`, `name`, `generator` and
+  `content`, the HMC `etag`, and the attributes `href`, `rel` and `type`. This refuses errors, a
+  second status and other job fields without a list of error names.
+- Inside the job, refuse an `ErrorData` or `errorData` element or attribute at any depth. Keep
+  refusing a result parameter with that name.
 - Refuse text in `result`, as for `detailedStatus`. IBM documents `result` as command output. The
   recorded failed job carries its error there. No recorded or documented successful save has text.
 - Keep the single-zero-code path. `_FreshSave.matched` already requires an exact entry.
@@ -28,7 +30,8 @@ upgrade it.
 - Invariants: `completed` and `verified` need a job reply without contradiction.
 - Accepted: a harmless but unrecorded envelope form or `result` text gives `unknown`. The operator
   reconciles, and nothing is written. Prose inside accepted Atom elements is not interpreted.
-  Running and failed jobs keep `submitted` and `rejected`, and neither is `verified`.
+  Running and failed jobs keep `submitted` and `rejected`, because they claim no success that the
+  rest of the reply could contradict. Neither is `verified`.
 - Covered elsewhere: the CLI and MCP save path in `operations/lpar/profiles/core.py` is a separate
   reader and a follow-up candidate. Configuration comparison stays in `_api_profile_evidence.py`.
 
@@ -41,7 +44,8 @@ upgrade it.
 
 ## Success
 
-- Each of the three contradictions in #2689 leaves the execution `unknown` and not `verified`.
+- Each contradiction in #2689, and an error nested in the job or named as a result parameter,
+  leaves the execution `unknown` and not `verified`.
 - The captured reply and the existing three-value replies, including in a clean feed, still verify.
 
 ## Validation
