@@ -14,7 +14,8 @@ Forced saves belong to #2333.
 - Before reporting completion, inspect the whole reply. Around the job, accept only Atom `feed`,
   `entry`, `id`, `title`, `published`, `updated`, `link`, `author`, `name`, `generator` and
   `content`, the HMC `etag`, and the attributes `href`, `rel` and `type`. This refuses errors, a
-  second status and other job fields without a list of error names.
+  second status and other job fields without a list of error names. Unlike `_clean_prior_root`,
+  this keeps clean feeds, which the shared reader admits and which verify today.
 - Inside the job, refuse an `ErrorData` or `errorData` element or attribute at any depth. Keep
   refusing a result parameter with that name.
 - Refuse text in `result`, as for `detailedStatus`. IBM documents `result` as command output. The
