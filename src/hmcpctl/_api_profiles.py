@@ -282,12 +282,10 @@ async def _submit(
 
 def _contradicted(root: Element) -> bool:
     """Find an error in the job, or anything but feed metadata around it."""
-    job = {
-        node
-        for resource in root.iter()
-        if resource.tag in core._JOB_TAGS
-        for node in resource.iter()
-    }
+    job: set[Element] = set()
+    for node in root.iter():
+        if node.tag in core._JOB_TAGS and node not in job:
+            job.update(node.iter())
     return any(
         _ERROR_FIELDS.intersection(map(localname, (node.tag, *node.attrib)))
         if node in job
