@@ -26,6 +26,7 @@ from lifecycle_fixtures import (
     SAVED,
     STAMP,
     SYSTEM,
+    UOM,
     VIOS,
     client,
     entry,
@@ -384,6 +385,65 @@ async def test_verify_requires_strict_bound_job(mock_hmc, monkeypatch, body, exe
     async with client() as hmc:
         result = await save(hmc, "verify", HANDLE)
     assert result.execution == execution and result.verification != "verified"
+    assert_no_mutating_requests(mock_hmc)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        feed("<ErrorData>failed</ErrorData>", DONE),
+        feed(f'<HttpErrorResponse xmlns="{UOM}"/>', DONE),
+        feed(DONE.replace("</content>", "</content><ErrorData>failed</ErrorData>")),
+        DONE.replace("</content>", "</content><ErrorData>failed</ErrorData>"),
+        DONE.replace("<content>", '<content ErrorData="failed">'),
+        feed("<Status>COMPLETED_WITH_ERROR</Status>", DONE),
+        DONE.replace(
+            "result</ParameterName><ParameterValue>",
+            "result</ParameterName><ParameterValue>HSCL0000 failed",
+        ),
+        DONE.replace("<Results>", "<Results><ErrorData>failed</ErrorData>"),
+        DONE.replace("<Results>", '<Results errorData="failed">'),
+        DONE.replace(
+            "<Results>",
+            "<Results><JobParameter><ParameterName>ErrorData</ParameterName>"
+            "<ParameterValue>failed</ParameterValue></JobParameter>",
+        ),
+    ],
+    ids=[
+        "feed-error",
+        "feed-http-error",
+        "feed-entry-error",
+        "entry-error",
+        "envelope-attribute",
+        "feed-status",
+        "result-text",
+        "nested-error",
+        "nested-attribute",
+        "error-parameter",
+    ],
+)
+async def test_contradicted_job_reply_never_verifies(mock_hmc, monkeypatch, body):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    mock_hmc.get(JOB_URL).respond(200, text=body)
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.execution == "unknown" and result.verification == "unavailable"
+    assert result.unavailable_fields == ("job",) and result.profile.uuid == PROFILE
+    assert_no_mutating_requests(mock_hmc)
+
+
+async def test_clean_job_feed_verifies(mock_hmc, monkeypatch):
+    prepare(mock_hmc, monkeypatch)
+    saved(mock_hmc)
+    metadata = f"""<id>jobs</id><title>JobResponse</title><published>now</published>
+    <updated>now</updated><author><name>HMC</name></author><generator>HMC</generator>
+    <link rel="SELF" href="https://hmc.test:443{JOB_URL}"/>"""
+    job = DONE.replace("<content>", f'<etag xmlns="{UOM}">1</etag><content>')
+    mock_hmc.get(JOB_URL).respond(200, text=feed(metadata, job))
+    async with client() as hmc:
+        result = await save(hmc, "verify", HANDLE)
+    assert result.execution == "completed" and result.verification == "verified"
     assert_no_mutating_requests(mock_hmc)
 
 
