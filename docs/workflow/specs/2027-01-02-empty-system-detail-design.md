@@ -45,7 +45,7 @@ already does. A `state` filter that excludes the system avoids its detail read.
   `list_systems`, `get_system` and `fetch_capacity_report` raise the error above.
 - A system whose summary gives another state returns its sparse entry without a detail read.
 - The facade contract states the error for `system.list` and `system.get`, and `system.get`
-  no longer allows an empty-success result.
+  no longer allows an empty-success result. The changelog records the change.
 
 ## Validation
 
