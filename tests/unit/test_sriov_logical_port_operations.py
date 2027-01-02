@@ -376,6 +376,58 @@ async def test_assign_rejects_malformed_port_granularity_before_mutation(
     mutate.assert_not_awaited()
 
 
+def _other_ports(*used: tuple[str, str]) -> list[dict[str, str]]:
+    """Return ports held by another partition, one per (physical port, capacity)."""
+    return [
+        _effective_port()
+        | {
+            "lpar_name": "other",
+            "lpar_id": "9",
+            "logical_port_id": str(logical_port_id),
+            "phys_port_id": phys_port_id,
+            "capacity": capacity,
+        }
+        for logical_port_id, (phys_port_id, capacity) in enumerate(used, start=10)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_assign_refuses_capacity_the_physical_port_lacks_before_mutation(
+    monkeypatch,
+):
+    _common(monkeypatch, configured=_other_ports(("0", "50.0"), ("0", "48.01")))
+    mutate = _dynamic_mutation(monkeypatch)
+
+    with pytest.raises(ValueError, match=r"capacity exhausted: 98\.01% used of 100%"):
+        await _assign("2.0")
+
+    mutate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "used",
+    [
+        pytest.param([("0", "50.0"), ("0", "48.0")], id="fills-port-exactly"),
+        pytest.param([("1", "100.0")], id="other-physical-port-full"),
+    ],
+)
+async def test_assign_accepts_capacity_the_physical_port_has(monkeypatch, used):
+    _common(monkeypatch)
+    mutate = _dynamic_mutation(monkeypatch)
+    others = _other_ports(*used)
+    monkeypatch.setattr(
+        pcie,
+        "list_sriov_configured_logical_port_rows",
+        AsyncMock(side_effect=[others, [*others, _effective_port()]]),
+    )
+
+    result = await _assign("2.0")
+
+    assert result.changed
+    mutate.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_profile_unassign_is_idempotent_and_verified(monkeypatch):
     _common(monkeypatch)
@@ -640,6 +692,84 @@ async def test_unassign_wraps_post_dispatch_read_failure(monkeypatch):
     assert str(caught.value.__cause__) == "read failed"
     assert caught.value.result.profile_before == record
     assert caught.value.result.profile_after is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("row_field", "observed", "snapshot_field", "expected"),
+    [
+        ("phys_port_id", "1", "physical_port_id", "1"),
+        ("functional_state", "0", "functional_state", "0"),
+        ("capacity", "3.0", "capacity_percent", Decimal("3.0")),
+    ],
+)
+async def test_assign_reports_an_effective_port_that_differs_from_the_request(
+    monkeypatch, row_field, observed, snapshot_field, expected
+):
+    _common(monkeypatch)
+    mutate = _dynamic_mutation(monkeypatch)
+    monkeypatch.setattr(
+        pcie,
+        "list_sriov_configured_logical_port_rows",
+        AsyncMock(side_effect=[[], [_effective_port() | {row_field: observed}]]),
+    )
+
+    with pytest.raises(
+        SriovLogicalPortPartialError, match="could not be verified: readback mismatch"
+    ) as caught:
+        await _assign("2.0")
+
+    mutate.assert_awaited_once()
+    assert caught.value.result.changed
+    assert getattr(caught.value.result.effective_after, snapshot_field) == expected
+
+
+@pytest.mark.asyncio
+async def test_assign_reports_a_saved_profile_that_changed(monkeypatch):
+    _common(monkeypatch)
+    mutate = _dynamic_mutation(monkeypatch)
+    _allow_assignment_readback(monkeypatch)
+    monkeypatch.setattr(
+        pcie,
+        "read_sriov_profile_ports",
+        AsyncMock(
+            side_effect=[
+                {"name": "prof", "sriov_eth_logical_ports": ports}
+                for ports in ("none", _RECORD)
+            ]
+        ),
+    )
+
+    with pytest.raises(
+        SriovLogicalPortPartialError, match="could not be verified: readback mismatch"
+    ) as caught:
+        await _assign("2.0")
+
+    mutate.assert_awaited_once()
+    assert caught.value.result.profile_before == "none"
+    assert caught.value.result.profile_after == _RECORD
+
+
+@pytest.mark.asyncio
+async def test_unassign_reports_a_profile_record_that_remains(monkeypatch):
+    _common(monkeypatch)
+    monkeypatch.setattr(
+        pcie,
+        "read_sriov_profile_ports",
+        AsyncMock(return_value={"name": "prof", "sriov_eth_logical_ports": _RECORD}),
+    )
+    mutate = AsyncMock(return_value="")
+    monkeypatch.setattr(pcie, "unassign_sriov_logical_port_profile", mutate)
+
+    with pytest.raises(
+        SriovLogicalPortPartialError, match="could not be verified: readback mismatch"
+    ) as caught:
+        await unassign_sriov_logical_port(
+            _hmc(), "lpar", _PORT, profile_name="prof", system_name_or_uuid="sys"
+        )
+
+    mutate.assert_awaited_once()
+    assert caught.value.result.profile_after == _RECORD
 
 
 @pytest.mark.asyncio
