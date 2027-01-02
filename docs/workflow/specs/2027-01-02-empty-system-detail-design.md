@@ -13,8 +13,9 @@ operating-system entries retain full observed data.
 `_system_snapshot` in `src/hmcpctl/_api_inventory.py` already decides which systems get a
 detail read: `fleet.unreadable_system(summary)` returns `None` only for a valid UUID whose
 `State` is `operating`. Inside that branch, an empty reply (no body, or a feed without an
-entry) now raises `HMCError`. The message gives the system's UUID, says the reply was empty and tells the caller to refresh
-inventory, then check the system's HMC connection if it repeats.
+entry) now raises `HMCError`. The message gives the system's UUID, says the reply was
+empty and tells the caller to refresh inventory, then check the system's HMC connection if
+it repeats.
 
 The summary's `State` decides. A powered-off, recovering or disconnected system, or one
 without a valid UUID, gets no detail read and stays sparse.
@@ -40,7 +41,7 @@ already does. A `state` filter that excludes the system avoids its detail read.
 
 ## Success
 
-- For a system whose summary says `operating`, an empty detail reply makes
+- For a system with a valid UUID and an `operating` summary, an empty detail reply makes
   `list_systems`, `get_system` and `fetch_capacity_report` raise the error above.
 - A system whose summary gives another state returns its sparse entry without a detail read.
 - The facade contract states the error for `system.list` and `system.get`, and `system.get`
@@ -49,8 +50,8 @@ already does. A `state` filter that excludes the system avoids its detail read.
 ## Validation
 
 - `focused-test`: in `tests/unit/test_api_inventory.py`, an empty detail reply raises for
-  the three operations, as a 204, an empty 200 and a feed without an entry. It fails before the change because the
-  first two return a sparse entry and the third raises another error.
+  the three operations, as a 204, an empty 200 and a feed without an entry. It fails before
+  the change: the first two return a sparse entry and the third raises another error.
 - `focused-test`: with an empty detail route registered, a powered-off system and a
   disconnected one return sparse entries from both functions and the route is not called.
   The behavior exists today, so a deliberate break that reads every system proves the test.
