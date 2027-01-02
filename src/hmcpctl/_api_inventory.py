@@ -237,15 +237,20 @@ async def _system_snapshot(hmc: HMCClient, summary: object) -> ResourceSnapshot:
         if isinstance(summary, dict) and fleet.unreadable_system(summary) is None:
             uuid = summary["UUID"]
             result = await _system_document(hmc, uuid)
-            if result:
-                element, node = result
-                if element is not None:
-                    _check_links(
-                        element,
-                        {f"/rest/api/uom/ManagedSystem/{resource_uuid_key(uuid)}"},
-                        hmc._rest_base_url,
-                    )
-                entry = _managed_entry(element, node, uuid)
+            if result is None:
+                raise HMCError(
+                    f"Managed system {uuid} is operating but returned an empty detail "
+                    "reply. Refresh inventory. If it repeats, check the system's HMC "
+                    "connection."
+                )
+            element, node = result
+            if element is not None:
+                _check_links(
+                    element,
+                    {f"/rest/api/uom/ManagedSystem/{resource_uuid_key(uuid)}"},
+                    hmc._rest_base_url,
+                )
+            entry = _managed_entry(element, node, uuid)
     except ValueError as error:
         raise HMCError(
             "Ambiguous managed-system response. Refresh inventory."

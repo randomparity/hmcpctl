@@ -961,7 +961,8 @@ async def list_systems(hmc: HMCClient, state: str | None = None) -> tuple[Resour
 
 Guards: authenticated read; existing state filtering. Errors: `REST`.
 Postcondition: operating-system entries retain full observed data; disconnected or
-non-operating systems may be sparse. This is a snapshot, not a capacity reservation.
+non-operating systems may be sparse. An empty detail reply for an operating system
+raises `HMCError`. This is a snapshot, not a capacity reservation.
 Replay: read only; another call can observe later state.
 
 ### system.get
@@ -971,8 +972,9 @@ async def get_system(hmc: HMCClient, system_name_or_uuid: str) -> ResourceSnapsh
 ```
 
 Guards: exact selector resolution. Errors: `SELECT`, `REST`.
-Postcondition: one observed system or the existing empty-success/no-match result;
-remote errors do not become `None`. Replay: read only.
+Postcondition: one observed system, or `None` when no system matches; remote errors and
+an empty detail reply for an operating system do not become `None` or a sparse entry.
+Replay: read only.
 
 ### capacity.report
 
