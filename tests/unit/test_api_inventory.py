@@ -507,6 +507,33 @@ async def test_foreign_managed_system(mock_hmc, operation):
             await operation(hmc, *args)
 
 
+@pytest.mark.parametrize(
+    "operation", [api.list_systems, api.get_system, api.fetch_capacity_report]
+)
+@pytest.mark.parametrize("reply", [(204, ""), (200, ""), (200, feed())])
+async def test_empty_detail_of_an_operating_system_raises(mock_hmc, operation, reply):
+    fleet(mock_hmc)
+    status, text = reply
+    mock_hmc.get(FRAME).respond(status, text=text)
+    args = (SYSTEM,) if operation is api.get_system else ()
+    async with client() as hmc:
+        with pytest.raises(
+            api.HMCError, match=f"{SYSTEM}.*empty detail reply.*Refresh inventory"
+        ):
+            await operation(hmc, *args)
+
+
+@pytest.mark.parametrize("state", ["power off", "no connection"])
+async def test_system_that_is_not_operating_stays_sparse(mock_hmc, state):
+    mock_system_summaries(mock_hmc, (SYSTEM, "frame", state))
+    detail = mock_hmc.get(FRAME).respond(204)
+    async with client() as hmc:
+        (listed,) = await api.list_systems(hmc)
+        assert listed == await api.get_system(hmc, SYSTEM)
+    assert (listed.uuid, listed.name, listed.state) == (SYSTEM, "frame", state)
+    assert not detail.called
+
+
 async def test_capacity_normalizes_attributes(mock_hmc):
     fleet(mock_hmc)
     xml = captured_system_entry(SYSTEM, "frame").replace(
