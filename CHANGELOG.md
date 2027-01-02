@@ -27,6 +27,7 @@ Until then, see
   `confirm_partition_absent=true` or `--confirm-partition-absent`.
 - `list_systems` and `get_system` in `hmcpctl.api` raise `HMCError` when an operating system
   returns an empty detail reply (#2690). They previously returned only its summary.
+  `fetch_capacity_report` raises the same error in that case instead of `ValueError`.
 
 ## [0.3.0] - 2026-12-14
 
